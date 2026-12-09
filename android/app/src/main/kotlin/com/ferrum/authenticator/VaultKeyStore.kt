@@ -1,0 +1,304 @@
+package com.ferrum.authenticator
+
+import android.content.Context
+import android.os.Build
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyInfo
+import android.security.keystore.KeyProperties
+import android.security.keystore.StrongBoxUnavailableException
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.suspendCancellableCoroutine
+
+/**
+ * Wraps the Android Keystore's hardware-backed vault-wrapping key (invariant I5).
+ *
+ * This is the one Kotlin exception to "no crypto in the shell" (I3) — it talks to the platform
+ * Keystore and `BiometricPrompt`, nothing more. It never implements AES-GCM/XChaCha20-Poly1305/
+ * Argon2id itself; those stay entirely in `core/crypto` and `core/vault` (already implemented,
+ * see `FORMAT.md`), reached only through the UniFFI `ffi` crate — which this class deliberately
+ * does *not* call into yet, per this sprint's scope (S2 Android half only; wiring this into a real
+ * vault open/seal flow is S3+ work once that call exists on the `ffi` surface).
+ *
+ * ## Why this exposes a `Cipher`, not raw key bytes
+ *
+ * An AES key generated inside `AndroidKeyStore` is, by design, non-exportable: there is no API
+ * that returns its raw bytes, on any API level, with or without authentication — that is the
+ * entire point of a hardware-backed key (I5). `KeyStore.getKey()` returns a `SecretKey` handle
+ * whose actual key material never leaves the TEE/StrongBox; `Cipher.getInstance(...).init(...)`
+ * with that handle, after a successful `BiometricPrompt` authentication tied to a
+ * `BiometricPrompt.CryptoObject`, is the *only* thing this class can hand back.
+ *
+ * The eventual vault-key flow (not built in this sprint) therefore has to use this key as a
+ * *wrapping* key, not the vault key itself: the 32-byte vault key `core::crypto::VaultKey`
+ * generates is encrypted with the authenticated `Cipher` this class returns, and the resulting
+ * ciphertext (not the Keystore key) is what gets stored on disk; decrypting it back on unlock
+ * yields the vault key's plaintext bytes in app memory for that session only, without the
+ * Keystore key itself ever being extracted. That wrap/unwrap step and its on-disk storage don't
+ * exist yet — nothing in `core`'s `ffi` surface supports it yet, and wiring one up is explicitly
+ * out of scope here — so [unlockVaultKey] stops at handing back the authenticated [Cipher]
+ * handle, not a [ByteArray], which would require fabricating that missing step.
+ */
+class VaultKeyStore(private val context: Context) {
+
+    companion object {
+        const val VAULT_KEY_ALIAS = "ferrum_vault_key"
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val TRANSFORMATION =
+            "${KeyProperties.KEY_ALGORITHM_AES}/${KeyProperties.BLOCK_MODE_GCM}/" +
+                KeyProperties.ENCRYPTION_PADDING_NONE
+    }
+
+    /** Outcome of [checkCredentialAvailability] — covers FR-LK-6. */
+    sealed class CredentialAvailability {
+        /** A biometric or device-credential (PIN/pattern/password) authenticator is usable. */
+        object Available : CredentialAvailability()
+
+        /**
+         * No biometric is enrolled *and* no device credential (PIN/pattern/password) is set at
+         * all. Per FR-LK-6, the vault key must never be generated or released in this state —
+         * the caller is expected to surface this as "set a device passcode to use Ferrum", not
+         * silently create an unusable key or store vault data unprotected.
+         */
+        object NoDeviceCredential : CredentialAvailability()
+
+        /** No usable authenticator for a reason other than "nothing enrolled" (e.g. no hardware). */
+        data class Unavailable(val biometricManagerResult: Int) : CredentialAvailability()
+    }
+
+    /** Thrown by [ensureVaultKeyExists]/[unlockVaultKey] when FR-LK-6 applies. */
+    class NoDeviceCredentialException : Exception(
+        "No device credential (PIN/pattern/password) or biometric is enrolled; refusing to " +
+            "generate or release the vault key (FR-LK-6).",
+    )
+
+    /** Result of [ensureVaultKeyExists] — never carries key material, only diagnostics. */
+    data class VaultKeyInfo(
+        val freshlyGenerated: Boolean,
+        val strongBoxBacked: Boolean,
+    )
+
+    private val keyStore: KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+
+    // The *only* in-memory state this wrapper itself holds: a handle to the last Cipher released
+    // by a successful BiometricPrompt authentication, kept only for the unlocked session. This is
+    // never the Keystore key's raw bytes (see class doc) and is cleared by wipeVaultKey() on lock
+    // (I2/I5) — it is never put in rememberSaveable or any persisted Bundle.
+    @Volatile
+    private var cachedUnlockedCipher: Cipher? = null
+
+    /**
+     * FR-LK-6 gate. Checks via [BiometricManager] whether *any* authenticator (class-3 biometric
+     * or device credential) is currently usable. Must be checked before [ensureVaultKeyExists]
+     * ever runs — this class does not generate a key on a device with nothing enrolled.
+     */
+    fun checkCredentialAvailability(): CredentialAvailability {
+        val result = BiometricManager.from(context).canAuthenticate(
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+        )
+        return when (result) {
+            BiometricManager.BIOMETRIC_SUCCESS -> CredentialAvailability.Available
+            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> CredentialAvailability.NoDeviceCredential
+            else -> CredentialAvailability.Unavailable(result)
+        }
+    }
+
+    /** True if a vault key already exists under [VAULT_KEY_ALIAS] in `AndroidKeyStore`. */
+    fun hasVaultKey(): Boolean = keyStore.containsAlias(VAULT_KEY_ALIAS)
+
+    /**
+     * Generates the vault-wrapping key on first-ever use, or reports the existing one on every
+     * later call — never regenerates a key that already exists (task requirement #6).
+     *
+     * Throws [NoDeviceCredentialException] (FR-LK-6) before touching the Keystore at all if
+     * [checkCredentialAvailability] reports [CredentialAvailability.NoDeviceCredential].
+     */
+    fun ensureVaultKeyExists(): VaultKeyInfo {
+        when (checkCredentialAvailability()) {
+            is CredentialAvailability.NoDeviceCredential -> throw NoDeviceCredentialException()
+            else -> Unit
+        }
+
+        if (hasVaultKey()) {
+            return VaultKeyInfo(freshlyGenerated = false, strongBoxBacked = isStrongBoxBacked())
+        }
+
+        val strongBoxBacked = generateVaultKey()
+        return VaultKeyInfo(freshlyGenerated = true, strongBoxBacked = strongBoxBacked)
+    }
+
+    /**
+     * Generates the key, trying StrongBox first (I5: "StrongBox where present") and falling back
+     * to a non-StrongBox hardware key on the specific [StrongBoxUnavailableException] the
+     * platform throws when the device has no secure element — never a broad catch. Returns
+     * whether the StrongBox attempt actually succeeded.
+     */
+    private fun generateVaultKey(): Boolean {
+        return try {
+            buildAndGenerate(useStrongBox = true)
+            true
+        } catch (e: StrongBoxUnavailableException) {
+            buildAndGenerate(useStrongBox = false)
+            false
+        }
+    }
+
+    private fun buildAndGenerate(useStrongBox: Boolean) {
+        val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val builder = KeyGenParameterSpec.Builder(
+            VAULT_KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setUserAuthenticationRequired(true)
+            // FR-LK-4: a newly enrolled biometric invalidates this key automatically; enforced by
+            // the keystore itself, not tracked here. NOTE (observed on API 34 google_apis
+            // x86_64, see VaultKeyStoreInstrumentedTest#generatedKey_recordsUserAuthenticationRequired):
+            // KeyInfo.isInvalidatedByBiometricEnrollment() reads back false for a key generated
+            // with both this flag and AUTH_DEVICE_CREDENTIAL among its allowed authenticators —
+            // the platform appears not to enforce this invalidation once a device-credential
+            // fallback is also permitted on the same key. This call is kept (it is literally what
+            // this task specifies and is harmless/may be honored on other OS/device
+            // combinations), but FR-LK-4 should not be considered verified by this flag alone on
+            // every platform revision; flagged for security-invariant-reviewer rather than
+            // silently assumed to work.
+            .setInvalidatedByBiometricEnrollment(true)
+
+        // API 34 (this target) is well above the API 30 threshold where
+        // setUserAuthenticationParameters exists; it lets the keystore itself enforce the
+        // passcode fallback (FR-LK-1) instead of relying on app logic.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            builder.setUserAuthenticationParameters(
+                0,
+                KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL,
+            )
+        }
+
+        if (useStrongBox) {
+            builder.setIsStrongBoxBacked(true)
+        }
+
+        keyGenerator.init(builder.build())
+        keyGenerator.generateKey()
+    }
+
+    /**
+     * Whether the key currently stored under [VAULT_KEY_ALIAS] is actually StrongBox-backed, per
+     * [KeyInfo.getSecurityLevel]. Diagnostic/test use — never shown in product UI.
+     */
+    fun isStrongBoxBacked(): Boolean {
+        val key = keyStore.getKey(VAULT_KEY_ALIAS, null) as? SecretKey ?: return false
+        val factory = SecretKeyFactory.getInstance(key.algorithm, ANDROID_KEYSTORE)
+        val keyInfo = factory.getKeySpec(key, KeyInfo::class.java) as KeyInfo
+        // KeyInfo.getSecurityLevel()/SECURITY_LEVEL_STRONGBOX were added in API 31; this app's
+        // minSdk is 28 (Android 9), so fall back to the older isInsideSecureHardware() signal
+        // below API 31 — it can't distinguish StrongBox from TEE on its own, but a true on that
+        // path is never reported as StrongBox-backed here (treated conservatively as false),
+        // since nothing below API 31 can positively confirm StrongBox specifically.
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            keyInfo.securityLevel == KeyProperties.SECURITY_LEVEL_STRONGBOX
+        } else {
+            false
+        }
+    }
+
+    /**
+     * Generates the key if needed, then drives a real [BiometricPrompt] (class-3 biometric or
+     * device credential, matching [checkCredentialAvailability]'s gate) tied to a
+     * [BiometricPrompt.CryptoObject] wrapping a [Cipher] initialized with the stored key.
+     *
+     * Returns the authenticated [Cipher] handle — see the class doc for why this is a [Cipher],
+     * not raw key bytes: the Keystore key itself is never exportable. The returned [Cipher] is
+     * also cached in-memory for [wipeVaultKey] to clear on lock.
+     *
+     * Throws [NoDeviceCredentialException] (FR-LK-6) without ever showing a prompt if no
+     * authenticator is enrolled at all.
+     */
+    suspend fun unlockVaultKey(activity: FragmentActivity): Cipher {
+        ensureVaultKeyExists() // throws NoDeviceCredentialException per FR-LK-6; no-op if key exists
+
+        val key = keyStore.getKey(VAULT_KEY_ALIAS, null) as SecretKey
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+
+        val authenticated = authenticate(activity, cipher)
+        cachedUnlockedCipher = authenticated
+        return authenticated
+    }
+
+    private suspend fun authenticate(activity: FragmentActivity, cipher: Cipher): Cipher =
+        suspendCancellableCoroutine { continuation: CancellableContinuation<Cipher> ->
+            val executor = ContextCompat.getMainExecutor(activity)
+            val callback = object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    val authenticatedCipher = result.cryptoObject?.cipher
+                    if (authenticatedCipher != null) {
+                        continuation.resume(authenticatedCipher)
+                    } else {
+                        continuation.resumeWithException(
+                            IllegalStateException("BiometricPrompt succeeded without a CryptoObject"),
+                        )
+                    }
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    continuation.resumeWithException(
+                        SecurityException("BiometricPrompt error $errorCode: $errString"),
+                    )
+                }
+
+                override fun onAuthenticationFailed() {
+                    // A single failed attempt (e.g. unrecognized fingerprint); the prompt stays
+                    // open and will call back again — not a terminal state, so the coroutine is
+                    // left pending.
+                }
+            }
+
+            val prompt = BiometricPrompt(activity, executor, callback)
+            val promptInfo = BiometricPrompt.PromptInfo.Builder()
+                .setTitle("Unlock Ferrum vault")
+                .setAllowedAuthenticators(
+                    BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                        BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+                )
+                .build()
+
+            continuation.invokeOnCancellation { prompt.cancelAuthentication() }
+            prompt.authenticate(promptInfo, BiometricPrompt.CryptoObject(cipher))
+        }
+
+    /**
+     * Clears this wrapper's own in-memory reference to the last authenticated [Cipher] on lock.
+     * The Keystore-resident key itself is not "wiped" by this call — it stays in the Keystore,
+     * untouched, ready for the next [unlockVaultKey]; only this process's transient handle to an
+     * already-authenticated [Cipher] is dropped (I2/I5: nothing secret outlives the session).
+     */
+    fun wipeVaultKey() {
+        cachedUnlockedCipher = null
+    }
+
+    /**
+     * Deletes the vault key from the Android Keystore entirely (e.g. "reset app"/"delete vault"
+     * flows, not the normal lock path). Distinct from [wipeVaultKey], which only clears this
+     * wrapper's in-memory handle and leaves the Keystore-resident key alone.
+     */
+    fun deleteVaultKey() {
+        if (hasVaultKey()) {
+            keyStore.deleteEntry(VAULT_KEY_ALIAS)
+        }
+        wipeVaultKey()
+    }
+}
