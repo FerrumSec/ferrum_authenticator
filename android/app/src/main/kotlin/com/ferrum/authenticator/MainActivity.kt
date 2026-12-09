@@ -1,46 +1,54 @@
 package com.ferrum.authenticator
 
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import android.view.WindowManager
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import uniffi.ferrum_ffi.ferrumVersion
+import androidx.activity.viewModels
+import androidx.fragment.app.FragmentActivity
+import com.ferrum.authenticator.ui.FerrumApp
 
 /**
- * S0 scaffold activity.
+ * Single-activity host for all nine... well, S3's five of the PRD's nine screens (Onboarding,
+ * Code list, Add account, Confirm entry, plus a minimal Unlock gate — see `FerrumApp`'s final
+ * report for what's deliberately deferred to S4/later sprints).
  *
- * This is not one of the PRD's nine real screens (those start in S3+ and must be built from the
- * Quar Animator design source, per the `quar-design-source` skill) — it exists only to prove the
- * UniFFI call from Kotlin into the compiled `ferrum_ffi` native library works end-to-end on a real
- * device/emulator.
+ * Extends [FragmentActivity] (not a plain `ComponentActivity`) because [VaultKeyStore]'s
+ * `BiometricPrompt` requires one.
+ *
+ * I8 / android-platform-security: [WindowManager.LayoutParams.FLAG_SECURE] is set once here, in
+ * `onCreate`, before the first frame, covering every Compose destination this single Activity
+ * hosts — including Onboarding, which doesn't show a code or secret either, but there's no
+ * requirement that onboarding specifically be screenshot-able, so the simpler "always secure" is
+ * used rather than toggling the flag per-screen.
  */
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
+
+    private val viewModel: AppViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        window.setFlags(
+            WindowManager.LayoutParams.FLAG_SECURE,
+            WindowManager.LayoutParams.FLAG_SECURE,
+        )
+
         setContent {
-            FerrumVersionScreen()
+            FerrumApp(viewModel = viewModel)
         }
     }
-}
 
-@Composable
-fun FerrumVersionScreen() {
-    // ferrumVersion() is the one trivial UniFFI call this sprint proves end-to-end; it is a
-    // synchronous, side-effect-free call straight through to the Rust core (no crypto, no
-    // parsing happens here in the shell — see I3).
-    val version = ferrumVersion()
-    MaterialTheme {
-        Surface(modifier = Modifier.fillMaxSize()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(text = "Ferrum core v$version")
-            }
+    override fun onDestroy() {
+        // Only close the vault/forget the session when the Activity is actually going away for
+        // good (I2/I5: nothing secret should outlive that). A configuration change (e.g.
+        // rotation) also calls onDestroy, but the AppViewModel instance — and the native
+        // VaultHandle it holds — survives that by design (`by viewModels()`); closing it here
+        // unconditionally would break every rotation (the next recomposition would find the
+        // vault "closed" with no way to reopen it except a fresh BiometricPrompt, mid-session).
+        // Full re-lock-on-background/timeout is S4's job, not this guard's.
+        if (!isChangingConfigurations) {
+            viewModel.lockVault()
         }
+        super.onDestroy()
     }
 }

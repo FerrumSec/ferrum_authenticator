@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Converted (not redrawn) from assets/icons/viewfinder-corners.svg, which Quar exported from the
+    Add account artboard's "Viewfinder > Viewfinder corners" node (quar-design-source skill).
+    Coordinates below are the exact SVG path points after resolving the source file's nested
+    group transforms into this drawable's 211.5x211.5 viewport, not approximated by eye.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="56dp"
+    android:height="56dp"
+    android:viewportWidth="211.5"
+    android:viewportHeight="211.5">
+    <!-- top-left -->
+    <path
+        android:pathData="M1.75,27.75 L1.75,1.75 L27.75,1.75"
+        android:strokeColor="#6cf56a"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000" />
+    <!-- top-right -->
+    <path
+        android:pathData="M183.75,1.75 L209.75,1.75 L209.75,27.75"
+        android:strokeColor="#6cf56a"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000" />
+    <!-- bottom-right -->
+    <path
+        android:pathData="M209.75,183.75 L209.75,209.75 L183.75,209.75"
+        android:strokeColor="#6cf56a"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000" />
+    <!-- bottom-left -->
+    <path
+        android:pathData="M27.75,209.75 L1.75,209.75 L1.75,183.75"
+        android:strokeColor="#6cf56a"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000" />
+</vector>

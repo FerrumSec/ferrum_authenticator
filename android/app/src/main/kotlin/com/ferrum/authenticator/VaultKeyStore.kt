@@ -15,6 +15,7 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellableContinuation
@@ -54,9 +55,16 @@ class VaultKeyStore(private val context: Context) {
     companion object {
         const val VAULT_KEY_ALIAS = "ferrum_vault_key"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
-        private const val TRANSFORMATION =
+
+        // Not private: S3's VaultKeyWrapping instrumented test needs to build an identical
+        // Cipher directly against the real Keystore entry (bypassing BiometricPrompt, using the
+        // same "a device PIN counts as an authentication event" technique this file's own
+        // instrumented test suite already relies on) to prove the wrap/unwrap round trip without
+        // driving a live human-tap UI.
+        const val TRANSFORMATION =
             "${KeyProperties.KEY_ALGORITHM_AES}/${KeyProperties.BLOCK_MODE_GCM}/" +
                 KeyProperties.ENCRYPTION_PADDING_NONE
+        const val GCM_TAG_BITS = 128
     }
 
     /** Outcome of [checkCredentialAvailability] — covers FR-LK-6. */
@@ -233,6 +241,29 @@ class VaultKeyStore(private val context: Context) {
         val key = keyStore.getKey(VAULT_KEY_ALIAS, null) as SecretKey
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key)
+
+        val authenticated = authenticate(activity, cipher)
+        cachedUnlockedCipher = authenticated
+        return authenticated
+    }
+
+    /**
+     * S3 addition: the unwrap half of the wrap/unwrap vault-key pattern (see `VaultKeyManager`
+     * and the `VaultKeyWrapping` helper it uses). [unlockVaultKey] above only ever builds an
+     * `ENCRYPT_MODE` `Cipher` — that's enough to *wrap* a freshly generated 32-byte vault key
+     * under this Keystore key, but unwrapping a previously-wrapped one back into raw bytes needs
+     * a `DECRYPT_MODE` `Cipher` initialized with the exact GCM [iv] that was used to encrypt it
+     * (AES/GCM decryption requires the original IV, unlike encryption which can generate a fresh
+     * one). Otherwise identical to [unlockVaultKey]: same BiometricPrompt gate, same
+     * [NoDeviceCredentialException] (FR-LK-6) behavior, same in-memory-only caching for
+     * [wipeVaultKey] to clear on lock.
+     */
+    suspend fun unwrapVaultKey(activity: FragmentActivity, iv: ByteArray): Cipher {
+        ensureVaultKeyExists() // throws NoDeviceCredentialException per FR-LK-6; no-op if key exists
+
+        val key = keyStore.getKey(VAULT_KEY_ALIAS, null) as SecretKey
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
 
         val authenticated = authenticate(activity, cipher)
         cachedUnlockedCipher = authenticated

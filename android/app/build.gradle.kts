@@ -107,11 +107,29 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.material3:material3")
+    // Standard Material icon set (e.g. the back-arrow glyph) — not a PRD-designed asset, so it
+    // doesn't go through the Quar export pipeline like assets/icons/*.svg does.
+    implementation("androidx.compose.material:material-icons-core")
 
     // VaultKeyStore.kt (I5): BiometricPrompt + Keystore key wrapper. biometric brings in
     // androidx.fragment transitively (BiometricPrompt requires a FragmentActivity host).
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+
+    // S3 additions ---------------------------------------------------------------------------
+    // Navigation between the Onboarding/Code list/Add account/Confirm entry screens.
+    implementation("androidx.navigation:navigation-compose:2.8.1")
+    // The animated hero mark (assets/lottie/hero-mark.json), per quar-design-source — driven by
+    // the Lottie runtime rather than reimplemented natively.
+    implementation("com.airbnb.android:lottie-compose:6.5.2")
+    // CameraX for Add-by-QR (FR-AC-1): camera2 pipeline + lifecycle-aware binding + PreviewView.
+    implementation("androidx.camera:camera-core:1.3.4")
+    implementation("androidx.camera:camera-camera2:1.3.4")
+    implementation("androidx.camera:camera-lifecycle:1.3.4")
+    implementation("androidx.camera:camera-view:1.3.4")
+    // ZXing's decoder only (`core`, pure Java/Kotlin, no Android dependency, no Play Services) —
+    // explicitly not Google ML Kit/Play Services barcode scanning, which I6 excludes.
+    implementation("com.google.zxing:core:3.5.3")
 
     androidTestImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
