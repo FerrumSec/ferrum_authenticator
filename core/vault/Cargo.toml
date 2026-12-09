@@ -4,9 +4,22 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Entry model, merge rules, vault file format and migrations. Stub crate — filled in sprint S2."
+description = "Entry model, merge rules, vault file format and migrations."
 
 [lib]
 name = "vault"
 
 [dependencies]
+# Key derivation, AEAD sealing, and the passphrase key-wrap primitive this
+# crate builds the file format on top of (invariant I4's reviewed
+# primitives live there, not here).
+crypto = { path = "../crypto" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The entry `id` / vault `vault_id`, and fresh IDs for third-party-imported
+# entries (merge rule 4, applied by the future `import` crate).
+uuid = { version = "1", features = ["v4", "serde"] }
+# Byte<->text encoding for the header's `nonce`/`payload` and each slot's
+# `salt`/`wrapped_key` fields — JSON has no native byte string type.
+base64 = "0.23"
+thiserror = "1"

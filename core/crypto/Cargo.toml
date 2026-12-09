@@ -4,9 +4,30 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Key derivation (Argon2id), authenticated encryption (XChaCha20-Poly1305), key slots, secret wiping. Stub crate — filled in sprint S2."
+description = "Key derivation (Argon2id), authenticated encryption (XChaCha20-Poly1305), key slots, secret wiping."
 
 [lib]
 name = "crypto"
 
 [dependencies]
+# Argon2id key derivation (RFC 9106) — the only KDF this crate uses, run at
+# the fixed, published parameters (64 MiB, 3 passes, 4 lanes). RustCrypto
+# implementation, not hand-rolled (invariant I4).
+argon2 = "0.6"
+# XChaCha20-Poly1305 AEAD for sealing the vault payload and for wrapping the
+# vault key under a passphrase-derived key. RustCrypto implementation, not a
+# custom cipher (invariant I4).
+chacha20poly1305 = "0.11"
+# Secret wiping for anything holding a derived key, the vault key, or a
+# passphrase-derived intermediate (invariant: wipe on drop). RustCrypto
+# ecosystem crate, not hand-rolled memory clearing.
+zeroize = { version = "1", features = ["derive"] }
+# CSPRNG for fresh salts, nonces, and the vault key itself. Not a crypto
+# primitive itself — the OS random number source, routed through the
+# standard `rand_core`/`getrandom` wrapper (the same crate family the
+# `rand` crate and `argon2`/`chacha20poly1305`'s own dependencies use).
+rand_core = { version = "0.9", features = ["os_rng"] }
+thiserror = "1"
+
+[dev-dependencies]
+hex = "0.4"

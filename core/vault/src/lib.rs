@@ -1,4 +1,880 @@
-//! Entry model, merge rules, vault file format and migrations.
+//! The vault entry model, the on-disk file format (shared by the on-device
+//! vault and the `.ferrumvault` export file), and merge rules on import.
 //!
-//! Stub crate for sprint S0 — real implementation lands in sprint S2 per
-//! `docs/SPRINTPLAN.md`.
+//! This crate is synchronous and side-effect free — it never touches disk
+//! or a platform key store itself; callers (ultimately the `ffi` crate and
+//! the shells) read/write the bytes this crate produces/consumes. All
+//! encryption is delegated to the `crypto` crate (invariant I4: only
+//! reviewed primitives live there, not re-implemented here).
+//!
+//! See `FORMAT.md` at the repository root for the frozen, authoritative
+//! specification this module implements byte-for-byte. The constants and
+//! comments below exist to keep the code honest against that document, not
+//! to replace it.
+
+use std::collections::BTreeMap;
+
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine as _;
+use serde::{Deserialize, Serialize};
+use serde_json::Value as JsonValue;
+use uuid::Uuid;
+
+/// The file format's name tag (`FORMAT.md`'s `"format"` field). Every file
+/// this crate writes uses exactly this string; a reader that sees anything
+/// else rejects the file as foreign/corrupt.
+pub const FORMAT_NAME: &str = "ferrum-vault";
+
+/// The only format version this build knows how to read or write. Readers
+/// reject any other value outright (`FORMAT.md`'s forward-compatibility
+/// rule, invariant I9) rather than guessing at a newer or older layout.
+pub const CURRENT_VERSION: u32 = 1;
+
+/// The cipher name this build writes and the only one it accepts on read.
+pub const CIPHER_NAME: &str = "xchacha20-poly1305";
+
+/// The payload document's own schema number (`{"schema": 1, "entries": [...]}`),
+/// independent of the outer file's `version` so the entries list can gain
+/// fields without bumping the whole file format.
+pub const PAYLOAD_SCHEMA: u32 = 1;
+
+/// Everything that can go wrong opening or sealing a vault file. Decryption
+/// failures are deliberately coarse (`Tampered`/`WrongPassphrase` never say
+/// *which* byte or field was wrong) — see `crypto::CryptoError` for why.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum VaultError {
+    #[error("malformed vault file: {0}")]
+    Malformed(String),
+    #[error("unsupported vault format {0:?} (expected {FORMAT_NAME:?})")]
+    UnsupportedFormat(String),
+    #[error("unsupported vault version {0} (this build only reads version {CURRENT_VERSION})")]
+    UnsupportedVersion(u32),
+    #[error("unsupported cipher {0:?} (expected {CIPHER_NAME:?})")]
+    UnsupportedCipher(String),
+    #[error("vault file has no passphrase slot")]
+    NoPassphraseSlot,
+    #[error("vault file failed to authenticate (corrupted, tampered, or wrong key)")]
+    Tampered,
+    #[error("wrong passphrase, or the export file is corrupted")]
+    WrongPassphrase,
+    #[error("key derivation failed: {0}")]
+    Kdf(String),
+}
+
+// ---------------------------------------------------------------------
+// Entry model
+// ---------------------------------------------------------------------
+
+/// Which RFC the entry's code generation follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EntryType {
+    Totp,
+    Hotp,
+}
+
+/// The HMAC hash algorithm backing the code. Default `SHA1` (`FORMAT.md`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Algorithm {
+    #[serde(rename = "SHA1")]
+    #[default]
+    Sha1,
+    #[serde(rename = "SHA256")]
+    Sha256,
+    #[serde(rename = "SHA512")]
+    Sha512,
+}
+
+fn default_digits() -> u32 {
+    6
+}
+
+/// One vault entry — an account whose codes Ferrum can generate.
+///
+/// Field types and defaults follow `FORMAT.md`'s entry table exactly.
+/// `ext` captures any JSON field this build doesn't recognize (via
+/// `#[serde(flatten)]`) so a round trip through this struct never drops
+/// data a newer or older version wrote — this is what makes invariant I9
+/// possible for entries specifically (the file-level `version` check in
+/// [`open_vault`]/[`open_vault_with_passphrase`] is the other half).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Entry {
+    pub id: Uuid,
+    #[serde(rename = "type")]
+    pub entry_type: EntryType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    pub account: String,
+    /// Base32 text. Never editable after creation, never logged (I2).
+    pub secret: String,
+    #[serde(default)]
+    pub algorithm: Algorithm,
+    #[serde(default = "default_digits")]
+    pub digits: u32,
+    /// TOTP only; `None` for HOTP entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub period: Option<u64>,
+    /// HOTP only; `None` for TOTP entries. Persisted so it survives an app
+    /// kill — this crate just stores whatever the caller gives it, and
+    /// never increments it itself (that stays the `ffi`/shell's call,
+    /// mirroring `otp::next_hotp`'s explicit-counter design).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counter: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub sort: i64,
+    /// Unix seconds.
+    pub created_at: i64,
+    /// Unix seconds; decides merge precedence (see [`merge_entries`]).
+    pub updated_at: i64,
+    /// Unix seconds; a tombstone, kept for 90 days for future sync. `None`
+    /// for a live entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<i64>,
+    /// Unknown fields, preserved verbatim on a round trip (I9).
+    #[serde(flatten)]
+    pub ext: BTreeMap<String, JsonValue>,
+}
+
+// ---------------------------------------------------------------------
+// File layout
+// ---------------------------------------------------------------------
+
+/// A key slot. `slot_type` is `"passphrase"` for every slot this build
+/// writes (the only slot type that exists yet — `recovery` and per-device
+/// slots are phase 3). `fields` holds every other key in the slot object
+/// (`kdf`, `m_kib`, `t`, `p`, `salt`, `wrapped_key`, or anything a future
+/// slot type adds) as raw JSON, via `#[serde(flatten)]` — this lets a slot
+/// of a type this build doesn't understand round-trip unchanged (I9)
+/// instead of being rejected or silently dropped, since a later phase can
+/// add a new slot type without bumping the file's top-level `version`
+/// (`FORMAT.md`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Slot {
+    #[serde(rename = "type")]
+    pub slot_type: String,
+    #[serde(flatten)]
+    pub fields: BTreeMap<String, JsonValue>,
+}
+
+impl Slot {
+    /// Builds the one slot type this version writes: a `passphrase` slot
+    /// wrapping the vault key, from [`crypto::PassphraseSlot`]'s raw bytes.
+    fn from_passphrase(wrap: &crypto::PassphraseSlot) -> Self {
+        let mut fields = BTreeMap::new();
+        fields.insert("kdf".to_string(), JsonValue::String("argon2id".to_string()));
+        fields.insert("m_kib".to_string(), JsonValue::from(wrap.params.m_kib));
+        fields.insert("t".to_string(), JsonValue::from(wrap.params.t_cost));
+        fields.insert("p".to_string(), JsonValue::from(wrap.params.p_cost));
+        fields.insert(
+            "salt".to_string(),
+            JsonValue::String(BASE64.encode(wrap.salt)),
+        );
+        fields.insert(
+            "wrapped_key".to_string(),
+            JsonValue::String(BASE64.encode(&wrap.wrapped_key)),
+        );
+        Slot {
+            slot_type: "passphrase".to_string(),
+            fields,
+        }
+    }
+
+    /// Recovers a [`crypto::PassphraseSlot`] from this slot's fields, or
+    /// `None` if this isn't a (well-formed) `passphrase` slot — callers
+    /// use this to find the slot to try, not to report a specific error
+    /// for a malformed one (a malformed slot and "no such slot" are
+    /// handled the same way: keep looking, then report
+    /// [`VaultError::NoPassphraseSlot`] if nothing usable was found).
+    fn as_passphrase(&self) -> Option<crypto::PassphraseSlot> {
+        if self.slot_type != "passphrase" {
+            return None;
+        }
+        let kdf = self.fields.get("kdf")?.as_str()?;
+        if kdf != "argon2id" {
+            return None;
+        }
+        let m_kib = self.fields.get("m_kib")?.as_u64()?.try_into().ok()?;
+        let t_cost = self.fields.get("t")?.as_u64()?.try_into().ok()?;
+        let p_cost = self.fields.get("p")?.as_u64()?.try_into().ok()?;
+        let salt_text = self.fields.get("salt")?.as_str()?;
+        let wrapped_key_text = self.fields.get("wrapped_key")?.as_str()?;
+
+        let salt_bytes = BASE64.decode(salt_text).ok()?;
+        let salt: [u8; crypto::SALT_LEN] = salt_bytes.try_into().ok()?;
+        let wrapped_key = BASE64.decode(wrapped_key_text).ok()?;
+
+        Some(crypto::PassphraseSlot {
+            params: crypto::Argon2Params { m_kib, t_cost, p_cost },
+            salt,
+            wrapped_key,
+        })
+    }
+}
+
+/// The header fields that are authenticated together with the payload as
+/// AEAD associated data (`FORMAT.md`: "slots and parameters cannot be
+/// swapped unnoticed"). Deliberately excludes `nonce` and `payload`
+/// themselves — those aren't "header metadata", and `nonce` tampering is
+/// already caught for free (decrypting with a different nonce than the one
+/// used to seal fails to authenticate on its own).
+///
+/// Field order here is fixed (struct declaration order, which
+/// `serde_json` preserves) so the same bytes are reproduced on seal and on
+/// open — this is an internal implementation detail, not part of the
+/// on-disk format itself (the AAD bytes are never written to the file).
+#[derive(Serialize)]
+struct HeaderAad<'a> {
+    format: &'a str,
+    version: u32,
+    vault_id: Uuid,
+    slots: &'a [Slot],
+    cipher: &'a str,
+}
+
+fn header_aad(format: &str, version: u32, vault_id: Uuid, slots: &[Slot], cipher: &str) -> Vec<u8> {
+    let header = HeaderAad { format, version, vault_id, slots, cipher };
+    // `serde_json::to_vec` on a plain struct (no maps) cannot fail.
+    serde_json::to_vec(&header).expect("header AAD serialization cannot fail")
+}
+
+/// The on-disk (or on-the-wire, for an export) vault file shape, exactly
+/// as described in `FORMAT.md`. `ext` preserves any top-level field this
+/// build doesn't recognize (I9).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultFile {
+    pub format: String,
+    pub version: u32,
+    pub vault_id: Uuid,
+    #[serde(default)]
+    pub slots: Vec<Slot>,
+    pub cipher: String,
+    /// Base64 (standard alphabet, with padding) of the 24-byte nonce.
+    pub nonce: String,
+    /// Base64 (standard alphabet, with padding) of the ciphertext
+    /// (encrypted payload document plus its 16-byte Poly1305 tag).
+    pub payload: String,
+    #[serde(flatten)]
+    pub ext: BTreeMap<String, JsonValue>,
+}
+
+/// The payload document, once decrypted: `{"schema": 1, "entries": [...]}`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct VaultPayload {
+    schema: u32,
+    entries: Vec<Entry>,
+    #[serde(flatten)]
+    ext: BTreeMap<String, JsonValue>,
+}
+
+/// Validates the fields every reader checks regardless of which key
+/// (platform key store vault key, or a passphrase-unwrapped one) will be
+/// used to open the payload: the format tag, the version, and the cipher.
+fn validate_header(file: &VaultFile) -> Result<(), VaultError> {
+    if file.format != FORMAT_NAME {
+        return Err(VaultError::UnsupportedFormat(file.format.clone()));
+    }
+    if file.version != CURRENT_VERSION {
+        return Err(VaultError::UnsupportedVersion(file.version));
+    }
+    if file.cipher != CIPHER_NAME {
+        return Err(VaultError::UnsupportedCipher(file.cipher.clone()));
+    }
+    Ok(())
+}
+
+/// Decrypts `file`'s payload under `vault_key`, having already validated
+/// the header. Shared by [`open_vault`] and [`open_vault_with_passphrase`]
+/// once each has obtained the key by its own means.
+fn decrypt_payload(file: &VaultFile, vault_key: &crypto::VaultKey) -> Result<Vec<Entry>, VaultError> {
+    let nonce_bytes = BASE64
+        .decode(&file.nonce)
+        .map_err(|e| VaultError::Malformed(format!("nonce is not valid base64: {e}")))?;
+    let nonce: [u8; crypto::NONCE_LEN] = nonce_bytes
+        .try_into()
+        .map_err(|_| VaultError::Malformed("nonce has the wrong length".to_string()))?;
+    let ciphertext = BASE64
+        .decode(&file.payload)
+        .map_err(|e| VaultError::Malformed(format!("payload is not valid base64: {e}")))?;
+
+    let aad = header_aad(&file.format, file.version, file.vault_id, &file.slots, &file.cipher);
+    let plaintext = crypto::open(vault_key.as_bytes(), &nonce, &aad, &ciphertext)
+        .map_err(|_| VaultError::Tampered)?;
+
+    let payload: VaultPayload = serde_json::from_slice(&plaintext)
+        .map_err(|e| VaultError::Malformed(format!("payload is not valid JSON: {e}")))?;
+    Ok(payload.entries)
+}
+
+/// Seals `entries` for on-device, at-rest storage: `slots` is empty, since
+/// the vault key lives only in the platform key store (`FORMAT.md`) — this
+/// crate never talks to a key store, so the caller (the shell, via `ffi`)
+/// is responsible for keeping `vault_key` safe between calls.
+///
+/// `vault_id` identifies the vault across re-seals (e.g. for future sync);
+/// callers generate one once (`Uuid::new_v4()`) when a vault is first
+/// created and pass the same value on every subsequent seal of that vault.
+pub fn seal_vault(
+    vault_id: Uuid,
+    entries: &[Entry],
+    vault_key: &crypto::VaultKey,
+) -> Result<Vec<u8>, VaultError> {
+    seal_vault_with_slots(vault_id, entries, vault_key, Vec::new())
+}
+
+/// Seals `entries` for export: adds exactly one `passphrase` slot wrapping
+/// `vault_key` under `passphrase`, with a freshly generated salt and nonce
+/// (`FORMAT.md`: "every export a fresh salt"; "every write uses a fresh
+/// nonce"). Uses the standard Argon2id parameters
+/// ([`crypto::Argon2Params::STANDARD`]) — there is no parameter override
+/// in this crate's public API, matching invariant I4.
+pub fn seal_vault_for_export(
+    vault_id: Uuid,
+    entries: &[Entry],
+    vault_key: &crypto::VaultKey,
+    passphrase: &str,
+) -> Result<Vec<u8>, VaultError> {
+    let wrapped = crypto::wrap_key_with_passphrase(vault_key, passphrase)
+        .map_err(|e| VaultError::Kdf(e.to_string()))?;
+    let slot = Slot::from_passphrase(&wrapped);
+    seal_vault_with_slots(vault_id, entries, vault_key, vec![slot])
+}
+
+fn seal_vault_with_slots(
+    vault_id: Uuid,
+    entries: &[Entry],
+    vault_key: &crypto::VaultKey,
+    slots: Vec<Slot>,
+) -> Result<Vec<u8>, VaultError> {
+    let payload = VaultPayload {
+        schema: PAYLOAD_SCHEMA,
+        entries: entries.to_vec(),
+        ext: BTreeMap::new(),
+    };
+    let payload_bytes = serde_json::to_vec(&payload)
+        .map_err(|e| VaultError::Malformed(format!("failed to serialize payload: {e}")))?;
+
+    let nonce = crypto::random_nonce();
+    let aad = header_aad(FORMAT_NAME, CURRENT_VERSION, vault_id, &slots, CIPHER_NAME);
+    let ciphertext = crypto::seal(vault_key.as_bytes(), &nonce, &aad, &payload_bytes)
+        .map_err(|e| VaultError::Malformed(format!("failed to seal payload: {e}")))?;
+
+    let file = VaultFile {
+        format: FORMAT_NAME.to_string(),
+        version: CURRENT_VERSION,
+        vault_id,
+        slots,
+        cipher: CIPHER_NAME.to_string(),
+        nonce: BASE64.encode(nonce),
+        payload: BASE64.encode(ciphertext),
+        ext: BTreeMap::new(),
+    };
+
+    serde_json::to_vec(&file).map_err(|e| VaultError::Malformed(format!("failed to serialize file: {e}")))
+}
+
+/// Opens an at-rest vault file (`slots` expected empty) with the vault key
+/// the caller already obtained from the platform key store.
+///
+/// Rejects an unknown `version` outright (I9) rather than guessing at a
+/// different layout; any header tampering (a swapped slot, a swapped
+/// cipher name, etc., since those are authenticated together with the
+/// payload) or ciphertext tampering fails the same way as a wrong key:
+/// [`VaultError::Tampered`], never a silently wrong set of entries.
+pub fn open_vault(bytes: &[u8], vault_key: &crypto::VaultKey) -> Result<Vec<Entry>, VaultError> {
+    let file: VaultFile = serde_json::from_slice(bytes)
+        .map_err(|e| VaultError::Malformed(format!("not valid vault JSON: {e}")))?;
+    validate_header(&file)?;
+    decrypt_payload(&file, vault_key)
+}
+
+/// Opens an export file using `passphrase`: finds the `passphrase` slot,
+/// unwraps the vault key from it, and decrypts the payload. Fails closed
+/// on a wrong passphrase or a tampered slot/payload — [`VaultError::WrongPassphrase`]
+/// covers both "wrong passphrase" and "export file is corrupted", since
+/// distinguishing them is itself information an attacker could use.
+pub fn open_vault_with_passphrase(bytes: &[u8], passphrase: &str) -> Result<Vec<Entry>, VaultError> {
+    let file: VaultFile = serde_json::from_slice(bytes)
+        .map_err(|e| VaultError::Malformed(format!("not valid vault JSON: {e}")))?;
+    validate_header(&file)?;
+
+    let slot = file
+        .slots
+        .iter()
+        .find_map(Slot::as_passphrase)
+        .ok_or(VaultError::NoPassphraseSlot)?;
+
+    let vault_key = crypto::unwrap_key_from_passphrase(&slot, passphrase)
+        .map_err(|_| VaultError::WrongPassphrase)?;
+
+    decrypt_payload(&file, &vault_key).map_err(|e| match e {
+        VaultError::Tampered => VaultError::WrongPassphrase,
+        other => other,
+    })
+}
+
+// ---------------------------------------------------------------------
+// Merge rules on import (FORMAT.md)
+// ---------------------------------------------------------------------
+
+/// Counts reported back to an import flow's result screen (`FORMAT.md`
+/// rule 5): how many entries were added, updated, or skipped (duplicates
+/// kept-as-existing, stale updates, and tombstones that didn't apply).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MergeReport {
+    pub added: usize,
+    pub updated: usize,
+    pub skipped: usize,
+}
+
+/// Merges `incoming` into `existing`, per `FORMAT.md`'s merge rules:
+///
+/// 1. Match by `id`. The entry with the newer `updated_at` wins.
+/// 2. No `id` match, but same `secret` + `issuer` + `account`: keep the
+///    existing entry, count a duplicate.
+/// 3. A tombstone (`deleted_at` set) newer than its matching entry deletes
+///    it; an older tombstone is ignored.
+/// 4. Entries imported from a third-party app always get a new `id` —
+///    **this is the caller's responsibility**, applied *before* calling
+///    this function (a plain, pure function over two entry lists has no
+///    way to know whether `incoming` came from another Ferrum vault file
+///    or a third-party importer). The future `import` crate assigns fresh
+///    `Uuid::new_v4()` ids to third-party entries before merging them in.
+/// 5. Returns a [`MergeReport`] of what happened, for the import result
+///    screen.
+///
+/// An incoming tombstone with no matching existing entry at all (neither
+/// by `id` nor by secret/issuer/account) has nothing to delete — it is
+/// counted as skipped, not inserted as a dangling tombstone.
+pub fn merge_entries(existing: &[Entry], incoming: &[Entry]) -> (Vec<Entry>, MergeReport) {
+    let mut result: Vec<Entry> = existing.to_vec();
+    let mut report = MergeReport::default();
+
+    for inc in incoming {
+        if let Some(idx) = result.iter().position(|e| e.id == inc.id) {
+            // Rule 1 / Rule 3: match by id. Newer `updated_at` wins,
+            // whether or not either side is a tombstone — a tombstone is
+            // just an entry whose `deleted_at` happens to be set, and "the
+            // entry with the newer `updated_at` wins" already describes
+            // exactly what rule 3 asks for.
+            if inc.updated_at > result[idx].updated_at {
+                result[idx] = inc.clone();
+                report.updated += 1;
+            } else {
+                report.skipped += 1;
+            }
+            continue;
+        }
+
+        // Rule 2: no id match — same secret/issuer/account is a duplicate.
+        let duplicate = result
+            .iter()
+            .any(|e| e.secret == inc.secret && e.issuer == inc.issuer && e.account == inc.account);
+        if duplicate {
+            report.skipped += 1;
+            continue;
+        }
+
+        // An orphan tombstone (nothing locally to delete) is a no-op, not
+        // a new dead entry.
+        if inc.deleted_at.is_some() {
+            report.skipped += 1;
+            continue;
+        }
+
+        result.push(inc.clone());
+        report.added += 1;
+    }
+
+    (result, report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: Uuid, issuer: &str, account: &str, secret: &str, updated_at: i64) -> Entry {
+        Entry {
+            id,
+            entry_type: EntryType::Totp,
+            issuer: Some(issuer.to_string()),
+            account: account.to_string(),
+            secret: secret.to_string(),
+            algorithm: Algorithm::Sha1,
+            digits: 6,
+            period: Some(30),
+            counter: None,
+            note: None,
+            favorite: false,
+            sort: 0,
+            created_at: 1_000,
+            updated_at,
+            deleted_at: None,
+            ext: BTreeMap::new(),
+        }
+    }
+
+    fn tombstone_of(mut e: Entry, deleted_at: i64) -> Entry {
+        e.deleted_at = Some(deleted_at);
+        e.updated_at = deleted_at;
+        e
+    }
+
+    // ---- Entry (de)serialization ---------------------------------------
+
+    #[test]
+    fn entry_round_trips_through_json() {
+        let e = entry(Uuid::new_v4(), "Example", "alice@example.com", "JBSWY3DPEHPK3PXP", 100);
+        let json = serde_json::to_vec(&e).unwrap();
+        let back: Entry = serde_json::from_slice(&json).unwrap();
+        assert_eq!(e, back);
+    }
+
+    #[test]
+    fn entry_defaults_digits_and_algorithm_when_absent() {
+        let json = serde_json::json!({
+            "id": Uuid::new_v4(),
+            "type": "totp",
+            "account": "alice@example.com",
+            "secret": "JBSWY3DPEHPK3PXP",
+            "created_at": 1,
+            "updated_at": 1
+        });
+        let e: Entry = serde_json::from_value(json).unwrap();
+        assert_eq!(e.digits, 6);
+        assert_eq!(e.algorithm, Algorithm::Sha1);
+        assert_eq!(e.issuer, None);
+        assert!(!e.favorite);
+        assert_eq!(e.sort, 0);
+    }
+
+    #[test]
+    fn entry_preserves_unknown_fields_on_round_trip() {
+        let json = serde_json::json!({
+            "id": Uuid::new_v4(),
+            "type": "totp",
+            "account": "alice@example.com",
+            "secret": "JBSWY3DPEHPK3PXP",
+            "created_at": 1,
+            "updated_at": 1,
+            "from_the_future": {"nested": true, "n": 7},
+            "another_unknown": "value"
+        });
+        let e: Entry = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(
+            e.ext.get("from_the_future"),
+            Some(&serde_json::json!({"nested": true, "n": 7}))
+        );
+        assert_eq!(e.ext.get("another_unknown"), Some(&serde_json::json!("value")));
+
+        // Re-serializing adds this version's own defaulted fields
+        // (algorithm, digits, favorite, sort) that weren't present in the
+        // minimal input — that's expected, not data loss. What I9 actually
+        // requires is a *fixed point*: once those defaults are written
+        // once, a second round trip must change nothing further, and the
+        // unknown fields must still be there, untouched, after it.
+        let once = serde_json::to_value(&e).unwrap();
+        let e2: Entry = serde_json::from_value(once.clone()).unwrap();
+        let twice = serde_json::to_value(&e2).unwrap();
+        assert_eq!(once, twice);
+        assert_eq!(twice["from_the_future"], json["from_the_future"]);
+        assert_eq!(twice["another_unknown"], json["another_unknown"]);
+    }
+
+    // ---- Vault round trip (S2 exit criterion) ---------------------------
+
+    #[test]
+    fn vault_round_trip_at_rest() {
+        let vault_id = Uuid::new_v4();
+        let vault_key = crypto::VaultKey::generate();
+        let entries = vec![
+            entry(Uuid::new_v4(), "Example", "alice@example.com", "JBSWY3DPEHPK3PXP", 100),
+            entry(Uuid::new_v4(), "Другой", "bob@example.com", "KRSXG5CTMVRXEZLU", 200),
+        ];
+
+        let sealed = seal_vault(vault_id, &entries, &vault_key).unwrap();
+        let opened = open_vault(&sealed, &vault_key).unwrap();
+
+        assert_eq!(opened, entries);
+    }
+
+    #[test]
+    fn vault_round_trip_at_rest_has_empty_slots() {
+        let vault_key = crypto::VaultKey::generate();
+        let sealed = seal_vault(Uuid::new_v4(), &[], &vault_key).unwrap();
+        let file: VaultFile = serde_json::from_slice(&sealed).unwrap();
+        assert!(file.slots.is_empty());
+        assert_eq!(file.format, FORMAT_NAME);
+        assert_eq!(file.version, CURRENT_VERSION);
+        assert_eq!(file.cipher, CIPHER_NAME);
+    }
+
+    #[test]
+    fn vault_round_trip_for_export_with_passphrase() {
+        let vault_id = Uuid::new_v4();
+        let vault_key = crypto::VaultKey::generate();
+        let entries = vec![entry(Uuid::new_v4(), "Example", "alice@example.com", "JBSWY3DPEHPK3PXP", 100)];
+
+        let sealed = seal_vault_for_export(vault_id, &entries, &vault_key, "correct horse battery staple").unwrap();
+
+        let file: VaultFile = serde_json::from_slice(&sealed).unwrap();
+        assert_eq!(file.slots.len(), 1);
+        assert_eq!(file.slots[0].slot_type, "passphrase");
+
+        let opened = open_vault_with_passphrase(&sealed, "correct horse battery staple").unwrap();
+        assert_eq!(opened, entries);
+    }
+
+    #[test]
+    fn export_wrong_passphrase_fails_cleanly() {
+        let vault_key = crypto::VaultKey::generate();
+        let sealed = seal_vault_for_export(Uuid::new_v4(), &[], &vault_key, "right passphrase").unwrap();
+        let result = open_vault_with_passphrase(&sealed, "wrong passphrase");
+        assert_eq!(result, Err(VaultError::WrongPassphrase));
+    }
+
+    #[test]
+    fn at_rest_file_opened_with_wrong_key_fails_cleanly() {
+        let vault_key = crypto::VaultKey::generate();
+        let wrong_key = crypto::VaultKey::generate();
+        let sealed = seal_vault(Uuid::new_v4(), &[], &vault_key).unwrap();
+        let result = open_vault(&sealed, &wrong_key);
+        assert_eq!(result, Err(VaultError::Tampered));
+    }
+
+    #[test]
+    fn at_rest_file_has_no_passphrase_slot_to_open_with_a_passphrase() {
+        let vault_key = crypto::VaultKey::generate();
+        let sealed = seal_vault(Uuid::new_v4(), &[], &vault_key).unwrap();
+        let result = open_vault_with_passphrase(&sealed, "anything");
+        assert_eq!(result, Err(VaultError::NoPassphraseSlot));
+    }
+
+    // ---- Tamper tests at the vault-file level ---------------------------
+
+    #[test]
+    fn tampered_payload_byte_fails_to_open() {
+        let vault_key = crypto::VaultKey::generate();
+        let entries = vec![entry(Uuid::new_v4(), "Example", "alice@example.com", "JBSWY3DPEHPK3PXP", 1)];
+        let sealed = seal_vault(Uuid::new_v4(), &entries, &vault_key).unwrap();
+
+        let mut file: VaultFile = serde_json::from_slice(&sealed).unwrap();
+        // Flip a byte in the middle of the base64 payload text.
+        let mut payload_bytes = file.payload.into_bytes();
+        let mid = payload_bytes.len() / 2;
+        payload_bytes[mid] = if payload_bytes[mid] == b'A' { b'B' } else { b'A' };
+        file.payload = String::from_utf8(payload_bytes).unwrap();
+
+        let tampered = serde_json::to_vec(&file).unwrap();
+        assert_eq!(open_vault(&tampered, &vault_key), Err(VaultError::Tampered));
+    }
+
+    #[test]
+    fn tampered_nonce_fails_to_open() {
+        let vault_key = crypto::VaultKey::generate();
+        let sealed = seal_vault(Uuid::new_v4(), &[], &vault_key).unwrap();
+
+        let mut file: VaultFile = serde_json::from_slice(&sealed).unwrap();
+        let mut nonce_bytes = file.nonce.into_bytes();
+        let mid = nonce_bytes.len() / 2;
+        nonce_bytes[mid] = if nonce_bytes[mid] == b'A' { b'B' } else { b'A' };
+        file.nonce = String::from_utf8(nonce_bytes).unwrap();
+
+        let tampered = serde_json::to_vec(&file).unwrap();
+        assert_eq!(open_vault(&tampered, &vault_key), Err(VaultError::Tampered));
+    }
+
+    #[test]
+    fn tampered_header_field_fails_to_open() {
+        // Swapping an authenticated header field (here: `vault_id`) must
+        // be caught even though `vault_id` has nothing to do with the
+        // cipher itself — this is exactly what authenticating the header
+        // alongside the payload is for (`FORMAT.md`).
+        let vault_key = crypto::VaultKey::generate();
+        let sealed = seal_vault(Uuid::new_v4(), &[], &vault_key).unwrap();
+
+        let mut file: VaultFile = serde_json::from_slice(&sealed).unwrap();
+        file.vault_id = Uuid::new_v4();
+
+        let tampered = serde_json::to_vec(&file).unwrap();
+        assert_eq!(open_vault(&tampered, &vault_key), Err(VaultError::Tampered));
+    }
+
+    #[test]
+    fn corrupted_header_json_fails_cleanly_not_a_panic() {
+        let vault_key = crypto::VaultKey::generate();
+        let sealed = seal_vault(Uuid::new_v4(), &[], &vault_key).unwrap();
+        let mut corrupted = sealed.clone();
+        // Truncate the file mid-header — this must be a clean error, never
+        // a panic, since a corrupted file is exactly what this test
+        // simulates (accidental truncation, a bad transfer, disk damage).
+        corrupted.truncate(10);
+        let result = open_vault(&corrupted, &vault_key);
+        assert!(matches!(result, Err(VaultError::Malformed(_))));
+    }
+
+    #[test]
+    fn garbage_bytes_fail_cleanly_not_a_panic() {
+        let vault_key = crypto::VaultKey::generate();
+        let result = open_vault(b"not json at all", &vault_key);
+        assert!(matches!(result, Err(VaultError::Malformed(_))));
+    }
+
+    #[test]
+    fn unknown_version_is_rejected() {
+        let vault_key = crypto::VaultKey::generate();
+        let sealed = seal_vault(Uuid::new_v4(), &[], &vault_key).unwrap();
+        let mut file: VaultFile = serde_json::from_slice(&sealed).unwrap();
+        file.version = 999;
+        let tampered = serde_json::to_vec(&file).unwrap();
+        assert_eq!(open_vault(&tampered, &vault_key), Err(VaultError::UnsupportedVersion(999)));
+    }
+
+    #[test]
+    fn unsupported_format_name_is_rejected() {
+        let vault_key = crypto::VaultKey::generate();
+        let sealed = seal_vault(Uuid::new_v4(), &[], &vault_key).unwrap();
+        let mut file: VaultFile = serde_json::from_slice(&sealed).unwrap();
+        file.format = "some-other-vault-format".to_string();
+        let tampered = serde_json::to_vec(&file).unwrap();
+        assert_eq!(
+            open_vault(&tampered, &vault_key),
+            Err(VaultError::UnsupportedFormat("some-other-vault-format".to_string()))
+        );
+    }
+
+    #[test]
+    fn vault_file_preserves_unknown_top_level_fields_on_round_trip() {
+        let vault_key = crypto::VaultKey::generate();
+        let sealed = seal_vault(Uuid::new_v4(), &[], &vault_key).unwrap();
+        let mut value: serde_json::Value = serde_json::from_slice(&sealed).unwrap();
+        value["sync_hint"] = serde_json::json!("future-phase-3-field");
+
+        let file: VaultFile = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(
+            file.ext.get("sync_hint"),
+            Some(&serde_json::json!("future-phase-3-field"))
+        );
+        let round_tripped = serde_json::to_value(&file).unwrap();
+        assert_eq!(round_tripped, value);
+    }
+
+    // ---- Merge rules, each exercised independently -----------------------
+
+    #[test]
+    fn merge_rule1_newer_updated_at_wins_by_id() {
+        let id = Uuid::new_v4();
+        let existing = vec![entry(id, "Example", "alice@example.com", "SECRETAAAA", 100)];
+        let mut newer = existing[0].clone();
+        newer.account = "alice-new@example.com".to_string();
+        newer.updated_at = 200;
+
+        let (merged, report) = merge_entries(&existing, &[newer.clone()]);
+        assert_eq!(merged, vec![newer]);
+        assert_eq!(report, MergeReport { added: 0, updated: 1, skipped: 0 });
+    }
+
+    #[test]
+    fn merge_rule1_older_updated_at_is_skipped() {
+        let id = Uuid::new_v4();
+        let existing = vec![entry(id, "Example", "alice@example.com", "SECRETAAAA", 200)];
+        let mut older = existing[0].clone();
+        older.account = "alice-old@example.com".to_string();
+        older.updated_at = 100;
+
+        let (merged, report) = merge_entries(&existing, &[older]);
+        assert_eq!(merged, existing);
+        assert_eq!(report, MergeReport { added: 0, updated: 0, skipped: 1 });
+    }
+
+    #[test]
+    fn merge_rule2_no_id_match_same_secret_issuer_account_is_duplicate() {
+        let existing = vec![entry(Uuid::new_v4(), "Example", "alice@example.com", "SECRETAAAA", 100)];
+        // Different id, but same secret/issuer/account.
+        let incoming = entry(Uuid::new_v4(), "Example", "alice@example.com", "SECRETAAAA", 500);
+
+        let (merged, report) = merge_entries(&existing, &[incoming]);
+        assert_eq!(merged, existing, "existing entry is kept, not overwritten");
+        assert_eq!(report, MergeReport { added: 0, updated: 0, skipped: 1 });
+    }
+
+    #[test]
+    fn merge_rule3_newer_tombstone_deletes_matching_entry() {
+        let id = Uuid::new_v4();
+        let existing = vec![entry(id, "Example", "alice@example.com", "SECRETAAAA", 100)];
+        let tombstone = tombstone_of(existing[0].clone(), 200);
+
+        let (merged, report) = merge_entries(&existing, std::slice::from_ref(&tombstone));
+        assert_eq!(merged, vec![tombstone]);
+        assert_eq!(report, MergeReport { added: 0, updated: 1, skipped: 0 });
+    }
+
+    #[test]
+    fn merge_rule3_older_tombstone_is_ignored() {
+        let id = Uuid::new_v4();
+        let existing = vec![entry(id, "Example", "alice@example.com", "SECRETAAAA", 500)];
+        let stale_tombstone = tombstone_of(existing[0].clone(), 100);
+
+        let (merged, report) = merge_entries(&existing, &[stale_tombstone]);
+        assert_eq!(merged, existing, "the live entry must survive a stale tombstone");
+        assert_eq!(report, MergeReport { added: 0, updated: 0, skipped: 1 });
+    }
+
+    #[test]
+    fn merge_orphan_tombstone_with_no_match_is_skipped_not_inserted() {
+        let existing: Vec<Entry> = vec![];
+        let orphan_tombstone = tombstone_of(
+            entry(Uuid::new_v4(), "Ghost", "nobody@example.com", "GHOSTSECRET", 100),
+            150,
+        );
+
+        let (merged, report) = merge_entries(&existing, &[orphan_tombstone]);
+        assert!(merged.is_empty());
+        assert_eq!(report, MergeReport { added: 0, updated: 0, skipped: 1 });
+    }
+
+    #[test]
+    fn merge_new_entry_with_no_match_at_all_is_added() {
+        let existing = vec![entry(Uuid::new_v4(), "Example", "alice@example.com", "SECRETAAAA", 100)];
+        let new_entry = entry(Uuid::new_v4(), "Other", "carol@example.com", "SECRETBBBB", 50);
+
+        let (merged, report) = merge_entries(&existing, std::slice::from_ref(&new_entry));
+        assert_eq!(merged.len(), 2);
+        assert!(merged.contains(&new_entry));
+        assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: 0 });
+    }
+
+    #[test]
+    fn merge_report_counts_across_a_mixed_batch() {
+        let keep_id = Uuid::new_v4();
+        let update_id = Uuid::new_v4();
+        let existing = vec![
+            entry(keep_id, "Keep", "keep@example.com", "SECRETKEEP0", 500),
+            entry(update_id, "Update", "update@example.com", "SECRETUPD00", 100),
+        ];
+
+        let mut newer_update = existing[1].clone();
+        newer_update.updated_at = 999;
+        newer_update.note = Some("updated".to_string());
+
+        let stale_for_keep = {
+            let mut e = existing[0].clone();
+            e.updated_at = 1; // older than existing -> skipped
+            e.account = "stale@example.com".to_string();
+            e
+        };
+
+        let brand_new = entry(Uuid::new_v4(), "New", "new@example.com", "SECRETNEW00", 1);
+
+        let (merged, report) = merge_entries(&existing, &[newer_update.clone(), stale_for_keep, brand_new.clone()]);
+
+        assert_eq!(report, MergeReport { added: 1, updated: 1, skipped: 1 });
+        assert!(merged.contains(&newer_update));
+        assert!(merged.contains(&brand_new));
+        assert!(merged.contains(&existing[0]));
+        assert_eq!(merged.len(), 3);
+    }
+}
