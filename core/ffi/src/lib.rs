@@ -7,10 +7,32 @@
 //! `vault`, `crypto`, and `import` crates — never raw internal types from
 //! those crates that a shell has no legitimate use for.
 //!
-//! Sprint S0 only proves the UniFFI plumbing end-to-end with a trivial
-//! function; `parse_otpauth`, `generate`, `open_vault`, `seal_vault`,
-//! `export_vault`, and `import_file` land in later sprints as their backing
-//! crates are implemented.
+//! Sprint S0 only proved the UniFFI plumbing end-to-end with a trivial
+//! function. Sprint S3 adds the real surface the shell MVP needs:
+//!
+//! - [`parse_otpauth`] / [`validate_manual_entry`] (`entry` module) — the
+//!   Add-by-QR and Add-by-hand paths, both producing an [`FfiEntryDraft`]
+//!   for the Confirm-entry screen.
+//! - [`generate`] (`codegen` module) — the PRD's `generate(entry,
+//!   unix_time) -> Code` sketch, for the Code list screen.
+//! - [`VaultHandle`] (`vault_handle` module) — a stateful, per-session
+//!   object wrapping `vault::open_vault`/`vault::seal_vault` so entries
+//!   persist across app restarts.
+//!
+//! `export_vault` and `import_file` are not part of this surface yet —
+//! those are later sprints' jobs (export/passphrase flows, and the
+//! `import` crate's third-party formats), per `docs/SPRINTPLAN.md`.
+
+mod codegen;
+mod entry;
+mod vault_handle;
+
+pub use codegen::{generate, FfiCode, FfiCodeParams, FfiOtpError};
+pub use entry::{
+    parse_otpauth, validate_manual_entry, FfiAlgorithm, FfiEntry, FfiEntryDraft, FfiOtpType,
+    FfiParseError,
+};
+pub use vault_handle::{FfiVaultError, VaultHandle};
 
 uniffi::setup_scaffolding!();
 

@@ -487,6 +487,78 @@ fileprivate final class UniffiHandleMap<T>: @unchecked Sendable {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
+    typealias FfiType = UInt32
+    typealias SwiftType = UInt32
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt32 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
+    typealias FfiType = UInt64
+    typealias SwiftType = UInt64
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt64 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterInt64: FfiConverterPrimitive {
+    typealias FfiType = Int64
+    typealias SwiftType = Int64
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Int64 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: Int64, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterBool : FfiConverter {
+    typealias FfiType = Int8
+    typealias SwiftType = Bool
+
+    public static func lift(_ value: Int8) throws -> Bool {
+        return value != 0
+    }
+
+    public static func lower(_ value: Bool) -> Int8 {
+        return value ? 1 : 0
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Bool {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: Bool, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterString: FfiConverter {
     typealias SwiftType = String
     typealias FfiType = RustBuffer
@@ -529,6 +601,1310 @@ fileprivate struct FfiConverterString: FfiConverter {
         writeBytes(&buf, value.utf8)
     }
 }
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterData: FfiConverterRustBuffer {
+    typealias SwiftType = Data
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Data {
+        let len: Int32 = try readInt(&buf)
+        return Data(try readBytes(&buf, count: Int(len)))
+    }
+
+    public static func write(_ value: Data, into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        writeBytes(&buf, value)
+    }
+}
+
+
+
+
+/**
+ * A UniFFI object: the shell holds one `Arc<VaultHandle>` per unlocked
+ * session. Interior mutability (`Mutex`) is needed because UniFFI calls
+ * exported object methods on a shared reference.
+ */
+public protocol VaultHandleProtocol: AnyObject, Sendable {
+    
+    /**
+     * Assigns `id`/`created_at`/`updated_at`, appends `draft` as a new
+     * entry, reseals, and rewrites the file (FR-AC-5: nothing is written
+     * until this is called, i.e. until the user confirms).
+     */
+    func addEntry(draft: FfiEntryDraft) throws  -> FfiEntry
+    
+    /**
+     * Generates the current code for the entry with id `entry_id`, using
+     * the system time (`ffi`'s job to read, per `otp`'s "never read the
+     * clock" design — see `codegen` module docs).
+     */
+    func currentCode(entryId: String) throws  -> FfiCode
+    
+    /**
+     * Every live (non-tombstoned) entry, for the Code list screen
+     * (FR-CD-1). S3 has no delete flow, so a tombstone should never
+     * actually appear here yet — the filter is defensive, matching what
+     * every other reader of this vault format is expected to do.
+     */
+    func listEntries()  -> [FfiEntry]
+    
+}
+/**
+ * A UniFFI object: the shell holds one `Arc<VaultHandle>` per unlocked
+ * session. Interior mutability (`Mutex`) is needed because UniFFI calls
+ * exported object methods on a shared reference.
+ */
+open class VaultHandle: VaultHandleProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_ferrum_ffi_fn_clone_vaulthandle(self.handle, $0) }
+    }
+    /**
+     * Opens the vault file at `path` using `vault_key` (exactly 32 raw
+     * bytes), or — if no file exists there yet — starts a fresh, empty
+     * in-memory vault with a freshly generated `vault_id` (first run).
+     * Nothing is written to disk until the first [`Self::add_entry`].
+     */
+public convenience init(path: String, vaultKey: Data)throws  {
+    let handle =
+        try rustCallWithError(FfiConverterTypeFfiVaultError_lift) {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_constructor_vaulthandle_new(
+        FfiConverterString.lower(path),
+        FfiConverterData.lower(vaultKey),uniffiCallStatus
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_ferrum_ffi_fn_free_vaulthandle(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * Assigns `id`/`created_at`/`updated_at`, appends `draft` as a new
+     * entry, reseals, and rewrites the file (FR-AC-5: nothing is written
+     * until this is called, i.e. until the user confirms).
+     */
+open func addEntry(draft: FfiEntryDraft)throws  -> FfiEntry  {
+    return try  FfiConverterTypeFfiEntry_lift(try rustCallWithError(FfiConverterTypeFfiVaultError_lift) {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_method_vaulthandle_add_entry(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeFfiEntryDraft_lower(draft),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Generates the current code for the entry with id `entry_id`, using
+     * the system time (`ffi`'s job to read, per `otp`'s "never read the
+     * clock" design — see `codegen` module docs).
+     */
+open func currentCode(entryId: String)throws  -> FfiCode  {
+    return try  FfiConverterTypeFfiCode_lift(try rustCallWithError(FfiConverterTypeFfiVaultError_lift) {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_method_vaulthandle_current_code(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(entryId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Every live (non-tombstoned) entry, for the Code list screen
+     * (FR-CD-1). S3 has no delete flow, so a tombstone should never
+     * actually appear here yet — the filter is defensive, matching what
+     * every other reader of this vault format is expected to do.
+     */
+open func listEntries() -> [FfiEntry]  {
+    return try!  FfiConverterSequenceTypeFfiEntry.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_method_vaulthandle_list_entries(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeVaultHandle: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = VaultHandle
+
+    public static func lift(_ handle: UInt64) throws -> VaultHandle {
+        return VaultHandle(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: VaultHandle) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VaultHandle {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: VaultHandle, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVaultHandle_lift(_ handle: UInt64) throws -> VaultHandle {
+    return try FfiConverterTypeVaultHandle.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeVaultHandle_lower(_ value: VaultHandle) -> UInt64 {
+    return FfiConverterTypeVaultHandle.lower(value)
+}
+
+
+
+
+/**
+ * A generated code, ready to display.
+ *
+ * `valid_until` is a Unix-seconds timestamp for TOTP codes: the code
+ * stops being current at (and stays the same from `generate`'s
+ * `unix_time` up to, exclusive of) this instant. For HOTP codes there is
+ * no time-based expiry — this field is set to `u64::MAX` as an explicit
+ * sentinel ("never expires by the clock; only a new counter value makes
+ * it stale") rather than silently reusing the TOTP meaning. A shell
+ * should branch on the entry's otp type before interpreting this field,
+ * not compare it against the current time unconditionally.
+ */
+public struct FfiCode: Equatable, Hashable {
+    public var code: String
+    public var validUntil: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(code: String, validUntil: UInt64) {
+        self.code = code
+        self.validUntil = validUntil
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FfiCode: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiCode: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiCode {
+        return
+            try FfiCode(
+                code: FfiConverterString.read(from: &buf), 
+                validUntil: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FfiCode, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.code, into: &buf)
+        FfiConverterUInt64.write(value.validUntil, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiCode_lift(_ buf: RustBuffer) throws -> FfiCode {
+    return try FfiConverterTypeFfiCode.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiCode_lower(_ value: FfiCode) -> RustBuffer {
+    return FfiConverterTypeFfiCode.lower(value)
+}
+
+
+/**
+ * Everything needed to generate one code, independent of any saved
+ * `Entry` — this is what lets a Confirm-entry screen preview a code for
+ * an [`crate::entry::FfiEntryDraft`] before anything is saved, and it's
+ * also what `VaultHandle::current_code` builds internally from a stored
+ * entry.
+ */
+public struct FfiCodeParams: Equatable, Hashable {
+    public var otpType: FfiOtpType
+    public var secretBase32: String
+    public var algorithm: FfiAlgorithm
+    public var digits: UInt32
+    /**
+     * Used when `otp_type` is [`FfiOtpType::Totp`]. `None` is treated as
+     * the `otpauth://` convention default of 30 seconds
+     * (`uri::DEFAULT_PERIOD_SECS`), matching `FORMAT.md`'s guidance for an
+     * absent `period` on a `totp` entry.
+     */
+    public var periodSecs: UInt64?
+    /**
+     * Used when `otp_type` is [`FfiOtpType::Hotp`]. `None` defaults to 0
+     * (a fresh HOTP entry with no persisted counter yet).
+     */
+    public var counter: UInt64?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(otpType: FfiOtpType, secretBase32: String, algorithm: FfiAlgorithm, digits: UInt32, 
+        /**
+         * Used when `otp_type` is [`FfiOtpType::Totp`]. `None` is treated as
+         * the `otpauth://` convention default of 30 seconds
+         * (`uri::DEFAULT_PERIOD_SECS`), matching `FORMAT.md`'s guidance for an
+         * absent `period` on a `totp` entry.
+         */periodSecs: UInt64?, 
+        /**
+         * Used when `otp_type` is [`FfiOtpType::Hotp`]. `None` defaults to 0
+         * (a fresh HOTP entry with no persisted counter yet).
+         */counter: UInt64?) {
+        self.otpType = otpType
+        self.secretBase32 = secretBase32
+        self.algorithm = algorithm
+        self.digits = digits
+        self.periodSecs = periodSecs
+        self.counter = counter
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FfiCodeParams: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiCodeParams: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiCodeParams {
+        return
+            try FfiCodeParams(
+                otpType: FfiConverterTypeFfiOtpType.read(from: &buf), 
+                secretBase32: FfiConverterString.read(from: &buf), 
+                algorithm: FfiConverterTypeFfiAlgorithm.read(from: &buf), 
+                digits: FfiConverterUInt32.read(from: &buf), 
+                periodSecs: FfiConverterOptionUInt64.read(from: &buf), 
+                counter: FfiConverterOptionUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FfiCodeParams, into buf: inout [UInt8]) {
+        FfiConverterTypeFfiOtpType.write(value.otpType, into: &buf)
+        FfiConverterString.write(value.secretBase32, into: &buf)
+        FfiConverterTypeFfiAlgorithm.write(value.algorithm, into: &buf)
+        FfiConverterUInt32.write(value.digits, into: &buf)
+        FfiConverterOptionUInt64.write(value.periodSecs, into: &buf)
+        FfiConverterOptionUInt64.write(value.counter, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiCodeParams_lift(_ buf: RustBuffer) throws -> FfiCodeParams {
+    return try FfiConverterTypeFfiCodeParams.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiCodeParams_lower(_ value: FfiCodeParams) -> RustBuffer {
+    return FfiConverterTypeFfiCodeParams.lower(value)
+}
+
+
+/**
+ * A saved vault entry, as shown on the Code list screen (FR-CD-1).
+ *
+ * Deliberately has no `secret` field: once an entry is saved, nothing in
+ * S3's screens needs the raw secret again (code generation happens inside
+ * `VaultHandle::current_code`, in Rust) — per invariant I2, a seed should
+ * cross this boundary only on add, import, export, or show-as-QR, so it
+ * has no business being handed back out on every list refresh.
+ */
+public struct FfiEntry: Equatable, Hashable {
+    /**
+     * UUID text (`Uuid::to_string()`); opaque to the shell beyond passing
+     * it back to `VaultHandle::current_code`.
+     */
+    public var id: String
+    public var otpType: FfiOtpType
+    public var issuer: String?
+    public var account: String
+    public var algorithm: FfiAlgorithm
+    public var digits: UInt32
+    public var periodSecs: UInt64?
+    public var counter: UInt64?
+    public var note: String?
+    public var favorite: Bool
+    public var sort: Int64
+    public var createdAt: Int64
+    public var updatedAt: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * UUID text (`Uuid::to_string()`); opaque to the shell beyond passing
+         * it back to `VaultHandle::current_code`.
+         */id: String, otpType: FfiOtpType, issuer: String?, account: String, algorithm: FfiAlgorithm, digits: UInt32, periodSecs: UInt64?, counter: UInt64?, note: String?, favorite: Bool, sort: Int64, createdAt: Int64, updatedAt: Int64) {
+        self.id = id
+        self.otpType = otpType
+        self.issuer = issuer
+        self.account = account
+        self.algorithm = algorithm
+        self.digits = digits
+        self.periodSecs = periodSecs
+        self.counter = counter
+        self.note = note
+        self.favorite = favorite
+        self.sort = sort
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FfiEntry: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiEntry: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiEntry {
+        return
+            try FfiEntry(
+                id: FfiConverterString.read(from: &buf), 
+                otpType: FfiConverterTypeFfiOtpType.read(from: &buf), 
+                issuer: FfiConverterOptionString.read(from: &buf), 
+                account: FfiConverterString.read(from: &buf), 
+                algorithm: FfiConverterTypeFfiAlgorithm.read(from: &buf), 
+                digits: FfiConverterUInt32.read(from: &buf), 
+                periodSecs: FfiConverterOptionUInt64.read(from: &buf), 
+                counter: FfiConverterOptionUInt64.read(from: &buf), 
+                note: FfiConverterOptionString.read(from: &buf), 
+                favorite: FfiConverterBool.read(from: &buf), 
+                sort: FfiConverterInt64.read(from: &buf), 
+                createdAt: FfiConverterInt64.read(from: &buf), 
+                updatedAt: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FfiEntry, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterTypeFfiOtpType.write(value.otpType, into: &buf)
+        FfiConverterOptionString.write(value.issuer, into: &buf)
+        FfiConverterString.write(value.account, into: &buf)
+        FfiConverterTypeFfiAlgorithm.write(value.algorithm, into: &buf)
+        FfiConverterUInt32.write(value.digits, into: &buf)
+        FfiConverterOptionUInt64.write(value.periodSecs, into: &buf)
+        FfiConverterOptionUInt64.write(value.counter, into: &buf)
+        FfiConverterOptionString.write(value.note, into: &buf)
+        FfiConverterBool.write(value.favorite, into: &buf)
+        FfiConverterInt64.write(value.sort, into: &buf)
+        FfiConverterInt64.write(value.createdAt, into: &buf)
+        FfiConverterInt64.write(value.updatedAt, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiEntry_lift(_ buf: RustBuffer) throws -> FfiEntry {
+    return try FfiConverterTypeFfiEntry.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiEntry_lower(_ value: FfiEntry) -> RustBuffer {
+    return FfiConverterTypeFfiEntry.lower(value)
+}
+
+
+/**
+ * A parsed-but-not-yet-saved entry, shown on the Confirm-entry screen
+ * (FR-AC-5) before `VaultHandle::add_entry` writes anything.
+ *
+ * `secret_base32` is always the canonical form (upper-case, unpadded)
+ * regardless of how the original text was spaced/cased/padded — both
+ * [`parse_otpauth`] and [`validate_manual_entry`] normalize through
+ * `uri::decode_base32_secret`/`uri::encode_base32_secret` before this
+ * struct is built, so a shell never has to re-normalize it itself.
+ *
+ * This intentionally drops `uri::EntryDraft::extra_params`: those are
+ * otpauth-URI-level round-trip bookkeeping (for re-serializing a URI on
+ * export/show-as-QR, neither of which S3 implements), not part of the
+ * vault's own `Entry` shape — nothing in `FORMAT.md` has a place to put
+ * them, so carrying them across this boundary would just be dead weight a
+ * shell has no legitimate use for.
+ */
+public struct FfiEntryDraft: Equatable, Hashable {
+    public var otpType: FfiOtpType
+    public var issuer: String?
+    public var account: String
+    public var secretBase32: String
+    public var algorithm: FfiAlgorithm
+    public var digits: UInt32
+    /**
+     * Set for [`FfiOtpType::Totp`]; `None` for [`FfiOtpType::Hotp`].
+     */
+    public var periodSecs: UInt64?
+    /**
+     * Set for [`FfiOtpType::Hotp`]; `None` for [`FfiOtpType::Totp`].
+     */
+    public var counter: UInt64?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(otpType: FfiOtpType, issuer: String?, account: String, secretBase32: String, algorithm: FfiAlgorithm, digits: UInt32, 
+        /**
+         * Set for [`FfiOtpType::Totp`]; `None` for [`FfiOtpType::Hotp`].
+         */periodSecs: UInt64?, 
+        /**
+         * Set for [`FfiOtpType::Hotp`]; `None` for [`FfiOtpType::Totp`].
+         */counter: UInt64?) {
+        self.otpType = otpType
+        self.issuer = issuer
+        self.account = account
+        self.secretBase32 = secretBase32
+        self.algorithm = algorithm
+        self.digits = digits
+        self.periodSecs = periodSecs
+        self.counter = counter
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FfiEntryDraft: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiEntryDraft: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiEntryDraft {
+        return
+            try FfiEntryDraft(
+                otpType: FfiConverterTypeFfiOtpType.read(from: &buf), 
+                issuer: FfiConverterOptionString.read(from: &buf), 
+                account: FfiConverterString.read(from: &buf), 
+                secretBase32: FfiConverterString.read(from: &buf), 
+                algorithm: FfiConverterTypeFfiAlgorithm.read(from: &buf), 
+                digits: FfiConverterUInt32.read(from: &buf), 
+                periodSecs: FfiConverterOptionUInt64.read(from: &buf), 
+                counter: FfiConverterOptionUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FfiEntryDraft, into buf: inout [UInt8]) {
+        FfiConverterTypeFfiOtpType.write(value.otpType, into: &buf)
+        FfiConverterOptionString.write(value.issuer, into: &buf)
+        FfiConverterString.write(value.account, into: &buf)
+        FfiConverterString.write(value.secretBase32, into: &buf)
+        FfiConverterTypeFfiAlgorithm.write(value.algorithm, into: &buf)
+        FfiConverterUInt32.write(value.digits, into: &buf)
+        FfiConverterOptionUInt64.write(value.periodSecs, into: &buf)
+        FfiConverterOptionUInt64.write(value.counter, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiEntryDraft_lift(_ buf: RustBuffer) throws -> FfiEntryDraft {
+    return try FfiConverterTypeFfiEntryDraft.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiEntryDraft_lower(_ value: FfiEntryDraft) -> RustBuffer {
+    return FfiConverterTypeFfiEntryDraft.lower(value)
+}
+
+
+/**
+ * The HMAC hash algorithm backing a code. Mirrors `otp::Algorithm`/
+ * `vault::Algorithm` for the same reason as [`FfiOtpType`].
+ */
+
+public enum FfiAlgorithm: Equatable, Hashable {
+    
+    case sha1
+    case sha256
+    case sha512
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FfiAlgorithm: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiAlgorithm: FfiConverterRustBuffer {
+    typealias SwiftType = FfiAlgorithm
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiAlgorithm {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .sha1
+        
+        case 2: return .sha256
+        
+        case 3: return .sha512
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FfiAlgorithm, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .sha1:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .sha256:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .sha512:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiAlgorithm_lift(_ buf: RustBuffer) throws -> FfiAlgorithm {
+    return try FfiConverterTypeFfiAlgorithm.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiAlgorithm_lower(_ value: FfiAlgorithm) -> RustBuffer {
+    return FfiConverterTypeFfiAlgorithm.lower(value)
+}
+
+
+
+/**
+ * Everything that can go wrong generating a code: a 1:1 mapping of
+ * `otp::OtpError`'s variants, plus [`FfiOtpError::InvalidSecret`] for a
+ * `secret_base32` that isn't valid Base32 (a case `otp::OtpError` itself
+ * doesn't need to cover, since that crate only ever sees already-decoded
+ * bytes — decoding happens at this boundary).
+ */
+public 
+enum FfiOtpError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
+
+    
+    
+    case EmptySecret
+    case InvalidSecret(String
+    )
+    case InvalidDigits(got: UInt32
+    )
+    case InvalidPeriod(got: UInt64
+    )
+
+    
+
+    
+
+    
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+    
+}
+
+#if compiler(>=6)
+extension FfiOtpError: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiOtpError: FfiConverterRustBuffer {
+    typealias SwiftType = FfiOtpError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiOtpError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        
+
+        
+        case 1: return .EmptySecret
+        case 2: return .InvalidSecret(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 3: return .InvalidDigits(
+            got: try FfiConverterUInt32.read(from: &buf)
+            )
+        case 4: return .InvalidPeriod(
+            got: try FfiConverterUInt64.read(from: &buf)
+            )
+
+         default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FfiOtpError, into buf: inout [UInt8]) {
+        switch value {
+
+        
+
+        
+        
+        case .EmptySecret:
+            writeInt(&buf, Int32(1))
+        
+        
+        case let .InvalidSecret(v1):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .InvalidDigits(got):
+            writeInt(&buf, Int32(3))
+            FfiConverterUInt32.write(got, into: &buf)
+            
+        
+        case let .InvalidPeriod(got):
+            writeInt(&buf, Int32(4))
+            FfiConverterUInt64.write(got, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiOtpError_lift(_ buf: RustBuffer) throws -> FfiOtpError {
+    return try FfiConverterTypeFfiOtpError.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiOtpError_lower(_ value: FfiOtpError) -> RustBuffer {
+    return FfiConverterTypeFfiOtpError.lower(value)
+}
+
+
+/**
+ * Which RFC the entry's code generation follows. Mirrors `uri::OtpType`/
+ * `vault::EntryType`, which can't themselves cross the UniFFI boundary
+ * (uniffi records/enums must be defined in this crate).
+ */
+
+public enum FfiOtpType: Equatable, Hashable {
+    
+    case totp
+    case hotp
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FfiOtpType: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiOtpType: FfiConverterRustBuffer {
+    typealias SwiftType = FfiOtpType
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiOtpType {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .totp
+        
+        case 2: return .hotp
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FfiOtpType, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .totp:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .hotp:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiOtpType_lift(_ buf: RustBuffer) throws -> FfiOtpType {
+    return try FfiConverterTypeFfiOtpType.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiOtpType_lower(_ value: FfiOtpType) -> RustBuffer {
+    return FfiConverterTypeFfiOtpType.lower(value)
+}
+
+
+
+/**
+ * Everything that can go wrong turning user/QR input into an
+ * [`FfiEntryDraft`]. A 1:1 mapping of `uri::UriError`'s variants — kept as
+ * a separate type (rather than exposing `uri::UriError` itself across the
+ * boundary) so this crate's FFI surface doesn't leak an internal crate's
+ * error type directly, per this crate's own design rules.
+ */
+public 
+enum FfiParseError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
+
+    
+    
+    case Malformed(String
+    )
+    case WrongScheme(String
+    )
+    case UnsupportedType(String
+    )
+    case MissingLabel
+    case MissingSecret
+    case InvalidSecret(String
+    )
+    case EmptySecret
+    case InvalidAlgorithm(String
+    )
+    case InvalidDigitsValue(String
+    )
+    case DigitsOutOfRange(UInt32
+    )
+    case InvalidPeriodValue(String
+    )
+    case PeriodOutOfRange(UInt64
+    )
+    case MissingCounter
+    case InvalidCounterValue(String
+    )
+
+    
+
+    
+
+    
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+    
+}
+
+#if compiler(>=6)
+extension FfiParseError: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiParseError: FfiConverterRustBuffer {
+    typealias SwiftType = FfiParseError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiParseError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        
+
+        
+        case 1: return .Malformed(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 2: return .WrongScheme(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 3: return .UnsupportedType(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 4: return .MissingLabel
+        case 5: return .MissingSecret
+        case 6: return .InvalidSecret(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 7: return .EmptySecret
+        case 8: return .InvalidAlgorithm(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 9: return .InvalidDigitsValue(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 10: return .DigitsOutOfRange(
+            try FfiConverterUInt32.read(from: &buf)
+            )
+        case 11: return .InvalidPeriodValue(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 12: return .PeriodOutOfRange(
+            try FfiConverterUInt64.read(from: &buf)
+            )
+        case 13: return .MissingCounter
+        case 14: return .InvalidCounterValue(
+            try FfiConverterString.read(from: &buf)
+            )
+
+         default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FfiParseError, into buf: inout [UInt8]) {
+        switch value {
+
+        
+
+        
+        
+        case let .Malformed(v1):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .WrongScheme(v1):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .UnsupportedType(v1):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case .MissingLabel:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .MissingSecret:
+            writeInt(&buf, Int32(5))
+        
+        
+        case let .InvalidSecret(v1):
+            writeInt(&buf, Int32(6))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case .EmptySecret:
+            writeInt(&buf, Int32(7))
+        
+        
+        case let .InvalidAlgorithm(v1):
+            writeInt(&buf, Int32(8))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .InvalidDigitsValue(v1):
+            writeInt(&buf, Int32(9))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .DigitsOutOfRange(v1):
+            writeInt(&buf, Int32(10))
+            FfiConverterUInt32.write(v1, into: &buf)
+            
+        
+        case let .InvalidPeriodValue(v1):
+            writeInt(&buf, Int32(11))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .PeriodOutOfRange(v1):
+            writeInt(&buf, Int32(12))
+            FfiConverterUInt64.write(v1, into: &buf)
+            
+        
+        case .MissingCounter:
+            writeInt(&buf, Int32(13))
+        
+        
+        case let .InvalidCounterValue(v1):
+            writeInt(&buf, Int32(14))
+            FfiConverterString.write(v1, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiParseError_lift(_ buf: RustBuffer) throws -> FfiParseError {
+    return try FfiConverterTypeFfiParseError.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiParseError_lower(_ value: FfiParseError) -> RustBuffer {
+    return FfiConverterTypeFfiParseError.lower(value)
+}
+
+
+/**
+ * Everything that can go wrong opening, mutating, or persisting a vault
+ * through a [`VaultHandle`]. Combines `vault::VaultError`'s variants
+ * (file-format problems) with the handle's own concerns (file I/O, a
+ * malformed vault-key argument, an unknown entry id) — kept as `ffi`'s own
+ * type rather than exposing `vault::VaultError` directly across the
+ * boundary.
+ */
+public 
+enum FfiVaultError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
+
+    
+    
+    case Io(String
+    )
+    case Malformed(String
+    )
+    case UnsupportedFormat(String
+    )
+    case UnsupportedVersion(UInt32
+    )
+    case UnsupportedCipher(String
+    )
+    case NoPassphraseSlot
+    case Tampered
+    case WrongPassphrase
+    case Kdf(String
+    )
+    case InvalidKeyLength(UInt64
+    )
+    case EntryNotFound
+    case CodeGeneration(String
+    )
+
+    
+
+    
+
+    
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+    
+}
+
+#if compiler(>=6)
+extension FfiVaultError: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiVaultError: FfiConverterRustBuffer {
+    typealias SwiftType = FfiVaultError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiVaultError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        
+
+        
+        case 1: return .Io(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 2: return .Malformed(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 3: return .UnsupportedFormat(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 4: return .UnsupportedVersion(
+            try FfiConverterUInt32.read(from: &buf)
+            )
+        case 5: return .UnsupportedCipher(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 6: return .NoPassphraseSlot
+        case 7: return .Tampered
+        case 8: return .WrongPassphrase
+        case 9: return .Kdf(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 10: return .InvalidKeyLength(
+            try FfiConverterUInt64.read(from: &buf)
+            )
+        case 11: return .EntryNotFound
+        case 12: return .CodeGeneration(
+            try FfiConverterString.read(from: &buf)
+            )
+
+         default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FfiVaultError, into buf: inout [UInt8]) {
+        switch value {
+
+        
+
+        
+        
+        case let .Io(v1):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .Malformed(v1):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .UnsupportedFormat(v1):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .UnsupportedVersion(v1):
+            writeInt(&buf, Int32(4))
+            FfiConverterUInt32.write(v1, into: &buf)
+            
+        
+        case let .UnsupportedCipher(v1):
+            writeInt(&buf, Int32(5))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case .NoPassphraseSlot:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .Tampered:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .WrongPassphrase:
+            writeInt(&buf, Int32(8))
+        
+        
+        case let .Kdf(v1):
+            writeInt(&buf, Int32(9))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .InvalidKeyLength(v1):
+            writeInt(&buf, Int32(10))
+            FfiConverterUInt64.write(v1, into: &buf)
+            
+        
+        case .EntryNotFound:
+            writeInt(&buf, Int32(11))
+        
+        
+        case let .CodeGeneration(v1):
+            writeInt(&buf, Int32(12))
+            FfiConverterString.write(v1, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiVaultError_lift(_ buf: RustBuffer) throws -> FfiVaultError {
+    return try FfiConverterTypeFfiVaultError.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiVaultError_lower(_ value: FfiVaultError) -> RustBuffer {
+    return FfiConverterTypeFfiVaultError.lower(value)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionUInt64: FfiConverterRustBuffer {
+    typealias SwiftType = UInt64?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterUInt64.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterUInt64.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
+    typealias SwiftType = String?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterString.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterString.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeFfiEntry: FfiConverterRustBuffer {
+    typealias SwiftType = [FfiEntry]
+
+    public static func write(_ value: [FfiEntry], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeFfiEntry.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [FfiEntry] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [FfiEntry]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeFfiEntry.read(from: &buf))
+        }
+        return seq
+    }
+}
 /**
  * Returns this crate's version string (`CARGO_PKG_VERSION`).
  *
@@ -541,6 +1917,62 @@ public func ferrumVersion() -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_ferrum_ffi_fn_func_ferrum_version(uniffiCallStatus
+    )
+})
+}
+/**
+ * Generates the code for `params` at `unix_time` (FR-CD-1). This is the
+ * one place `ffi` reaches for the system clock on behalf of a caller that
+ * already has a time to use (e.g. a shell about to display a preview); it
+ * does not read the clock itself — `unix_time` is an explicit argument,
+ * like every `otp` function it wraps.
+ */
+public func generate(params: FfiCodeParams, unixTime: UInt64)throws  -> FfiCode  {
+    return try  FfiConverterTypeFfiCode_lift(try rustCallWithError(FfiConverterTypeFfiOtpError_lift) {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_func_generate(
+        FfiConverterTypeFfiCodeParams_lower(params),
+        FfiConverterUInt64.lower(unixTime),uniffiCallStatus
+    )
+})
+}
+/**
+ * Parses a scanned/typed `otpauth://` URI into a confirmable draft
+ * (FR-AC-1). The only thing the QR-scan shell code is allowed to do with
+ * the raw scanned string — it must not inspect or parse it itself
+ * (invariant I3).
+ */
+public func parseOtpauth(uri: String)throws  -> FfiEntryDraft  {
+    return try  FfiConverterTypeFfiEntryDraft_lift(try rustCallWithError(FfiConverterTypeFfiParseError_lift) {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_func_parse_otpauth(
+        FfiConverterString.lower(uri),uniffiCallStatus
+    )
+})
+}
+/**
+ * Validates hand-typed Add-by-hand fields (FR-AC-2) into the same kind of
+ * confirmable draft [`parse_otpauth`] produces.
+ *
+ * Implementation note: this assembles a synthetic `otpauth://` URI from
+ * its arguments and calls `uri::parse_otpauth` on it, rather than
+ * re-implementing Base32 normalization or digit/period range checks here.
+ * That keeps manual entry and QR entry on exactly one validation path
+ * (`uri::parse_otpauth`'s), so the two can never silently drift apart on
+ * what counts as valid.
+ */
+public func validateManualEntry(otpType: FfiOtpType, issuer: String?, account: String, secretBase32: String, algorithm: FfiAlgorithm, digits: UInt32, periodSecs: UInt64?, counter: UInt64?)throws  -> FfiEntryDraft  {
+    return try  FfiConverterTypeFfiEntryDraft_lift(try rustCallWithError(FfiConverterTypeFfiParseError_lift) {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_func_validate_manual_entry(
+        FfiConverterTypeFfiOtpType_lower(otpType),
+        FfiConverterOptionString.lower(issuer),
+        FfiConverterString.lower(account),
+        FfiConverterString.lower(secretBase32),
+        FfiConverterTypeFfiAlgorithm_lower(algorithm),
+        FfiConverterUInt32.lower(digits),
+        FfiConverterOptionUInt64.lower(periodSecs),
+        FfiConverterOptionUInt64.lower(counter),uniffiCallStatus
     )
 })
 }
@@ -561,6 +1993,27 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.contractVersionMismatch
     }
     if (uniffi_ferrum_ffi_checksum_func_ferrum_version() != 58650) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ferrum_ffi_checksum_func_generate() != 27192) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ferrum_ffi_checksum_func_parse_otpauth() != 37571) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ferrum_ffi_checksum_func_validate_manual_entry() != 5077) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ferrum_ffi_checksum_method_vaulthandle_add_entry() != 50708) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ferrum_ffi_checksum_method_vaulthandle_current_code() != 25139) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ferrum_ffi_checksum_method_vaulthandle_list_entries() != 57273) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ferrum_ffi_checksum_constructor_vaulthandle_new() != 64588) {
         return InitializationResult.apiChecksumMismatch
     }
 

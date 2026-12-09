@@ -19,6 +19,23 @@ name = "ferrum_ffi"
 # `uniffi-bindgen` binary target below. No networking crate is pulled in by
 # any of uniffi's feature sets (see I1 — verified with `cargo tree`).
 uniffi = { version = "0.33", features = ["cli"] }
+# The core crates this surface wraps. `ffi` is glue only: it must not
+# duplicate parsing or cryptography that already lives in these crates
+# (invariant I3).
+otp = { path = "../otp" }
+uri = { path = "../uri" }
+vault = { path = "../vault" }
+crypto = { path = "../crypto" }
+thiserror = "1"
+# For reading a vault file's `vault_id` header field (a plain, public
+# struct field) without re-implementing `vault`'s own JSON parsing logic.
+serde_json = "1"
+# Entry/vault ids, and fresh ids assigned on `add_entry`.
+uuid = { version = "1", features = ["v4"] }
+# Building the synthetic `otpauth://` query string `validate_manual_entry`
+# feeds into `uri::parse_otpauth`, so manual entry reuses that crate's
+# Base32/range validation rather than duplicating it.
+percent-encoding = "2"
 
 [[bin]]
 name = "uniffi-bindgen"

@@ -243,10 +243,55 @@ typedef void (*UniffiForeignFutureCompleteVoid)(uint64_t, UniffiForeignFutureRes
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_CLONE_VAULTHANDLE
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_CLONE_VAULTHANDLE
+uint64_t uniffi_ferrum_ffi_fn_clone_vaulthandle(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_FREE_VAULTHANDLE
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_FREE_VAULTHANDLE
+void uniffi_ferrum_ffi_fn_free_vaulthandle(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_CONSTRUCTOR_VAULTHANDLE_NEW
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_CONSTRUCTOR_VAULTHANDLE_NEW
+uint64_t uniffi_ferrum_ffi_fn_constructor_vaulthandle_new(RustBuffer path, RustBuffer vault_key, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_ADD_ENTRY
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_ADD_ENTRY
+RustBuffer uniffi_ferrum_ffi_fn_method_vaulthandle_add_entry(uint64_t ptr, RustBuffer draft, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_CURRENT_CODE
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_CURRENT_CODE
+RustBuffer uniffi_ferrum_ffi_fn_method_vaulthandle_current_code(uint64_t ptr, RustBuffer entry_id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_LIST_ENTRIES
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_LIST_ENTRIES
+RustBuffer uniffi_ferrum_ffi_fn_method_vaulthandle_list_entries(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_FUNC_FERRUM_VERSION
 #define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_FUNC_FERRUM_VERSION
 RustBuffer uniffi_ferrum_ffi_fn_func_ferrum_version(RustCallStatus *_Nonnull out_status
     
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_FUNC_GENERATE
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_FUNC_GENERATE
+RustBuffer uniffi_ferrum_ffi_fn_func_generate(RustBuffer params, uint64_t unix_time, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_FUNC_PARSE_OTPAUTH
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_FUNC_PARSE_OTPAUTH
+RustBuffer uniffi_ferrum_ffi_fn_func_parse_otpauth(RustBuffer uri, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_FUNC_VALIDATE_MANUAL_ENTRY
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_FUNC_VALIDATE_MANUAL_ENTRY
+RustBuffer uniffi_ferrum_ffi_fn_func_validate_manual_entry(RustBuffer otp_type, RustBuffer issuer, RustBuffer account, RustBuffer secret_base32, RustBuffer algorithm, uint32_t digits, RustBuffer period_secs, RustBuffer counter, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_FFI_FERRUM_FFI_RUSTBUFFER_ALLOC
@@ -512,6 +557,48 @@ void ffi_ferrum_ffi_rust_future_complete_void(uint64_t handle, RustCallStatus *_
 #ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_FUNC_FERRUM_VERSION
 #define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_FUNC_FERRUM_VERSION
 uint16_t uniffi_ferrum_ffi_checksum_func_ferrum_version(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_FUNC_GENERATE
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_FUNC_GENERATE
+uint16_t uniffi_ferrum_ffi_checksum_func_generate(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_FUNC_PARSE_OTPAUTH
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_FUNC_PARSE_OTPAUTH
+uint16_t uniffi_ferrum_ffi_checksum_func_parse_otpauth(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_FUNC_VALIDATE_MANUAL_ENTRY
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_FUNC_VALIDATE_MANUAL_ENTRY
+uint16_t uniffi_ferrum_ffi_checksum_func_validate_manual_entry(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_ADD_ENTRY
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_ADD_ENTRY
+uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_add_entry(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_CURRENT_CODE
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_CURRENT_CODE
+uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_current_code(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_LIST_ENTRIES
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_LIST_ENTRIES
+uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_list_entries(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_CONSTRUCTOR_VAULTHANDLE_NEW
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_CONSTRUCTOR_VAULTHANDLE_NEW
+uint16_t uniffi_ferrum_ffi_checksum_constructor_vaulthandle_new(void
     
 );
 #endif

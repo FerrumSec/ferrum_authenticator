@@ -30,6 +30,7 @@ import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 // This is a helper for safely working with byte buffers returned from the Rust code.
 // A rust-owned buffer is represented by its capacity, its current length, and a
@@ -734,6 +735,20 @@ internal object IntegrityCheckingUniffiLib {
     internal fun ensureInitialized() = Unit
     external fun uniffi_ferrum_ffi_checksum_func_ferrum_version(
     ): Int
+    external fun uniffi_ferrum_ffi_checksum_func_generate(
+    ): Int
+    external fun uniffi_ferrum_ffi_checksum_func_parse_otpauth(
+    ): Int
+    external fun uniffi_ferrum_ffi_checksum_func_validate_manual_entry(
+    ): Int
+    external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_add_entry(
+    ): Int
+    external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_current_code(
+    ): Int
+    external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_list_entries(
+    ): Int
+    external fun uniffi_ferrum_ffi_checksum_constructor_vaulthandle_new(
+    ): Int
     external fun ffi_ferrum_ffi_uniffi_contract_version(
     ): Int
 
@@ -741,6 +756,11 @@ internal object IntegrityCheckingUniffiLib {
 }
 
 internal object UniffiLib {
+    
+    // The Cleaner for the whole library
+    internal val CLEANER: UniffiCleaner by lazy {
+        UniffiCleaner.create()
+    }
     
 
     init {
@@ -750,7 +770,25 @@ internal object UniffiLib {
     }
 
     internal fun ensureInitialized() = Unit
+    external fun uniffi_ferrum_ffi_fn_clone_vaulthandle(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Long
+    external fun uniffi_ferrum_ffi_fn_free_vaulthandle(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_ferrum_ffi_fn_constructor_vaulthandle_new(`path`: RustBuffer.ByValue,`vaultKey`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Long
+    external fun uniffi_ferrum_ffi_fn_method_vaulthandle_add_entry(`ptr`: Long,`draft`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ferrum_ffi_fn_method_vaulthandle_current_code(`ptr`: Long,`entryId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ferrum_ffi_fn_method_vaulthandle_list_entries(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_func_ferrum_version(uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ferrum_ffi_fn_func_generate(`params`: RustBuffer.ByValue,`unixTime`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ferrum_ffi_fn_func_parse_otpauth(`uri`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ferrum_ffi_fn_func_validate_manual_entry(`otpType`: RustBuffer.ByValue,`issuer`: RustBuffer.ByValue,`account`: RustBuffer.ByValue,`secretBase32`: RustBuffer.ByValue,`algorithm`: RustBuffer.ByValue,`digits`: Int,`periodSecs`: RustBuffer.ByValue,`counter`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun ffi_ferrum_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -874,6 +912,27 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ferrum_ffi_checksum_func_ferrum_version() and 0xFFFF) != 58650) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_ferrum_ffi_checksum_func_generate() and 0xFFFF) != 27192) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ferrum_ffi_checksum_func_parse_otpauth() and 0xFFFF) != 37571) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ferrum_ffi_checksum_func_validate_manual_entry() and 0xFFFF) != 5077) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_add_entry() and 0xFFFF) != 50708) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_current_code() and 0xFFFF) != 25139) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_list_entries() and 0xFFFF) != 57273) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ferrum_ffi_checksum_constructor_vaulthandle_new() and 0xFFFF) != 64588) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
 }
 
 /**
@@ -966,6 +1025,162 @@ object UniffiWithHandle
  * @suppress
  * */
 object NoHandle
+/**
+ * The cleaner interface for Object finalization code to run.
+ * This is the entry point to any implementation that we're using.
+ *
+ * The cleaner registers objects and returns cleanables, so now we are
+ * defining a `UniffiCleaner` with a `UniffiClenaer.Cleanable` to abstract the
+ * different implmentations available at compile time.
+ *
+ * @suppress
+ */
+interface UniffiCleaner {
+    interface Cleanable {
+        fun clean()
+    }
+
+    fun register(value: Any, cleanUpTask: Runnable): UniffiCleaner.Cleanable
+
+    companion object
+}
+
+// The fallback Jna cleaner, which is available for both Android, and the JVM.
+private class UniffiJnaCleaner : UniffiCleaner {
+    private val cleaner = com.sun.jna.internal.Cleaner.getCleaner()
+
+    override fun register(value: Any, cleanUpTask: Runnable): UniffiCleaner.Cleanable =
+        UniffiJnaCleanable(cleaner.register(value, cleanUpTask))
+}
+
+private class UniffiJnaCleanable(
+    private val cleanable: com.sun.jna.internal.Cleaner.Cleanable,
+) : UniffiCleaner.Cleanable {
+    override fun clean() = cleanable.clean()
+}
+
+
+// We decide at uniffi binding generation time whether we were
+// using Android or not.
+// There are further runtime checks to chose the correct implementation
+// of the cleaner.
+private fun UniffiCleaner.Companion.create(): UniffiCleaner =
+    try {
+        // For safety's sake: if the library hasn't been run in android_cleaner = true
+        // mode, but is being run on Android, then we still need to think about
+        // Android API versions.
+        // So we check if java.lang.ref.Cleaner is there, and use that…
+        java.lang.Class.forName("java.lang.ref.Cleaner")
+        JavaLangRefCleaner()
+    } catch (e: ClassNotFoundException) {
+        // … otherwise, fallback to the JNA cleaner.
+        UniffiJnaCleaner()
+    }
+
+private class JavaLangRefCleaner : UniffiCleaner {
+    val cleaner = java.lang.ref.Cleaner.create()
+
+    override fun register(value: Any, cleanUpTask: Runnable): UniffiCleaner.Cleanable =
+        JavaLangRefCleanable(cleaner.register(value, cleanUpTask))
+}
+
+private class JavaLangRefCleanable(
+    val cleanable: java.lang.ref.Cleaner.Cleanable
+) : UniffiCleaner.Cleanable {
+    override fun clean() = cleanable.clean()
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterUInt: FfiConverter<UInt, Int> {
+    override fun lift(value: Int): UInt {
+        return value.toUInt()
+    }
+
+    override fun read(buf: ByteBuffer): UInt {
+        return lift(buf.getInt())
+    }
+
+    override fun lower(value: UInt): Int {
+        return value.toInt()
+    }
+
+    override fun allocationSize(value: UInt) = 4UL
+
+    override fun write(value: UInt, buf: ByteBuffer) {
+        buf.putInt(value.toInt())
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterULong: FfiConverter<ULong, Long> {
+    override fun lift(value: Long): ULong {
+        return value.toULong()
+    }
+
+    override fun read(buf: ByteBuffer): ULong {
+        return lift(buf.getLong())
+    }
+
+    override fun lower(value: ULong): Long {
+        return value.toLong()
+    }
+
+    override fun allocationSize(value: ULong) = 8UL
+
+    override fun write(value: ULong, buf: ByteBuffer) {
+        buf.putLong(value.toLong())
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterLong: FfiConverter<Long, Long> {
+    override fun lift(value: Long): Long {
+        return value
+    }
+
+    override fun read(buf: ByteBuffer): Long {
+        return buf.getLong()
+    }
+
+    override fun lower(value: Long): Long {
+        return value
+    }
+
+    override fun allocationSize(value: Long) = 8UL
+
+    override fun write(value: Long, buf: ByteBuffer) {
+        buf.putLong(value)
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterBoolean: FfiConverter<Boolean, Byte> {
+    override fun lift(value: Byte): Boolean {
+        return value.toInt() != 0
+    }
+
+    override fun read(buf: ByteBuffer): Boolean {
+        return lift(buf.get())
+    }
+
+    override fun lower(value: Boolean): Byte {
+        return if (value) 1.toByte() else 0.toByte()
+    }
+
+    override fun allocationSize(value: Boolean) = 1UL
+
+    override fun write(value: Boolean, buf: ByteBuffer) {
+        buf.put(lower(value))
+    }
+}
 
 /**
  * @suppress
@@ -1023,6 +1238,1590 @@ public object FfiConverterString: FfiConverter<String, RustBuffer.ByValue> {
         buf.put(byteBuf)
     }
 }
+
+/**
+ * @suppress
+ */
+public object FfiConverterByteArray: FfiConverterRustBuffer<ByteArray> {
+    override fun read(buf: ByteBuffer): ByteArray {
+        val len = buf.getInt()
+        val byteArr = ByteArray(len)
+        buf.get(byteArr)
+        return byteArr
+    }
+    override fun allocationSize(value: ByteArray): ULong {
+        return 4UL + value.size.toULong()
+    }
+    override fun write(value: ByteArray, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        buf.put(value)
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a handle
+// to the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its handle should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the handle, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+/**
+ * A UniFFI object: the shell holds one `Arc<VaultHandle>` per unlocked
+ * session. Interior mutability (`Mutex`) is needed because UniFFI calls
+ * exported object methods on a shared reference.
+ */
+public interface VaultHandleInterface {
+    
+    /**
+     * Assigns `id`/`created_at`/`updated_at`, appends `draft` as a new
+     * entry, reseals, and rewrites the file (FR-AC-5: nothing is written
+     * until this is called, i.e. until the user confirms).
+     */
+    fun `addEntry`(`draft`: FfiEntryDraft): FfiEntry
+    
+    /**
+     * Generates the current code for the entry with id `entry_id`, using
+     * the system time (`ffi`'s job to read, per `otp`'s "never read the
+     * clock" design — see `codegen` module docs).
+     */
+    fun `currentCode`(`entryId`: kotlin.String): FfiCode
+    
+    /**
+     * Every live (non-tombstoned) entry, for the Code list screen
+     * (FR-CD-1). S3 has no delete flow, so a tombstone should never
+     * actually appear here yet — the filter is defensive, matching what
+     * every other reader of this vault format is expected to do.
+     */
+    fun `listEntries`(): List<FfiEntry>
+    
+    companion object
+}
+
+/**
+ * A UniFFI object: the shell holds one `Arc<VaultHandle>` per unlocked
+ * session. Interior mutability (`Mutex`) is needed because UniFFI calls
+ * exported object methods on a shared reference.
+ */
+open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
+{
+
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
+    }
+
+    /**
+     * @suppress
+     *
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
+    }
+    /**
+     * Opens the vault file at `path` using `vault_key` (exactly 32 raw
+     * bytes), or — if no file exists there yet — starts a fresh, empty
+     * in-memory vault with a freshly generated `vault_id` (first run).
+     * Nothing is written to disk until the first [`Self::add_entry`].
+     */
+    constructor(`path`: kotlin.String, `vaultKey`: kotlin.ByteArray) :
+        this(UniffiWithHandle, 
+    uniffiRustCallWithError(FfiVaultException) { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_constructor_vaulthandle_new(
+    
+        
+        FfiConverterString.lower(`path`),
+        FfiConverterByteArray.lower(`vaultKey`),_status)
+}
+    )
+
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the handle being freed concurrently.
+        try {
+            return block(this.uniffiCloneHandle())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
+        override fun run() {
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_ferrum_ffi_fn_free_vaulthandle(handle, status)
+            }
+        }
+    }
+
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
+        return uniffiRustCall() { status ->
+            UniffiLib.uniffi_ferrum_ffi_fn_clone_vaulthandle(handle, status).also {
+                // Use a reachability fence to ensure this object isn't finalized while `handle` is
+                // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
+                // finalize this object and free the handle before Rust can clone it.
+                java.lang.ref.Reference.reachabilityFence(this)
+            }
+        }
+    }
+
+    
+    /**
+     * Assigns `id`/`created_at`/`updated_at`, appends `draft` as a new
+     * entry, reseals, and rewrites the file (FR-AC-5: nothing is written
+     * until this is called, i.e. until the user confirms).
+     */
+    @Throws(FfiVaultException::class)override fun `addEntry`(`draft`: FfiEntryDraft): FfiEntry {
+            return FfiConverterTypeFfiEntry.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiVaultException) { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_add_entry(
+        it,
+        
+        FfiConverterTypeFfiEntryDraft.lower(`draft`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Generates the current code for the entry with id `entry_id`, using
+     * the system time (`ffi`'s job to read, per `otp`'s "never read the
+     * clock" design — see `codegen` module docs).
+     */
+    @Throws(FfiVaultException::class)override fun `currentCode`(`entryId`: kotlin.String): FfiCode {
+            return FfiConverterTypeFfiCode.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiVaultException) { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_current_code(
+        it,
+        
+        FfiConverterString.lower(`entryId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Every live (non-tombstoned) entry, for the Code list screen
+     * (FR-CD-1). S3 has no delete flow, so a tombstone should never
+     * actually appear here yet — the filter is defensive, matching what
+     * every other reader of this vault format is expected to do.
+     */override fun `listEntries`(): List<FfiEntry> {
+            return FfiConverterSequenceTypeFfiEntry.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_list_entries(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+
+    
+
+
+    
+    
+    /**
+     * @suppress
+     */
+    companion object
+    
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeVaultHandle: FfiConverter<VaultHandle, Long> {
+    override fun lower(value: VaultHandle): Long {
+        return value.uniffiCloneHandle()
+    }
+
+    override fun lift(value: Long): VaultHandle {
+        return VaultHandle(UniffiWithHandle, value)
+    }
+
+    override fun read(buf: ByteBuffer): VaultHandle {
+        return lift(buf.getLong())
+    }
+
+    override fun allocationSize(value: VaultHandle) = 8UL
+
+    override fun write(value: VaultHandle, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
+
+
+
+/**
+ * A generated code, ready to display.
+ *
+ * `valid_until` is a Unix-seconds timestamp for TOTP codes: the code
+ * stops being current at (and stays the same from `generate`'s
+ * `unix_time` up to, exclusive of) this instant. For HOTP codes there is
+ * no time-based expiry — this field is set to `u64::MAX` as an explicit
+ * sentinel ("never expires by the clock; only a new counter value makes
+ * it stale") rather than silently reusing the TOTP meaning. A shell
+ * should branch on the entry's otp type before interpreting this field,
+ * not compare it against the current time unconditionally.
+ */
+data class FfiCode (
+    var `code`: kotlin.String
+    , 
+    var `validUntil`: kotlin.ULong
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiCode: FfiConverterRustBuffer<FfiCode> {
+    override fun read(buf: ByteBuffer): FfiCode {
+        return FfiCode(
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiCode) = (
+            FfiConverterString.allocationSize(value.`code`) +
+            FfiConverterULong.allocationSize(value.`validUntil`)
+    )
+
+    override fun write(value: FfiCode, buf: ByteBuffer) {
+            FfiConverterString.write(value.`code`, buf)
+            FfiConverterULong.write(value.`validUntil`, buf)
+    }
+}
+
+
+
+/**
+ * Everything needed to generate one code, independent of any saved
+ * `Entry` — this is what lets a Confirm-entry screen preview a code for
+ * an [`crate::entry::FfiEntryDraft`] before anything is saved, and it's
+ * also what `VaultHandle::current_code` builds internally from a stored
+ * entry.
+ */
+data class FfiCodeParams (
+    var `otpType`: FfiOtpType
+    , 
+    var `secretBase32`: kotlin.String
+    , 
+    var `algorithm`: FfiAlgorithm
+    , 
+    var `digits`: kotlin.UInt
+    , 
+    /**
+     * Used when `otp_type` is [`FfiOtpType::Totp`]. `None` is treated as
+     * the `otpauth://` convention default of 30 seconds
+     * (`uri::DEFAULT_PERIOD_SECS`), matching `FORMAT.md`'s guidance for an
+     * absent `period` on a `totp` entry.
+     */
+    var `periodSecs`: kotlin.ULong?
+    , 
+    /**
+     * Used when `otp_type` is [`FfiOtpType::Hotp`]. `None` defaults to 0
+     * (a fresh HOTP entry with no persisted counter yet).
+     */
+    var `counter`: kotlin.ULong?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiCodeParams: FfiConverterRustBuffer<FfiCodeParams> {
+    override fun read(buf: ByteBuffer): FfiCodeParams {
+        return FfiCodeParams(
+            FfiConverterTypeFfiOtpType.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterTypeFfiAlgorithm.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiCodeParams) = (
+            FfiConverterTypeFfiOtpType.allocationSize(value.`otpType`) +
+            FfiConverterString.allocationSize(value.`secretBase32`) +
+            FfiConverterTypeFfiAlgorithm.allocationSize(value.`algorithm`) +
+            FfiConverterUInt.allocationSize(value.`digits`) +
+            FfiConverterOptionalULong.allocationSize(value.`periodSecs`) +
+            FfiConverterOptionalULong.allocationSize(value.`counter`)
+    )
+
+    override fun write(value: FfiCodeParams, buf: ByteBuffer) {
+            FfiConverterTypeFfiOtpType.write(value.`otpType`, buf)
+            FfiConverterString.write(value.`secretBase32`, buf)
+            FfiConverterTypeFfiAlgorithm.write(value.`algorithm`, buf)
+            FfiConverterUInt.write(value.`digits`, buf)
+            FfiConverterOptionalULong.write(value.`periodSecs`, buf)
+            FfiConverterOptionalULong.write(value.`counter`, buf)
+    }
+}
+
+
+
+/**
+ * A saved vault entry, as shown on the Code list screen (FR-CD-1).
+ *
+ * Deliberately has no `secret` field: once an entry is saved, nothing in
+ * S3's screens needs the raw secret again (code generation happens inside
+ * `VaultHandle::current_code`, in Rust) — per invariant I2, a seed should
+ * cross this boundary only on add, import, export, or show-as-QR, so it
+ * has no business being handed back out on every list refresh.
+ */
+data class FfiEntry (
+    /**
+     * UUID text (`Uuid::to_string()`); opaque to the shell beyond passing
+     * it back to `VaultHandle::current_code`.
+     */
+    var `id`: kotlin.String
+    , 
+    var `otpType`: FfiOtpType
+    , 
+    var `issuer`: kotlin.String?
+    , 
+    var `account`: kotlin.String
+    , 
+    var `algorithm`: FfiAlgorithm
+    , 
+    var `digits`: kotlin.UInt
+    , 
+    var `periodSecs`: kotlin.ULong?
+    , 
+    var `counter`: kotlin.ULong?
+    , 
+    var `note`: kotlin.String?
+    , 
+    var `favorite`: kotlin.Boolean
+    , 
+    var `sort`: kotlin.Long
+    , 
+    var `createdAt`: kotlin.Long
+    , 
+    var `updatedAt`: kotlin.Long
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiEntry: FfiConverterRustBuffer<FfiEntry> {
+    override fun read(buf: ByteBuffer): FfiEntry {
+        return FfiEntry(
+            FfiConverterString.read(buf),
+            FfiConverterTypeFfiOtpType.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterTypeFfiAlgorithm.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiEntry) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterTypeFfiOtpType.allocationSize(value.`otpType`) +
+            FfiConverterOptionalString.allocationSize(value.`issuer`) +
+            FfiConverterString.allocationSize(value.`account`) +
+            FfiConverterTypeFfiAlgorithm.allocationSize(value.`algorithm`) +
+            FfiConverterUInt.allocationSize(value.`digits`) +
+            FfiConverterOptionalULong.allocationSize(value.`periodSecs`) +
+            FfiConverterOptionalULong.allocationSize(value.`counter`) +
+            FfiConverterOptionalString.allocationSize(value.`note`) +
+            FfiConverterBoolean.allocationSize(value.`favorite`) +
+            FfiConverterLong.allocationSize(value.`sort`) +
+            FfiConverterLong.allocationSize(value.`createdAt`) +
+            FfiConverterLong.allocationSize(value.`updatedAt`)
+    )
+
+    override fun write(value: FfiEntry, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterTypeFfiOtpType.write(value.`otpType`, buf)
+            FfiConverterOptionalString.write(value.`issuer`, buf)
+            FfiConverterString.write(value.`account`, buf)
+            FfiConverterTypeFfiAlgorithm.write(value.`algorithm`, buf)
+            FfiConverterUInt.write(value.`digits`, buf)
+            FfiConverterOptionalULong.write(value.`periodSecs`, buf)
+            FfiConverterOptionalULong.write(value.`counter`, buf)
+            FfiConverterOptionalString.write(value.`note`, buf)
+            FfiConverterBoolean.write(value.`favorite`, buf)
+            FfiConverterLong.write(value.`sort`, buf)
+            FfiConverterLong.write(value.`createdAt`, buf)
+            FfiConverterLong.write(value.`updatedAt`, buf)
+    }
+}
+
+
+
+/**
+ * A parsed-but-not-yet-saved entry, shown on the Confirm-entry screen
+ * (FR-AC-5) before `VaultHandle::add_entry` writes anything.
+ *
+ * `secret_base32` is always the canonical form (upper-case, unpadded)
+ * regardless of how the original text was spaced/cased/padded — both
+ * [`parse_otpauth`] and [`validate_manual_entry`] normalize through
+ * `uri::decode_base32_secret`/`uri::encode_base32_secret` before this
+ * struct is built, so a shell never has to re-normalize it itself.
+ *
+ * This intentionally drops `uri::EntryDraft::extra_params`: those are
+ * otpauth-URI-level round-trip bookkeeping (for re-serializing a URI on
+ * export/show-as-QR, neither of which S3 implements), not part of the
+ * vault's own `Entry` shape — nothing in `FORMAT.md` has a place to put
+ * them, so carrying them across this boundary would just be dead weight a
+ * shell has no legitimate use for.
+ */
+data class FfiEntryDraft (
+    var `otpType`: FfiOtpType
+    , 
+    var `issuer`: kotlin.String?
+    , 
+    var `account`: kotlin.String
+    , 
+    var `secretBase32`: kotlin.String
+    , 
+    var `algorithm`: FfiAlgorithm
+    , 
+    var `digits`: kotlin.UInt
+    , 
+    /**
+     * Set for [`FfiOtpType::Totp`]; `None` for [`FfiOtpType::Hotp`].
+     */
+    var `periodSecs`: kotlin.ULong?
+    , 
+    /**
+     * Set for [`FfiOtpType::Hotp`]; `None` for [`FfiOtpType::Totp`].
+     */
+    var `counter`: kotlin.ULong?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiEntryDraft: FfiConverterRustBuffer<FfiEntryDraft> {
+    override fun read(buf: ByteBuffer): FfiEntryDraft {
+        return FfiEntryDraft(
+            FfiConverterTypeFfiOtpType.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterTypeFfiAlgorithm.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiEntryDraft) = (
+            FfiConverterTypeFfiOtpType.allocationSize(value.`otpType`) +
+            FfiConverterOptionalString.allocationSize(value.`issuer`) +
+            FfiConverterString.allocationSize(value.`account`) +
+            FfiConverterString.allocationSize(value.`secretBase32`) +
+            FfiConverterTypeFfiAlgorithm.allocationSize(value.`algorithm`) +
+            FfiConverterUInt.allocationSize(value.`digits`) +
+            FfiConverterOptionalULong.allocationSize(value.`periodSecs`) +
+            FfiConverterOptionalULong.allocationSize(value.`counter`)
+    )
+
+    override fun write(value: FfiEntryDraft, buf: ByteBuffer) {
+            FfiConverterTypeFfiOtpType.write(value.`otpType`, buf)
+            FfiConverterOptionalString.write(value.`issuer`, buf)
+            FfiConverterString.write(value.`account`, buf)
+            FfiConverterString.write(value.`secretBase32`, buf)
+            FfiConverterTypeFfiAlgorithm.write(value.`algorithm`, buf)
+            FfiConverterUInt.write(value.`digits`, buf)
+            FfiConverterOptionalULong.write(value.`periodSecs`, buf)
+            FfiConverterOptionalULong.write(value.`counter`, buf)
+    }
+}
+
+
+
+/**
+ * The HMAC hash algorithm backing a code. Mirrors `otp::Algorithm`/
+ * `vault::Algorithm` for the same reason as [`FfiOtpType`].
+ */
+
+enum class FfiAlgorithm {
+    
+    SHA1,
+    SHA256,
+    SHA512;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiAlgorithm: FfiConverterRustBuffer<FfiAlgorithm> {
+    override fun read(buf: ByteBuffer) = try {
+        FfiAlgorithm.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: FfiAlgorithm) = 4UL
+
+    override fun write(value: FfiAlgorithm, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+
+
+/**
+ * Everything that can go wrong generating a code: a 1:1 mapping of
+ * `otp::OtpError`'s variants, plus [`FfiOtpError::InvalidSecret`] for a
+ * `secret_base32` that isn't valid Base32 (a case `otp::OtpError` itself
+ * doesn't need to cover, since that crate only ever sees already-decoded
+ * bytes — decoding happens at this boundary).
+ */
+sealed class FfiOtpException: kotlin.Exception() {
+    
+    class EmptySecret(
+        ) : FfiOtpException() {
+        override val message
+            get() = ""
+    }
+    
+    class InvalidSecret(
+        
+        val v1: kotlin.String
+        ) : FfiOtpException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    class InvalidDigits(
+        
+        val `got`: kotlin.UInt
+        ) : FfiOtpException() {
+        override val message
+            get() = "got=${ `got` }"
+    }
+    
+    class InvalidPeriod(
+        
+        val `got`: kotlin.ULong
+        ) : FfiOtpException() {
+        override val message
+            get() = "got=${ `got` }"
+    }
+    
+
+    
+
+
+    companion object ErrorHandler : UniffiRustCallStatusErrorHandler<FfiOtpException> {
+        override fun lift(error_buf: RustBuffer.ByValue): FfiOtpException = FfiConverterTypeFfiOtpError.lift(error_buf)
+    }
+
+    
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiOtpError : FfiConverterRustBuffer<FfiOtpException> {
+    override fun read(buf: ByteBuffer): FfiOtpException {
+        
+
+        return when(buf.getInt()) {
+            1 -> FfiOtpException.EmptySecret()
+            2 -> FfiOtpException.InvalidSecret(
+                FfiConverterString.read(buf),
+                )
+            3 -> FfiOtpException.InvalidDigits(
+                FfiConverterUInt.read(buf),
+                )
+            4 -> FfiOtpException.InvalidPeriod(
+                FfiConverterULong.read(buf),
+                )
+            else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: FfiOtpException): ULong {
+        return when(value) {
+            is FfiOtpException.EmptySecret -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is FfiOtpException.InvalidSecret -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+            is FfiOtpException.InvalidDigits -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterUInt.allocationSize(value.`got`)
+            )
+            is FfiOtpException.InvalidPeriod -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterULong.allocationSize(value.`got`)
+            )
+        }
+    }
+
+    override fun write(value: FfiOtpException, buf: ByteBuffer) {
+        when(value) {
+            is FfiOtpException.EmptySecret -> {
+                buf.putInt(1)
+                Unit
+            }
+            is FfiOtpException.InvalidSecret -> {
+                buf.putInt(2)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is FfiOtpException.InvalidDigits -> {
+                buf.putInt(3)
+                FfiConverterUInt.write(value.`got`, buf)
+                Unit
+            }
+            is FfiOtpException.InvalidPeriod -> {
+                buf.putInt(4)
+                FfiConverterULong.write(value.`got`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+
+}
+
+
+
+/**
+ * Which RFC the entry's code generation follows. Mirrors `uri::OtpType`/
+ * `vault::EntryType`, which can't themselves cross the UniFFI boundary
+ * (uniffi records/enums must be defined in this crate).
+ */
+
+enum class FfiOtpType {
+    
+    TOTP,
+    HOTP;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiOtpType: FfiConverterRustBuffer<FfiOtpType> {
+    override fun read(buf: ByteBuffer) = try {
+        FfiOtpType.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: FfiOtpType) = 4UL
+
+    override fun write(value: FfiOtpType, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+
+
+/**
+ * Everything that can go wrong turning user/QR input into an
+ * [`FfiEntryDraft`]. A 1:1 mapping of `uri::UriError`'s variants — kept as
+ * a separate type (rather than exposing `uri::UriError` itself across the
+ * boundary) so this crate's FFI surface doesn't leak an internal crate's
+ * error type directly, per this crate's own design rules.
+ */
+sealed class FfiParseException: kotlin.Exception() {
+    
+    class Malformed(
+        
+        val v1: kotlin.String
+        ) : FfiParseException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    class WrongScheme(
+        
+        val v1: kotlin.String
+        ) : FfiParseException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    class UnsupportedType(
+        
+        val v1: kotlin.String
+        ) : FfiParseException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    class MissingLabel(
+        ) : FfiParseException() {
+        override val message
+            get() = ""
+    }
+    
+    class MissingSecret(
+        ) : FfiParseException() {
+        override val message
+            get() = ""
+    }
+    
+    class InvalidSecret(
+        
+        val v1: kotlin.String
+        ) : FfiParseException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    class EmptySecret(
+        ) : FfiParseException() {
+        override val message
+            get() = ""
+    }
+    
+    class InvalidAlgorithm(
+        
+        val v1: kotlin.String
+        ) : FfiParseException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    class InvalidDigitsValue(
+        
+        val v1: kotlin.String
+        ) : FfiParseException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    class DigitsOutOfRange(
+        
+        val v1: kotlin.UInt
+        ) : FfiParseException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    class InvalidPeriodValue(
+        
+        val v1: kotlin.String
+        ) : FfiParseException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    class PeriodOutOfRange(
+        
+        val v1: kotlin.ULong
+        ) : FfiParseException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    class MissingCounter(
+        ) : FfiParseException() {
+        override val message
+            get() = ""
+    }
+    
+    class InvalidCounterValue(
+        
+        val v1: kotlin.String
+        ) : FfiParseException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+
+    
+
+
+    companion object ErrorHandler : UniffiRustCallStatusErrorHandler<FfiParseException> {
+        override fun lift(error_buf: RustBuffer.ByValue): FfiParseException = FfiConverterTypeFfiParseError.lift(error_buf)
+    }
+
+    
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiParseError : FfiConverterRustBuffer<FfiParseException> {
+    override fun read(buf: ByteBuffer): FfiParseException {
+        
+
+        return when(buf.getInt()) {
+            1 -> FfiParseException.Malformed(
+                FfiConverterString.read(buf),
+                )
+            2 -> FfiParseException.WrongScheme(
+                FfiConverterString.read(buf),
+                )
+            3 -> FfiParseException.UnsupportedType(
+                FfiConverterString.read(buf),
+                )
+            4 -> FfiParseException.MissingLabel()
+            5 -> FfiParseException.MissingSecret()
+            6 -> FfiParseException.InvalidSecret(
+                FfiConverterString.read(buf),
+                )
+            7 -> FfiParseException.EmptySecret()
+            8 -> FfiParseException.InvalidAlgorithm(
+                FfiConverterString.read(buf),
+                )
+            9 -> FfiParseException.InvalidDigitsValue(
+                FfiConverterString.read(buf),
+                )
+            10 -> FfiParseException.DigitsOutOfRange(
+                FfiConverterUInt.read(buf),
+                )
+            11 -> FfiParseException.InvalidPeriodValue(
+                FfiConverterString.read(buf),
+                )
+            12 -> FfiParseException.PeriodOutOfRange(
+                FfiConverterULong.read(buf),
+                )
+            13 -> FfiParseException.MissingCounter()
+            14 -> FfiParseException.InvalidCounterValue(
+                FfiConverterString.read(buf),
+                )
+            else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: FfiParseException): ULong {
+        return when(value) {
+            is FfiParseException.Malformed -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+            is FfiParseException.WrongScheme -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+            is FfiParseException.UnsupportedType -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+            is FfiParseException.MissingLabel -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is FfiParseException.MissingSecret -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is FfiParseException.InvalidSecret -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+            is FfiParseException.EmptySecret -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is FfiParseException.InvalidAlgorithm -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+            is FfiParseException.InvalidDigitsValue -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+            is FfiParseException.DigitsOutOfRange -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterUInt.allocationSize(value.v1)
+            )
+            is FfiParseException.InvalidPeriodValue -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+            is FfiParseException.PeriodOutOfRange -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterULong.allocationSize(value.v1)
+            )
+            is FfiParseException.MissingCounter -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is FfiParseException.InvalidCounterValue -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+        }
+    }
+
+    override fun write(value: FfiParseException, buf: ByteBuffer) {
+        when(value) {
+            is FfiParseException.Malformed -> {
+                buf.putInt(1)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is FfiParseException.WrongScheme -> {
+                buf.putInt(2)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is FfiParseException.UnsupportedType -> {
+                buf.putInt(3)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is FfiParseException.MissingLabel -> {
+                buf.putInt(4)
+                Unit
+            }
+            is FfiParseException.MissingSecret -> {
+                buf.putInt(5)
+                Unit
+            }
+            is FfiParseException.InvalidSecret -> {
+                buf.putInt(6)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is FfiParseException.EmptySecret -> {
+                buf.putInt(7)
+                Unit
+            }
+            is FfiParseException.InvalidAlgorithm -> {
+                buf.putInt(8)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is FfiParseException.InvalidDigitsValue -> {
+                buf.putInt(9)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is FfiParseException.DigitsOutOfRange -> {
+                buf.putInt(10)
+                FfiConverterUInt.write(value.v1, buf)
+                Unit
+            }
+            is FfiParseException.InvalidPeriodValue -> {
+                buf.putInt(11)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is FfiParseException.PeriodOutOfRange -> {
+                buf.putInt(12)
+                FfiConverterULong.write(value.v1, buf)
+                Unit
+            }
+            is FfiParseException.MissingCounter -> {
+                buf.putInt(13)
+                Unit
+            }
+            is FfiParseException.InvalidCounterValue -> {
+                buf.putInt(14)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+
+}
+
+
+
+
+
+/**
+ * Everything that can go wrong opening, mutating, or persisting a vault
+ * through a [`VaultHandle`]. Combines `vault::VaultError`'s variants
+ * (file-format problems) with the handle's own concerns (file I/O, a
+ * malformed vault-key argument, an unknown entry id) — kept as `ffi`'s own
+ * type rather than exposing `vault::VaultError` directly across the
+ * boundary.
+ */
+sealed class FfiVaultException: kotlin.Exception() {
+    
+    class Io(
+        
+        val v1: kotlin.String
+        ) : FfiVaultException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    class Malformed(
+        
+        val v1: kotlin.String
+        ) : FfiVaultException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    class UnsupportedFormat(
+        
+        val v1: kotlin.String
+        ) : FfiVaultException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    class UnsupportedVersion(
+        
+        val v1: kotlin.UInt
+        ) : FfiVaultException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    class UnsupportedCipher(
+        
+        val v1: kotlin.String
+        ) : FfiVaultException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    class NoPassphraseSlot(
+        ) : FfiVaultException() {
+        override val message
+            get() = ""
+    }
+    
+    class Tampered(
+        ) : FfiVaultException() {
+        override val message
+            get() = ""
+    }
+    
+    class WrongPassphrase(
+        ) : FfiVaultException() {
+        override val message
+            get() = ""
+    }
+    
+    class Kdf(
+        
+        val v1: kotlin.String
+        ) : FfiVaultException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    class InvalidKeyLength(
+        
+        val v1: kotlin.ULong
+        ) : FfiVaultException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    class EntryNotFound(
+        ) : FfiVaultException() {
+        override val message
+            get() = ""
+    }
+    
+    class CodeGeneration(
+        
+        val v1: kotlin.String
+        ) : FfiVaultException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+
+    
+
+
+    companion object ErrorHandler : UniffiRustCallStatusErrorHandler<FfiVaultException> {
+        override fun lift(error_buf: RustBuffer.ByValue): FfiVaultException = FfiConverterTypeFfiVaultError.lift(error_buf)
+    }
+
+    
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiVaultError : FfiConverterRustBuffer<FfiVaultException> {
+    override fun read(buf: ByteBuffer): FfiVaultException {
+        
+
+        return when(buf.getInt()) {
+            1 -> FfiVaultException.Io(
+                FfiConverterString.read(buf),
+                )
+            2 -> FfiVaultException.Malformed(
+                FfiConverterString.read(buf),
+                )
+            3 -> FfiVaultException.UnsupportedFormat(
+                FfiConverterString.read(buf),
+                )
+            4 -> FfiVaultException.UnsupportedVersion(
+                FfiConverterUInt.read(buf),
+                )
+            5 -> FfiVaultException.UnsupportedCipher(
+                FfiConverterString.read(buf),
+                )
+            6 -> FfiVaultException.NoPassphraseSlot()
+            7 -> FfiVaultException.Tampered()
+            8 -> FfiVaultException.WrongPassphrase()
+            9 -> FfiVaultException.Kdf(
+                FfiConverterString.read(buf),
+                )
+            10 -> FfiVaultException.InvalidKeyLength(
+                FfiConverterULong.read(buf),
+                )
+            11 -> FfiVaultException.EntryNotFound()
+            12 -> FfiVaultException.CodeGeneration(
+                FfiConverterString.read(buf),
+                )
+            else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: FfiVaultException): ULong {
+        return when(value) {
+            is FfiVaultException.Io -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+            is FfiVaultException.Malformed -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+            is FfiVaultException.UnsupportedFormat -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+            is FfiVaultException.UnsupportedVersion -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterUInt.allocationSize(value.v1)
+            )
+            is FfiVaultException.UnsupportedCipher -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+            is FfiVaultException.NoPassphraseSlot -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is FfiVaultException.Tampered -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is FfiVaultException.WrongPassphrase -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is FfiVaultException.Kdf -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+            is FfiVaultException.InvalidKeyLength -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterULong.allocationSize(value.v1)
+            )
+            is FfiVaultException.EntryNotFound -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is FfiVaultException.CodeGeneration -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+        }
+    }
+
+    override fun write(value: FfiVaultException, buf: ByteBuffer) {
+        when(value) {
+            is FfiVaultException.Io -> {
+                buf.putInt(1)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is FfiVaultException.Malformed -> {
+                buf.putInt(2)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is FfiVaultException.UnsupportedFormat -> {
+                buf.putInt(3)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is FfiVaultException.UnsupportedVersion -> {
+                buf.putInt(4)
+                FfiConverterUInt.write(value.v1, buf)
+                Unit
+            }
+            is FfiVaultException.UnsupportedCipher -> {
+                buf.putInt(5)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is FfiVaultException.NoPassphraseSlot -> {
+                buf.putInt(6)
+                Unit
+            }
+            is FfiVaultException.Tampered -> {
+                buf.putInt(7)
+                Unit
+            }
+            is FfiVaultException.WrongPassphrase -> {
+                buf.putInt(8)
+                Unit
+            }
+            is FfiVaultException.Kdf -> {
+                buf.putInt(9)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is FfiVaultException.InvalidKeyLength -> {
+                buf.putInt(10)
+                FfiConverterULong.write(value.v1, buf)
+                Unit
+            }
+            is FfiVaultException.EntryNotFound -> {
+                buf.putInt(11)
+                Unit
+            }
+            is FfiVaultException.CodeGeneration -> {
+                buf.putInt(12)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalULong: FfiConverterRustBuffer<kotlin.ULong?> {
+    override fun read(buf: ByteBuffer): kotlin.ULong? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterULong.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.ULong?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterULong.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.ULong?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterULong.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?> {
+    override fun read(buf: ByteBuffer): kotlin.String? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterString.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.String?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterString.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.String?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterString.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFfiEntry: FfiConverterRustBuffer<List<FfiEntry>> {
+    override fun read(buf: ByteBuffer): List<FfiEntry> {
+        val len = buf.getInt()
+        return List<FfiEntry>(len) {
+            FfiConverterTypeFfiEntry.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiEntry>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiEntry.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiEntry>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiEntry.write(it, buf)
+        }
+    }
+}
         /**
          * Returns this crate's version string (`CARGO_PKG_VERSION`).
          *
@@ -1036,6 +2835,74 @@ public object FfiConverterString: FfiConverter<String, RustBuffer.ByValue> {
     UniffiLib.uniffi_ferrum_ffi_fn_func_ferrum_version(
     
         _status)
+}
+    )
+    }
+    
+
+        /**
+         * Generates the code for `params` at `unix_time` (FR-CD-1). This is the
+         * one place `ffi` reaches for the system clock on behalf of a caller that
+         * already has a time to use (e.g. a shell about to display a preview); it
+         * does not read the clock itself — `unix_time` is an explicit argument,
+         * like every `otp` function it wraps.
+         */
+    @Throws(FfiOtpException::class) fun `generate`(`params`: FfiCodeParams, `unixTime`: kotlin.ULong): FfiCode {
+            return FfiConverterTypeFfiCode.lift(
+    uniffiRustCallWithError(FfiOtpException) { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_func_generate(
+    
+        
+        FfiConverterTypeFfiCodeParams.lower(`params`),
+        FfiConverterULong.lower(`unixTime`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Parses a scanned/typed `otpauth://` URI into a confirmable draft
+         * (FR-AC-1). The only thing the QR-scan shell code is allowed to do with
+         * the raw scanned string — it must not inspect or parse it itself
+         * (invariant I3).
+         */
+    @Throws(FfiParseException::class) fun `parseOtpauth`(`uri`: kotlin.String): FfiEntryDraft {
+            return FfiConverterTypeFfiEntryDraft.lift(
+    uniffiRustCallWithError(FfiParseException) { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_func_parse_otpauth(
+    
+        
+        FfiConverterString.lower(`uri`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Validates hand-typed Add-by-hand fields (FR-AC-2) into the same kind of
+         * confirmable draft [`parse_otpauth`] produces.
+         *
+         * Implementation note: this assembles a synthetic `otpauth://` URI from
+         * its arguments and calls `uri::parse_otpauth` on it, rather than
+         * re-implementing Base32 normalization or digit/period range checks here.
+         * That keeps manual entry and QR entry on exactly one validation path
+         * (`uri::parse_otpauth`'s), so the two can never silently drift apart on
+         * what counts as valid.
+         */
+    @Throws(FfiParseException::class) fun `validateManualEntry`(`otpType`: FfiOtpType, `issuer`: kotlin.String?, `account`: kotlin.String, `secretBase32`: kotlin.String, `algorithm`: FfiAlgorithm, `digits`: kotlin.UInt, `periodSecs`: kotlin.ULong?, `counter`: kotlin.ULong?): FfiEntryDraft {
+            return FfiConverterTypeFfiEntryDraft.lift(
+    uniffiRustCallWithError(FfiParseException) { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_func_validate_manual_entry(
+    
+        
+        FfiConverterTypeFfiOtpType.lower(`otpType`),
+        FfiConverterOptionalString.lower(`issuer`),
+        FfiConverterString.lower(`account`),
+        FfiConverterString.lower(`secretBase32`),
+        FfiConverterTypeFfiAlgorithm.lower(`algorithm`),
+        FfiConverterUInt.lower(`digits`),
+        FfiConverterOptionalULong.lower(`periodSecs`),
+        FfiConverterOptionalULong.lower(`counter`),_status)
 }
     )
     }
