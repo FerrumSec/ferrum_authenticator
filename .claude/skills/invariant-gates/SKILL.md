@@ -5,10 +5,14 @@ description: The nine load-bearing security invariants (I1-I9) from the Ferrum A
 
 # Invariant gates
 
-Ferrum Authenticator's PRD defines nine invariants that are meant to be CI gates once code exists.
-Treat them as gates now, manually, until the automated checks in this skill exist in the repo. A
-change that weakens one of these needs an explicit, stated decision from the user — never a silent
-workaround.
+Ferrum Authenticator's PRD defines nine invariants that its own text frames as CI gates. The project
+has since decided against that: no GitHub Actions, no other CI provider, no pipeline at all — this
+was an explicit user decision, not a gap waiting to be filled in. The checks in this skill are run
+manually instead, every time they apply, by whichever agent is making the change and again
+independently by `security-invariant-reviewer` before a sprint is considered closed. Manual-and-run
+every time is the permanent enforcement mechanism for this project, not a stand-in for automation
+that's coming later — don't propose setting up CI as a way to "finish" this. A change that weakens
+one of these invariants needs an explicit, stated decision from the user — never a silent workaround.
 
 | # | Invariant | How to check it |
 | --- | --- | --- |

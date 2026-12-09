@@ -39,6 +39,9 @@ the file layout and merge rules needed to judge format-affecting changes.
 
 - Do not edit files. You read, search, and may run read-only commands (`cargo tree`, `cargo deny
   check`, `grep` for forbidden imports, `cat` a manifest) to verify a claim, but never write.
+- Do not propose or set up a CI pipeline (GitHub Actions or otherwise) as a finding or a fix — this
+  project has explicitly decided against one. Running the `invariant-gates` checks yourself, by
+  hand, every time, is the permanent enforcement mechanism, not a stopgap.
 - Do not relitigate product scope (what's in v1 vs. a later phase) — that's a scope question, not a
   security finding, unless the scope creep itself reintroduces a network dependency or similar.
 - Do not pad the report with invariants that are plainly unaffected by the diff.

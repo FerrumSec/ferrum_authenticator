@@ -4,18 +4,36 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Current state
 
-This repository is pre-implementation (no Rust workspace, no iOS/Android projects, no CI yet, so
-there are no build/lint/test commands to run): it contains the product requirements document
-(`docs/Ferrum Authenticator PRD.md`), a screens reference image, a sprint plan (`docs/SPRINTPLAN.md`),
-a set of subagents/skills (below), and `assets/` — graphics (icons, the animated logo mark, the app
-icon) exported from the project's Quar Animator design file, which is the real UI source of truth;
-see `assets/README.md` and the `quar-design-source` skill before building any screen.
+Sprint S0 ("Foundations") is done; S1 ("Codes and URIs") is in progress. The repo now has:
 
-When the first code lands (per `docs/SPRINTPLAN.md`, starting with S0 "Foundations"), update this
-file with the actual workspace layout and commands (`cargo test`, `cargo deny`, UniFFI binding
-generation, Xcode/Gradle build invocations, etc.).
+- `core/` — the Cargo workspace: `otp`, `uri`, `vault`, `crypto`, `import` crates (stubs until their
+  own sprints land real logic — `otp`/`uri` are S1's job) and the real `ffi` crate (UniFFI, proc-macro
+  "library mode", no `.udl`). Build: `cd core && cargo build`. Test: `cargo test --workspace`. Lint:
+  `cargo clippy --workspace --all-targets`. Regenerate bindings: `core/generate-bindings.sh`. See
+  `core/README.md`, including the iOS linking recipe (direct static-lib link, not an XCFramework yet).
+- `ios/FerrumAuthenticator/` — a minimal SwiftUI scaffold proving the UniFFI call works
+  end-to-end, with a passing XCTest. `xcodebuild build`/`test` work from a plain Terminal; **running
+  `xcodebuild test` through Claude Code's own Bash-tool sandbox hangs on this machine** (a sandbox
+  limitation, confirmed root-caused — see the `xcodebuild-test-sandbox-limitation` memory) — ask the
+  user to run it themselves rather than retrying it here.
+- `android/` — a minimal Compose scaffold, same proof, with a passing instrumented test run against
+  a real emulator (AVD `ferrum_test`, API 34, `google_apis/x86_64`). `core/ffi` cross-compiles via
+  `cargo-ndk` as a Gradle task (`./gradlew build` reproduces the `.so` from Rust source). See
+  `android/README.md`.
+- `docs/Ferrum Authenticator PRD.md`, a screens reference image, `docs/SPRINTPLAN.md`, the
+  subagents/skills below, and `assets/` — graphics exported from the project's Quar Animator design
+  file, the real UI source of truth; see `assets/README.md` and `quar-design-source` before building
+  any screen.
 
-Until then, treat the PRD as the source of truth for scope, architecture, and acceptance criteria.
+**No CI pipeline, by explicit user decision** — not GitHub Actions, not any other provider. The
+invariant-gates checks are run manually, every time, by whichever agent makes a change and again by
+`security-invariant-reviewer`; see `invariant-gates` and the `no-ci-pipeline` memory. Don't propose
+setting one up.
+
+Toolchain on this machine (all installed outside Homebrew where Homebrew's own Xcode-version gate or
+arm64-only formulae got in the way — see the `dev-toolchain-intel-mac` memory for exact paths): Xcode
+26.6, Temurin JDK 17.0.21.1, Gradle 9.9.3 (bootstrap only — projects use their own wrapper), Android
+SDK + NDK r27c + `cargo-ndk`.
 
 ## Agents, skills, and the sprint plan
 
@@ -70,8 +88,10 @@ links it.
 
 ## Hard constraints (do not casually relax these)
 
-These come from the PRD's invariants (I1–I9) and are meant to be CI-gated once code exists. Any
-change that would violate one needs an explicit decision, not a quiet workaround:
+These come from the PRD's invariants (I1–I9). The PRD frames them as CI gates; the project has since
+decided against any CI pipeline, so they're enforced by manually running the checks in the
+`invariant-gates` skill, every time, not by automation. Any change that would violate one needs an
+explicit decision, not a quiet workaround:
 
 - **No network in v1.** No networking crate in the core's dependency tree, no `INTERNET` permission
   on Android, no networking API use in Swift sources.

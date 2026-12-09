@@ -26,15 +26,26 @@ per sprint below but the rule is constant throughout.
 **Exit criterion (PRD):** Workspace, CI with the invariant gates, one UniFFI call working on both
 platforms.
 
-**Covers:** the project skeleton everything else builds on — no FR IDs yet, but sets up the I1/I3/I6
-gates as real CI checks rather than policy.
+**Covers:** the project skeleton everything else builds on — no FR IDs yet, and establishes the
+I1/I3/I6 gates as real, runnable checks.
+
+**Decision: no CI pipeline.** The user explicitly ruled out GitHub Actions and any other "classic"
+CI provider for this project. The invariant gates are enforced manually instead: every sprint's
+agent runs the documented commands itself (see `invariant-gates`) and reports the actual output in
+its hand-back, and `security-invariant-reviewer` re-runs them independently before a sprint is
+considered closed. There is no pre-commit/pre-push hook and no pipeline — this is a deliberate,
+standing project decision (see the `no-ci-pipeline` memory), not a gap to fill in later. This is a
+real departure from the PRD's "CI fails if..." phrasing for I1/I3/I4/I6/I7, which assumed an
+automated pipeline; treat the manual-run commands as satisfying the same invariants, not as a lesser
+stand-in.
 
 **Agents:** `rust-core-engineer` (Cargo workspace with `otp`, `uri`, `vault`, `crypto`, `import`,
 `ffi` crate stubs; UniFFI wired to generate Swift and Kotlin bindings from `ffi`) → `ios-shell-engineer`
 (minimal Xcode/SwiftUI project calling one UniFFI function and rendering the result) and
-`android-shell-engineer` (same, Gradle/Compose) in parallel → `security-invariant-reviewer` (confirm
-CI actually fails on an `INTERNET` permission, a networking crate in `Cargo.lock`, and a disallowed
-dependency — not just that the gate is described somewhere).
+`android-shell-engineer` (same, Gradle/Compose) in parallel → `security-invariant-reviewer` (manually
+run the I1/I3/I6 checks — `cargo tree` for networking crates, the merged Android manifest for
+`INTERNET`, a grep of Swift sources for networking APIs — and confirm each one would actually catch
+a deliberately broken case, not just that the check commands exist).
 
 **Skills:** `invariant-gates`, `ios-platform-security`, `android-platform-security`.
 
@@ -45,13 +56,12 @@ dependency — not just that the gate is described somewhere).
 > from `ffi`'s interface (start with one trivial function, e.g. a version string getter). Then use
 > `ios-shell-engineer` to create a minimal Xcode/SwiftUI project that calls that function and shows
 > the result on screen, and `android-shell-engineer` to do the same with Gradle/Compose — run these
-> two in parallel since they don't depend on each other once the bindings exist. Set up CI (ask me
-> which CI provider if it's not obvious from the repo) with jobs for `cargo test`, `cargo clippy`,
-> a check that the Android manifest has no `INTERNET` permission, and a check that `Cargo.lock` has
-> no networking crate. Load the `invariant-gates` skill before writing the CI checks so they match
-> I1/I3/I6 exactly. When done, run `security-invariant-reviewer` over the result and don't consider
-> S0 closed until it confirms the CI checks actually fail on a deliberately broken test case, not
-> just that they exist.
+> two in parallel since they don't depend on each other once the bindings exist. Do not set up a CI
+> pipeline (no GitHub Actions, no other CI provider) — load the `invariant-gates` skill and have
+> every agent run the I1/I3/I6 checks manually (`cargo tree`, the merged Android manifest grep, a
+> Swift-sources grep) and report the actual output. When done, run `security-invariant-reviewer` and
+> don't consider S0 closed until it confirms those manual checks would actually catch a deliberately
+> broken case, not just that the commands exist.
 
 ---
 
