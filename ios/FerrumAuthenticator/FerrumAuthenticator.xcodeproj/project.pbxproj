@@ -11,6 +11,9 @@
 		D12F5D45576640FDAADEF843 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A81AAD61755B482A86F34FF8 /* ContentView.swift */; };
 		021D8F0B3F974BE88C11B062 /* ferrum_ffi.swift in Sources */ = {isa = PBXBuildFile; fileRef = 675D6B33D9364F1F97D36C7D /* ferrum_ffi.swift */; };
 		BD9E964820C24B6E949F3015 /* FerrumAuthenticatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DAF9ADBD144417BA2E0BE6A /* FerrumAuthenticatorTests.swift */; };
+		4B2C3D4E5F60718293A4B5C6 /* VaultKeyStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A1B2C3D4E5F60718293A4B5 /* VaultKeyStore.swift */; };
+		6D4E5F60718293A4B5C6D7E8 /* VaultKeyStoreSecureEnclaveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3D4E5F60718293A4B5C6D7 /* VaultKeyStoreSecureEnclaveTests.swift */; };
+		8F60718293A4B5C6D7E8F9A0 /* VaultKeyStoreNoPasscodeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5F60718293A4B5C6D7E8F9 /* VaultKeyStoreNoPasscodeTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -29,6 +32,9 @@
 		871F71B77DB1403BAE47215B /* FerrumAuthenticatorApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FerrumAuthenticatorApp.swift; sourceTree = "<group>"; };
 		A81AAD61755B482A86F34FF8 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		0DAF9ADBD144417BA2E0BE6A /* FerrumAuthenticatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FerrumAuthenticatorTests.swift; sourceTree = "<group>"; };
+		3A1B2C3D4E5F60718293A4B5 /* VaultKeyStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultKeyStore.swift; sourceTree = "<group>"; };
+		5C3D4E5F60718293A4B5C6D7 /* VaultKeyStoreSecureEnclaveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultKeyStoreSecureEnclaveTests.swift; sourceTree = "<group>"; };
+		7E5F60718293A4B5C6D7E8F9 /* VaultKeyStoreNoPasscodeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultKeyStoreNoPasscodeTests.swift; sourceTree = "<group>"; };
 		675D6B33D9364F1F97D36C7D /* ferrum_ffi.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ferrum_ffi.swift; path = ../Generated/ferrum_ffi.swift; sourceTree = "<group>"; };
 		F492373260B546998C27413E /* ferrum_ffiFFI.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = ferrum_ffiFFI.h; path = ../Generated/ferrum_ffiFFI.h; sourceTree = "<group>"; };
 		DC96A3176A16489CB7FA0807 /* ferrum_ffiFFI.modulemap */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.module-map"; name = ferrum_ffiFFI.modulemap; path = ../Generated/ferrum_ffiFFI.modulemap; sourceTree = "<group>"; };
@@ -76,6 +82,7 @@
 			children = (
 				871F71B77DB1403BAE47215B /* FerrumAuthenticatorApp.swift */,
 				A81AAD61755B482A86F34FF8 /* ContentView.swift */,
+				3A1B2C3D4E5F60718293A4B5 /* VaultKeyStore.swift */,
 			);
 			path = FerrumAuthenticator;
 			sourceTree = "<group>";
@@ -84,6 +91,8 @@
 			isa = PBXGroup;
 			children = (
 				0DAF9ADBD144417BA2E0BE6A /* FerrumAuthenticatorTests.swift */,
+				5C3D4E5F60718293A4B5C6D7 /* VaultKeyStoreSecureEnclaveTests.swift */,
+				7E5F60718293A4B5C6D7E8F9 /* VaultKeyStoreNoPasscodeTests.swift */,
 			);
 			path = FerrumAuthenticatorTests;
 			sourceTree = "<group>";
@@ -199,6 +208,7 @@
 				5E40075492D64482800515E4 /* FerrumAuthenticatorApp.swift in Sources */,
 				D12F5D45576640FDAADEF843 /* ContentView.swift in Sources */,
 				021D8F0B3F974BE88C11B062 /* ferrum_ffi.swift in Sources */,
+				4B2C3D4E5F60718293A4B5C6 /* VaultKeyStore.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -207,6 +217,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				BD9E964820C24B6E949F3015 /* FerrumAuthenticatorTests.swift in Sources */,
+				6D4E5F60718293A4B5C6D7E8 /* VaultKeyStoreSecureEnclaveTests.swift in Sources */,
+				8F60718293A4B5C6D7E8F9A0 /* VaultKeyStoreNoPasscodeTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

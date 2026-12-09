@@ -1,0 +1,507 @@
+//
+//  VaultKeyStore.swift
+//  FerrumAuthenticator
+//
+//  Sprint S2 ("Vault and storage"): the iOS half of the hardware-backed
+//  vault key (invariant I5, FR-LK-6). There is no vault yet to actually open
+//  with this key — no screens, no lock UI (that's S3+) — this file's only
+//  job is producing and guarding the 32 raw key bytes for whoever eventually
+//  calls into the Rust core (`core/vault`/`core/crypto`, via the `ffi` crate,
+//  not wired up yet) with them.
+//
+//  This is the one deliberately-allowed exception to "no crypto in the
+//  shell" (invariant I3): it talks to the Secure Enclave and the Keychain to
+//  obtain bytes. It does NOT implement Argon2id, XChaCha20-Poly1305, or any
+//  vault-file parsing — see `FORMAT.md` and `core/crypto`/`core/vault` for
+//  that, which this wrapper never reaches into.
+//
+//  Design, following `ios-platform-security`'s "Hardware-backed vault key"
+//  recipe exactly:
+//
+//  - The Secure Enclave can only hold an asymmetric EC key pair
+//    (`SecKeyCreateRandomKey` with `kSecAttrTokenIDSecureEnclave`); it
+//    cannot store or export an arbitrary 256-bit symmetric value directly.
+//    So the actual vault key (32 random bytes from the OS CSPRNG) is
+//    generated once in software, then *wrapped* (sealed) under the Secure
+//    Enclave key's public half via ECIES
+//    (`eciesEncryptionCofactorX963SHA256AESGCM`) — a public-key operation
+//    that needs no authentication. The wrapped blob is what's persisted;
+//    the raw vault key is never written to disk unwrapped.
+//  - Unwrapping (releasing the raw bytes for the session) uses the Secure
+//    Enclave private key's decrypt operation, which the access control
+//    below gates behind user authentication — this is where
+//    `LAContext.evaluateAccessControl` comes in (I5): the prompt is tied to
+//    the exact `SecAccessControl` the key was created with, not a generic
+//    `LAPolicy` check.
+//  - Access control flags: `.privateKeyUsage` (required for any Secure
+//    Enclave key that will be *used*, not just created, under access
+//    control) combined with `.biometryCurrentSet` — NOT `.biometryAny` —
+//    which is what makes a newly enrolled fingerprint/face invalidate the
+//    old key automatically (FR-LK-4, enforced by the OS, not by code here)
+//    — `.or`'d with `.devicePasscode` so a user with no biometrics
+//    enrolled, only a passcode, is never locked out of their own vault.
+//  - Protection class: `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, as
+//    the *first* argument to `SecAccessControlCreateWithFlags` — this value
+//    doubles as the resulting Keychain item's accessibility, which is why
+//    there is no separate `kSecAttrAccessible` set anywhere alongside an
+//    access control (the two would conflict). `ThisDeviceOnly` is the
+//    literal mechanism behind D7/T-09 ("seeds never ride iCloud backups"):
+//    it is what excludes the item from iCloud Keychain sync.
+//  - The wrapped-vault-key blob is stored as its own Keychain item
+//    (`kSecClassGenericPassword`), also `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`,
+//    for the same reason — even though it is ciphertext, nothing derived
+//    from the vault key should sync off this device.
+//  - FR-LK-6: before touching the Secure Enclave or Keychain at all,
+//    `LAContext.canEvaluatePolicy(.deviceOwnerAuthentication, error:)` must
+//    report that *some* device owner authentication is configured. If it
+//    isn't (`.passcodeNotSet`), this type refuses to generate or release
+//    anything and surfaces `VaultKeyStoreError.passcodeNotSet` — a distinct,
+//    checkable case, not a silent failure or a degraded no-auth fallback.
+//  - First-ever use (no wrapping key yet) generates one; every later call
+//    reuses the existing key and unwraps the existing blob. A key that
+//    already exists is never regenerated — doing so would make whatever it
+//    already wrapped unrecoverable (irreversible data loss).
+//
+
+import Foundation
+import Security
+import LocalAuthentication
+
+// MARK: - Errors
+
+/// Every way this wrapper can fail, surfaced as distinct, checkable cases.
+/// FR-LK-6's "no passcode" rejection in particular must not be a silent
+/// failure, and neither should anything else here.
+enum VaultKeyStoreError: Error, Equatable {
+    /// FR-LK-6: the device has neither a passcode nor biometrics enrolled,
+    /// so there is nothing `LAContext.canEvaluatePolicy(.deviceOwnerAuthentication, ...)`
+    /// could ever authenticate against. This wrapper stores and releases
+    /// nothing in this state.
+    case passcodeNotSet
+
+    /// The user cancelled, failed, or the system declined the
+    /// authentication prompt tied to the Secure Enclave key's access
+    /// control, or the subsequent decrypt failed for any other reason.
+    case authenticationFailed(OSStatus)
+
+    /// `SecKeyCreateRandomKey` could not create the Secure Enclave wrapping
+    /// key (e.g. no Secure Enclave on this device/host), or the access
+    /// control describing it could not be constructed.
+    case keyGenerationFailed(OSStatus)
+
+    /// A Keychain read/write for the wrapping key or the wrapped blob did
+    /// not return `errSecSuccess`.
+    case keychainFailed(OSStatus)
+
+    /// Found a Secure Enclave wrapping key but no wrapped vault key blob
+    /// (or vice versa) — an inconsistent on-disk state this wrapper refuses
+    /// to paper over by regenerating, since that would make whatever the
+    /// existing key already wrapped permanently unrecoverable.
+    case inconsistentKeyState
+
+    /// The OS CSPRNG, the ECIES wrap, or the ECIES unwrap failed outright.
+    case cryptoOperationFailed(OSStatus)
+
+    /// The unwrapped plaintext was not exactly 32 bytes.
+    case unexpectedKeyLength(Int)
+}
+
+// MARK: - Testability seam for FR-LK-6's gate
+
+/// A seam over `LAContext.canEvaluatePolicy` so FR-LK-6's "no passcode set"
+/// rejection path can be exercised by a test deterministically, without
+/// depending on how a given Simulator instance happens to be configured
+/// (whether it has a passcode/Face ID enrolled is outside this wrapper's —
+/// and the test suite's — control). The real implementation below is a
+/// one-line pass-through; nothing about the production decision changes by
+/// this protocol existing.
+protocol DeviceAuthenticationAvailability {
+    /// Mirrors `LAContext.canEvaluatePolicy(.deviceOwnerAuthentication, error:)`
+    /// exactly: `true` with `nil` error if some form of device owner
+    /// authentication (biometric or passcode) is configured; `false` with a
+    /// non-nil `LAError` otherwise (e.g. `.passcodeNotSet`).
+    func canEvaluateDeviceOwnerAuthentication() -> (canEvaluate: Bool, error: NSError?)
+}
+
+/// The real, production seam implementation: a fresh `LAContext` per call,
+/// exactly as `ios-platform-security` describes.
+struct SystemDeviceAuthenticationAvailability: DeviceAuthenticationAvailability {
+    func canEvaluateDeviceOwnerAuthentication() -> (canEvaluate: Bool, error: NSError?) {
+        let context = LAContext()
+        var error: NSError?
+        let canEvaluate = context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error)
+        return (canEvaluate, error)
+    }
+}
+
+// MARK: - VaultKeyStore
+
+/// Wraps the one hardware-backed vault key this device ever has. Knows
+/// nothing about what a vault *is* (see `FORMAT.md` / `core/vault` for
+/// that) — it only produces and guards 32 raw bytes for the unlocked
+/// session.
+///
+/// Not an `actor`: `wipeVaultKey()` must be callable synchronously from
+/// `deinit`, so the in-memory session key is instead guarded by a plain
+/// `NSLock`. `@unchecked Sendable` reflects that this type's own mutable
+/// state is manually synchronized; everything it hands to Security/
+/// LocalAuthentication APIs is otherwise ordinary value data.
+final class VaultKeyStore: @unchecked Sendable {
+
+    /// Tag identifying this app's Secure Enclave wrapping key in the
+    /// Keychain. Scoped to the bundle so a reused Simulator/device doesn't
+    /// collide with another app's key, and to `keyTagSuffix` so tests can
+    /// point at an isolated Keychain namespace rather than the app's real one.
+    private let wrappingKeyTag: Data
+    private let wrappedVaultKeyService: String
+    private let wrappedVaultKeyAccount = "wrappedVaultKey"
+    private let authenticationAvailability: DeviceAuthenticationAvailability
+
+    private let lock = NSLock()
+    private var sessionKey: [UInt8]?
+
+    init(
+        keyTagSuffix: String = "vaultWrappingKey",
+        service: String = "com.funwayhq.FerrumAuthenticator.vaultKey",
+        authenticationAvailability: DeviceAuthenticationAvailability = SystemDeviceAuthenticationAvailability()
+    ) {
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.funwayhq.FerrumAuthenticator"
+        self.wrappingKeyTag = Data("\(bundleID).\(keyTagSuffix)".utf8)
+        self.wrappedVaultKeyService = "\(service).\(keyTagSuffix)"
+        self.authenticationAvailability = authenticationAvailability
+    }
+
+    deinit {
+        wipeVaultKey()
+    }
+
+    // MARK: Public API
+
+    /// Releases the 256-bit (32-byte) vault key for this unlocked session.
+    ///
+    /// On first-ever use (no Secure Enclave wrapping key yet in the
+    /// Keychain) this generates one, generates a fresh 32-byte vault key
+    /// from the OS CSPRNG, wraps it under the new Secure Enclave key, and
+    /// persists the wrapped blob. On every later call it reuses the
+    /// existing wrapping key and unwraps the existing blob — an existing key
+    /// is never regenerated.
+    ///
+    /// Throws `VaultKeyStoreError.passcodeNotSet` (FR-LK-6) before touching
+    /// the Secure Enclave or Keychain at all if the device has no passcode
+    /// and no biometrics enrolled.
+    func unlockVaultKey(reason: String = "Unlock your Ferrum vault") async throws -> Data {
+        try Self.assertDeviceAuthenticationAvailable(using: authenticationAvailability)
+
+        let (wrappingKey, wasFreshlyGenerated) = try ensureWrappingKeyExists()
+        let existingWrapped = try readWrappedVaultKey()
+
+        if wasFreshlyGenerated, existingWrapped != nil {
+            // A wrapped blob survived but its wrapping key didn't (or some
+            // other partial-write happened) — refuse to guess rather than
+            // attempt a decrypt that can only fail, or silently overwrite
+            // data that might still matter.
+            throw VaultKeyStoreError.inconsistentKeyState
+        }
+
+        let plaintext: [UInt8]
+        if let wrapped = existingWrapped {
+            plaintext = try await unwrap(wrapped, using: wrappingKey, reason: reason)
+        } else {
+            let fresh = try Self.generateRandomVaultKeyBytes()
+            let wrapped = try wrapForStorage(fresh, using: wrappingKey)
+            try storeWrappedVaultKey(wrapped)
+            plaintext = fresh
+        }
+
+        guard plaintext.count == 32 else {
+            throw VaultKeyStoreError.unexpectedKeyLength(plaintext.count)
+        }
+
+        setSessionKey(plaintext)
+        return Data(plaintext)
+    }
+
+    /// Overwrites and releases the shell's in-memory copy of the vault key.
+    /// Call this on lock — the key must not outlive the unlocked session
+    /// (I2/I5).
+    func wipeVaultKey() {
+        setSessionKey(nil)
+    }
+
+    // MARK: FR-LK-6 gate
+
+    /// The decision FR-LK-6 is built on, factored out so it can be tested on
+    /// its own (both the "refuse" and "allow" branches) independent of the
+    /// Secure Enclave/Keychain calls that follow it.
+    static func assertDeviceAuthenticationAvailable(
+        using availability: DeviceAuthenticationAvailability
+    ) throws {
+        let (canEvaluate, _) = availability.canEvaluateDeviceOwnerAuthentication()
+        guard canEvaluate else {
+            // FR-LK-6 is about the device having *no* owner authentication
+            // configured at all — any failure of `canEvaluatePolicy` for
+            // `.deviceOwnerAuthentication` (passcode not set, or no
+            // biometrics enrolled either) means the same thing for this
+            // wrapper's purposes: there is nothing to authenticate against,
+            // so refuse uniformly rather than only matching one LAError code.
+            throw VaultKeyStoreError.passcodeNotSet
+        }
+    }
+
+    // MARK: Secure Enclave wrapping key
+
+    /// Returns the existing Secure Enclave wrapping key, or generates one if
+    /// none exists yet. `internal`, not `private`, so tests can exercise the
+    /// real Keychain/Secure Enclave mechanics directly.
+    func ensureWrappingKeyExists() throws -> (key: SecKey, wasFreshlyGenerated: Bool) {
+        if let existing = try fetchWrappingKey() {
+            return (existing, false)
+        }
+        return (try generateWrappingKey(), true)
+    }
+
+    private func fetchWrappingKey(context: LAContext? = nil) throws -> SecKey? {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassKey,
+            kSecAttrApplicationTag as String: wrappingKeyTag,
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
+            kSecReturnRef as String: true,
+        ]
+        if let context {
+            query[kSecUseAuthenticationContext as String] = context
+        }
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        switch status {
+        case errSecSuccess:
+            // Guaranteed to be a SecKey: this query is for kSecClassKey with
+            // kSecReturnRef set.
+            guard let key = item else { throw VaultKeyStoreError.keychainFailed(status) }
+            return (key as! SecKey) // swiftlint:disable:this force_cast
+        case errSecItemNotFound:
+            return nil
+        default:
+            throw VaultKeyStoreError.keychainFailed(status)
+        }
+    }
+
+    private func generateWrappingKey() throws -> SecKey {
+        let accessControl = try Self.makeAccessControl()
+
+        let attributes: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeySizeInBits as String: 256,
+            kSecAttrTokenID as String: kSecAttrTokenIDSecureEnclave,
+            kSecPrivateKeyAttrs as String: [
+                kSecAttrIsPermanent as String: true,
+                kSecAttrApplicationTag as String: wrappingKeyTag,
+                kSecAttrAccessControl as String: accessControl,
+            ],
+        ]
+
+        var error: Unmanaged<CFError>?
+        guard let privateKey = SecKeyCreateRandomKey(attributes as CFDictionary, &error) else {
+            throw VaultKeyStoreError.keyGenerationFailed(Self.osStatus(from: error))
+        }
+        return privateKey
+    }
+
+    /// The access control every wrapping key is created with, and the one
+    /// re-asserted (as an equivalent, freshly-constructed descriptor — a
+    /// `SecAccessControl` is a declarative policy snapshot, not a stateful
+    /// handle tied to one `SecKey` instance) before every decrypt.
+    private static func makeAccessControl() throws -> SecAccessControl {
+        var error: Unmanaged<CFError>?
+        guard let accessControl = SecAccessControlCreateWithFlags(
+            nil,
+            kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            [.privateKeyUsage, .biometryCurrentSet, .or, .devicePasscode],
+            &error
+        ) else {
+            throw VaultKeyStoreError.keyGenerationFailed(Self.osStatus(from: error))
+        }
+        return accessControl
+    }
+
+    // MARK: Wrap / unwrap (the only crypto this file performs)
+
+    private static let wrapAlgorithm: SecKeyAlgorithm = .eciesEncryptionCofactorX963SHA256AESGCM
+
+    /// Wraps `plaintext` under `wrappingKey`'s public half. A public-key
+    /// operation: needs no authentication, so this may run before the user
+    /// has been prompted at all (used on first-ever use, right after the
+    /// wrapping key itself is created).
+    func wrapForStorage(_ plaintext: [UInt8], using wrappingKey: SecKey) throws -> Data {
+        guard let publicKey = SecKeyCopyPublicKey(wrappingKey) else {
+            throw VaultKeyStoreError.cryptoOperationFailed(errSecParam)
+        }
+        guard SecKeyIsAlgorithmSupported(publicKey, .encrypt, Self.wrapAlgorithm) else {
+            throw VaultKeyStoreError.cryptoOperationFailed(errSecUnimplemented)
+        }
+        var error: Unmanaged<CFError>?
+        guard let ciphertext = SecKeyCreateEncryptedData(
+            publicKey, Self.wrapAlgorithm, Data(plaintext) as CFData, &error
+        ) else {
+            throw VaultKeyStoreError.cryptoOperationFailed(Self.osStatus(from: error))
+        }
+        return ciphertext as Data
+    }
+
+    /// Unwraps `wrapped` using `wrappingKey`'s private half — the operation
+    /// the access control actually gates. Ties the authentication prompt to
+    /// the exact access control the key was created with via
+    /// `LAContext.evaluateAccessControl`, per I5 (not a generic `LAPolicy`
+    /// check).
+    private func unwrap(_ wrapped: Data, using wrappingKey: SecKey, reason: String) async throws -> [UInt8] {
+        let context = LAContext()
+        let accessControl = try Self.makeAccessControl()
+
+        try await Self.evaluate(accessControl: accessControl, context: context, reason: reason)
+
+        // Re-fetch the key reference through the now-authenticated context
+        // so the private-key decrypt below doesn't trigger a second,
+        // separate system prompt — the authentication already happened
+        // against this exact access control.
+        let authenticatedKey = try fetchWrappingKey(context: context) ?? wrappingKey
+
+        guard SecKeyIsAlgorithmSupported(authenticatedKey, .decrypt, Self.wrapAlgorithm) else {
+            throw VaultKeyStoreError.cryptoOperationFailed(errSecUnimplemented)
+        }
+
+        var error: Unmanaged<CFError>?
+        guard let plaintext = SecKeyCreateDecryptedData(
+            authenticatedKey, Self.wrapAlgorithm, wrapped as CFData, &error
+        ) else {
+            throw VaultKeyStoreError.authenticationFailed(Self.osStatus(from: error, fallback: errSecAuthFailed))
+        }
+        return [UInt8](plaintext as Data)
+    }
+
+    private static func evaluate(
+        accessControl: SecAccessControl,
+        context: LAContext,
+        reason: String
+    ) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            context.evaluateAccessControl(
+                accessControl,
+                operation: .useKeyDecrypt,
+                localizedReason: reason
+            ) { success, error in
+                if success {
+                    continuation.resume()
+                } else {
+                    let status = OSStatus((error as NSError?)?.code ?? Int(errSecAuthFailed))
+                    continuation.resume(throwing: VaultKeyStoreError.authenticationFailed(status))
+                }
+            }
+        }
+    }
+
+    // MARK: Wrapped vault key blob (Keychain generic password)
+
+    private func readWrappedVaultKey() throws -> Data? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: wrappedVaultKeyService,
+            kSecAttrAccount as String: wrappedVaultKeyAccount,
+            kSecReturnData as String: true,
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        switch status {
+        case errSecSuccess:
+            guard let data = item as? Data else {
+                throw VaultKeyStoreError.keychainFailed(status)
+            }
+            return data
+        case errSecItemNotFound:
+            return nil
+        default:
+            throw VaultKeyStoreError.keychainFailed(status)
+        }
+    }
+
+    private func storeWrappedVaultKey(_ data: Data) throws {
+        let attributes: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: wrappedVaultKeyService,
+            kSecAttrAccount as String: wrappedVaultKeyAccount,
+            // Same accessibility class as the wrapping key, for the same
+            // reason (D7/T-09): excluded from iCloud Keychain sync.
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            kSecValueData as String: data,
+        ]
+        let status = SecItemAdd(attributes as CFDictionary, nil)
+        guard status == errSecSuccess else {
+            throw VaultKeyStoreError.keychainFailed(status)
+        }
+    }
+
+    // MARK: OS CSPRNG
+
+    /// Generates a fresh 256-bit (32-byte) vault key from the OS CSPRNG.
+    /// `internal`, not `private`, purely so tests can confirm this draws
+    /// real random bytes rather than a fixed buffer.
+    static func generateRandomVaultKeyBytes() throws -> [UInt8] {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        guard status == errSecSuccess else {
+            throw VaultKeyStoreError.cryptoOperationFailed(status)
+        }
+        return bytes
+    }
+
+    // MARK: In-memory session key
+
+    private func setSessionKey(_ bytes: [UInt8]?) {
+        lock.lock()
+        defer { lock.unlock() }
+        if sessionKey != nil {
+            for index in sessionKey!.indices {
+                sessionKey![index] = 0
+            }
+        }
+        sessionKey = bytes
+    }
+
+    private static func osStatus(from error: Unmanaged<CFError>?, fallback: OSStatus = errSecParam) -> OSStatus {
+        guard let error else { return fallback }
+        return OSStatus(CFErrorGetCode(error.takeUnretainedValue()))
+    }
+
+    // MARK: - Test-only introspection and cleanup
+    //
+    // Guarded by #if DEBUG so none of this ships in a Release build: these
+    // exist purely so XCTest can confirm real Secure Enclave/Keychain state
+    // (I5) and clean up after itself, not for any production code path.
+    #if DEBUG
+    /// Returns the wrapping key's own Keychain attributes — used by tests to
+    /// confirm `kSecAttrTokenID` is actually `kSecAttrTokenIDSecureEnclave`
+    /// (i.e. this is a real Secure Enclave-backed key, not a software
+    /// fallback), without ever touching the private key material itself.
+    func debugWrappingKeyAttributes() throws -> [String: Any]? {
+        guard let key = try fetchWrappingKey() else { return nil }
+        return SecKeyCopyAttributes(key) as? [String: Any]
+    }
+
+    /// Deletes every Keychain item this instance's tag/service identify.
+    /// Test teardown only — never called from production code.
+    func deleteAllKeychainState() {
+        let keyQuery: [String: Any] = [
+            kSecClass as String: kSecClassKey,
+            kSecAttrApplicationTag as String: wrappingKeyTag,
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+        ]
+        SecItemDelete(keyQuery as CFDictionary)
+
+        let blobQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: wrappedVaultKeyService,
+            kSecAttrAccount as String: wrappedVaultKeyAccount,
+        ]
+        SecItemDelete(blobQuery as CFDictionary)
+    }
+    #endif
+}
