@@ -19,9 +19,21 @@ just plan the task.
 - Call `setIsStrongBoxBacked(true)` where the device reports `PackageManager.FEATURE_STRONGBOX_KEYSTORE`,
   with a fallback path (catch `StrongBoxUnavailableException`) to a non-StrongBox hardware key — the
   PRD's "StrongBox where present" phrasing means this must degrade gracefully, not require it.
-- Set `setInvalidatedByBiometricEnrollment(true)` so a newly enrolled fingerprint/face invalidates
-  the key automatically — this is FR-LK-4's "demand the passcode once" requirement; let the keystore
-  enforce it rather than tracking enrollment state yourself.
+- **`setInvalidatedByBiometricEnrollment(true)` does not reliably work on a key that also allows
+  `AUTH_DEVICE_CREDENTIAL`.** Confirmed during S2 (both the implementing agent and
+  `security-invariant-reviewer`, independently): on a key built with both flags, `KeyInfo
+  .isInvalidatedByBiometricEnrollment()` reads back `false` — the passcode fallback defeats the
+  enrollment-invalidation guarantee, so FR-LK-4 silently doesn't fire. See the
+  `android-two-key-fr-lk4` memory for the full writeup. **Use two keys, not one:**
+  1. The normal unlock key — passcode-fallback allowed (`AUTH_BIOMETRIC_STRONG or
+     AUTH_DEVICE_CREDENTIAL`), used to actually wrap/unwrap the vault key. This is what S2 already
+     built; keep it as-is.
+  2. A second, biometric-only key (`AUTH_BIOMETRIC_STRONG` alone, no device-credential fallback),
+     set with `setInvalidatedByBiometricEnrollment(true)`. Its only job is detection: attempt an
+     operation with it whenever a biometric prompt is used, and catch
+     `KeyPermanentlyInvalidatedException` as the real signal that enrollment changed. On that
+     signal, force a passcode re-auth (and regenerate key 2) before the next biometric unlock is
+     allowed — this is what actually satisfies FR-LK-4 without weakening key 1's passcode fallback.
 - Exclude the keystore entry and any app-private vault file from Auto Backup: set
   `android:allowBackup="false"` on the application, or scope an explicit backup rules XML
   (`android:fullBackupContent`) that excludes the vault file by path — this is the concrete

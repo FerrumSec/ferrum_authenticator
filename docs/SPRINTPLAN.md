@@ -173,6 +173,17 @@ switcher/screenshot privacy, biometric-enrollment invalidation, re-auth for expo
 passcode requirement), FR-CD-3 (hide codes until tapped), FR-ST-1 (lock timing, hidden codes,
 clipboard expiry, appearance settings).
 
+**Decision carried over from S2's closing review — Android needs two keys, not one.** S2's
+`android/app/src/main/kotlin/com/ferrum/authenticator/VaultKeyStore.kt` (commit `4d9146b`) built one
+AndroidKeyStore key with both the passcode fallback (FR-LK-1) and `setInvalidatedByBiometricEnrollment`
+(FR-LK-4) — confirmed by both the implementing agent and `security-invariant-reviewer` that the
+passcode fallback defeats the enrollment-invalidation guarantee on a single key. The user chose a
+two-key redesign (see the `android-two-key-fr-lk4` memory): keep S2's key as the passcode-fallback
+unlock key, and add a second, biometric-only key (no device-credential fallback) whose sole job is
+to trip `KeyPermanentlyInvalidatedException` on re-enrollment, forcing a passcode re-auth. This is
+this sprint's job on Android, not a patch to S2 — don't rebuild what already works, add the second
+key and the enrollment-check flow around it.
+
 **Agents:** `ios-shell-engineer` and `android-shell-engineer` in parallel →
 `security-invariant-reviewer` (this sprint is the center of gravity for I2, I5, I8 — review
 thoroughly, not as a formality).
