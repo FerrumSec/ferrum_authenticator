@@ -2,40 +2,61 @@
 //  FerrumAuthenticatorApp.swift
 //  FerrumAuthenticator
 //
-//  Sprint S3 ("Shell MVP"): wires up the real nine-screen app's first four
-//  screens — Onboarding, Add account, Confirm entry, Code list — replacing
-//  the S0 scaffold (`ContentView`, now removed) that only proved the UniFFI
-//  binding was callable.
+//  Sprint S3 ("Shell MVP"): wired up Onboarding, Add account, Confirm
+//  entry, Code list.
 //
-//  Lottie decision for this sprint: `assets/lottie/hero-mark.json` (the
-//  animated mark `quar-design-source` calls for on Onboarding and Lock) is
-//  *not* wired up with `lottie-ios` this sprint. Reasoning, stated
+//  Sprint S4 ("Lock and hardening"): adds `AppSettings` (FR-ST-1's lock
+//  timing/hidden codes/clipboard expiry/appearance) and `AppLockCoordinator`
+//  (FR-LK-2/FR-LK-3's auto-lock timer and switcher-privacy overlay) as two
+//  more app-root-owned `@StateObject`s, handed down next to `session` so
+//  every screen reads live settings rather than a snapshot taken once at
+//  launch (FR-ST-1's "takes effect without a restart"). `AppLockCoordinator`
+//  is built in `init()`, not as a default `@StateObject` initial value,
+//  because it needs `session` and `settings` to already exist — SwiftUI
+//  property wrappers don't guarantee construction order across properties
+//  of the same type otherwise.
+//
+//  Lottie decision carried over from S3, still applicable to S4's Lock
+//  screen (the other place `assets/lottie/hero-mark.json` is used): *not*
+//  wired up with `lottie-ios` this sprint either. Reasoning, stated
 //  explicitly per the task's own instruction not to silently skip it:
 //  adding a remote Swift Package dependency means hand-editing
 //  `project.pbxproj` to add `XCRemoteSwiftPackageReference`/
 //  `XCSwiftPackageProductDependency` entries (there is no interactive
 //  Xcode UI available in this environment to add it the normal way) and
 //  then resolving that package graph over the network during the build —
-//  real integration work, and risk, that this sprint's actual job (wiring
-//  four screens to the `ffi` crate) doesn't need. The static PNG mark
-//  (`assets/app-icon/ferrum-authenticator-icon-1024.png`, exported from the
-//  same Quar project, not hand-drawn) stands in on Onboarding instead — see
-//  `OnboardingView`'s `heroMark` for where. Wiring the real Lottie
-//  animation is a clean follow-up, ideally done with Xcode's own package
-//  UI by someone with interactive access, or picked up alongside S4's real
-//  Lock screen, which needs the identical asset.
+//  real integration work, and risk, that neither sprint's actual job
+//  needs. The static PNG mark (`assets/app-icon/ferrum-authenticator-icon-1024.png`,
+//  exported from the same Quar project, not hand-drawn) stands in on both
+//  Onboarding and Lock instead. Wiring the real Lottie animation is a
+//  clean follow-up, ideally done with Xcode's own package UI by someone
+//  with interactive access.
 //
 
 import SwiftUI
 
 @main
 struct FerrumAuthenticatorApp: App {
-    @StateObject private var session = VaultSession()
+    @StateObject private var session: VaultSession
+    @StateObject private var settings: AppSettings
+    @StateObject private var lockCoordinator: AppLockCoordinator
+
+    init() {
+        let session = VaultSession()
+        let settings = AppSettings()
+        _session = StateObject(wrappedValue: session)
+        _settings = StateObject(wrappedValue: settings)
+        _lockCoordinator = StateObject(
+            wrappedValue: AppLockCoordinator(settings: settings, session: session)
+        )
+    }
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(session)
+                .environmentObject(settings)
+                .environmentObject(lockCoordinator)
         }
     }
 }

@@ -1,0 +1,156 @@
+//
+//  AppSettings.swift
+//  FerrumAuthenticator
+//
+//  Sprint S4 ("Lock and hardening"), FR-ST-1: the one place every setting
+//  the Settings screen (`s9` artboard) exposes lives — auto-lock timing
+//  (FR-LK-2), hidden codes (FR-CD-3), clipboard expiry (FR-CD-2's timeout,
+//  now configurable instead of S3's hardcoded 60s), and appearance. Plain
+//  preferences, not secrets (`ios-platform-security`'s "SwiftUI state
+//  hygiene" note is about the vault key and seeds, not these), so
+//  `UserDefaults` is the right store — no Keychain, no Secure Enclave.
+//
+//  FR-ST-1's acceptance test is "each setting takes effect without a
+//  restart": every value here is `@Published` on an `ObservableObject`
+//  every consumer (auto-lock controller, Code list rows, clipboard copier,
+//  the root view's `preferredColorScheme`) reads live from, not a cached
+//  snapshot taken once at launch.
+//
+
+import Foundation
+import SwiftUI
+
+/// FR-LK-2: auto-lock choices are immediately, 1 minute, or 5 minutes;
+/// immediately is the default.
+enum AutoLockTiming: String, CaseIterable, Identifiable, Codable {
+    case immediately
+    case oneMinute
+    case fiveMinutes
+
+    var id: String { rawValue }
+
+    /// `nil` means "lock as soon as the app resigns active, no timer" —
+    /// FR-LK-2's "immediately" wording, literally: resigning active locks
+    /// right away, not just backgrounding.
+    var lockDelay: TimeInterval? {
+        switch self {
+        case .immediately: return nil
+        case .oneMinute: return 60
+        case .fiveMinutes: return 300
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .immediately: return "Immediately"
+        case .oneMinute: return "After 1 minute"
+        case .fiveMinutes: return "After 5 minutes"
+        }
+    }
+}
+
+/// FR-CD-2/FR-ST-1: how long a copied code survives on the pasteboard
+/// before iOS clears it. S3 hardcoded 60s in `ClipboardCopier`; this sprint
+/// makes it one of these three choices, 60s staying the default so existing
+/// behavior doesn't silently change for anyone who never opens Settings.
+enum ClipboardExpiry: String, CaseIterable, Identifiable, Codable {
+    case seconds30
+    case seconds60
+    case seconds120
+
+    var id: String { rawValue }
+
+    var seconds: TimeInterval {
+        switch self {
+        case .seconds30: return 30
+        case .seconds60: return 60
+        case .seconds120: return 120
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .seconds30: return "After 30 s"
+        case .seconds60: return "After 60 s"
+        case .seconds120: return "After 120 s"
+        }
+    }
+}
+
+/// FR-ST-1's "appearance" row: the PRD's interaction rules already say the
+/// app follows the system light/dark appearance by default — this setting
+/// is the explicit override the `s9` artboard's "Appearance: System" row
+/// promises, not a departure from that rule.
+enum AppearanceMode: String, CaseIterable, Identifiable, Codable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .system: return "System"
+        case .light: return "Light"
+        case .dark: return "Dark"
+        }
+    }
+}
+
+@MainActor
+final class AppSettings: ObservableObject {
+    private enum Keys {
+        static let autoLockTiming = "com.funwayhq.FerrumAuthenticator.settings.autoLockTiming"
+        static let hideCodesUntilTapped = "com.funwayhq.FerrumAuthenticator.settings.hideCodesUntilTapped"
+        static let clipboardExpiry = "com.funwayhq.FerrumAuthenticator.settings.clipboardExpiry"
+        static let appearance = "com.funwayhq.FerrumAuthenticator.settings.appearance"
+    }
+
+    private let defaults: UserDefaults
+
+    @Published var autoLockTiming: AutoLockTiming {
+        didSet { defaults.set(autoLockTiming.rawValue, forKey: Keys.autoLockTiming) }
+    }
+
+    /// FR-CD-3: default for newly-revealed rows when a row hasn't been
+    /// tapped yet this session. Off by default (matches the `s9` artboard's
+    /// toggle, drawn in its off position).
+    @Published var hideCodesUntilTapped: Bool {
+        didSet { defaults.set(hideCodesUntilTapped, forKey: Keys.hideCodesUntilTapped) }
+    }
+
+    @Published var clipboardExpiry: ClipboardExpiry {
+        didSet { defaults.set(clipboardExpiry.rawValue, forKey: Keys.clipboardExpiry) }
+    }
+
+    @Published var appearance: AppearanceMode {
+        didSet { defaults.set(appearance.rawValue, forKey: Keys.appearance) }
+    }
+
+    /// `defaults` is injectable so tests can point this at an isolated
+    /// `UserDefaults(suiteName:)` instead of the app's real one, matching
+    /// the pattern `VaultPaths`/`VaultKeyStore` already use for the same
+    /// reason.
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+
+        self.autoLockTiming = (defaults.string(forKey: Keys.autoLockTiming))
+            .flatMap(AutoLockTiming.init(rawValue:)) ?? .immediately
+
+        self.hideCodesUntilTapped = defaults.object(forKey: Keys.hideCodesUntilTapped) as? Bool ?? false
+
+        self.clipboardExpiry = (defaults.string(forKey: Keys.clipboardExpiry))
+            .flatMap(ClipboardExpiry.init(rawValue:)) ?? .seconds60
+
+        self.appearance = (defaults.string(forKey: Keys.appearance))
+            .flatMap(AppearanceMode.init(rawValue:)) ?? .system
+    }
+}

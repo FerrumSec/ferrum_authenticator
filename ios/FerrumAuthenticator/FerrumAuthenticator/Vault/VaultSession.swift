@@ -16,8 +16,20 @@
 //  later launch via `UnlockGateView`. There is no auto-lock timer, no
 //  switcher-privacy overlay, and no per-action re-authentication yet.
 //
+//  Sprint S4 adds: the real Lock screen's distinct FR-LK-4 path
+//  (`unlock(acknowledgingEnrollmentChange:)`), `lock()` now being driven by
+//  `AppLockCoordinator`'s auto-lock timer as well as any future manual
+//  "lock now" affordance, and `withFreshAuthentication` — FR-LK-5's
+//  re-authentication mechanism for export/show-QR/delete. That gate is
+//  deliberately independent of `isUnlocked`: per `ios-platform-security`,
+//  "a fresh `evaluatePolicy` call scoped to that action, not a check of
+//  'is the app currently unlocked'" — so it is exercised here even though
+//  no sensitive-action screen calls it yet (Entry detail/Export/Show-QR are
+//  later sprints).
+//
 
 import Foundation
+import LocalAuthentication
 
 /// User-facing errors this session can report, distinct from the raw
 /// `VaultKeyStoreError`/`FfiVaultError` cases underneath so views don't have
@@ -25,6 +37,7 @@ import Foundation
 enum VaultSessionError: Error, Equatable {
     case devicePasscodeNotSet
     case authenticationFailed
+    case biometryEnrollmentChanged
     case vaultUnavailable(String)
     case notUnlocked
 
@@ -35,6 +48,8 @@ enum VaultSessionError: Error, Equatable {
                 + "Go to Settings \u{2192} Face ID & Passcode, set one, then come back and try again."
         case .authenticationFailed:
             return "Authentication was cancelled or didn't succeed. Try again."
+        case .biometryEnrollmentChanged:
+            return "Your enrolled Face ID or Touch ID changed. Enter your device passcode once to keep using Ferrum."
         case .vaultUnavailable(let detail):
             return "Ferrum couldn't open your vault (\(detail))."
         case .notUnlocked:
@@ -49,6 +64,8 @@ enum VaultSessionError: Error, Equatable {
                 return .devicePasscodeNotSet
             case .authenticationFailed:
                 return .authenticationFailed
+            case .biometryEnrollmentChanged:
+                return .biometryEnrollmentChanged
             case .keyGenerationFailed, .keychainFailed, .inconsistentKeyState,
                  .cryptoOperationFailed, .unexpectedKeyLength:
                 return .vaultUnavailable(String(describing: keyStoreError))
@@ -64,6 +81,32 @@ enum VaultSessionError: Error, Equatable {
     }
 }
 
+/// FR-LK-5's re-authentication mechanism, factored out as a seam: the
+/// production implementation is a fresh `LAContext.evaluatePolicy(
+/// .deviceOwnerAuthentication, ...)` call per `ios-platform-security`
+/// exactly — biometrics falling back to the device passcode automatically,
+/// same as the Lock screen's own policy, but scoped to one action rather
+/// than the whole app session. Tests substitute a fake so this can be
+/// exercised without a live biometric/passcode prompt.
+protocol ReauthenticationProvider: Sendable {
+    func reauthenticate(reason: String) async throws
+}
+
+struct SystemReauthenticationProvider: ReauthenticationProvider {
+    func reauthenticate(reason: String) async throws {
+        let context = LAContext()
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, error in
+                if success {
+                    continuation.resume()
+                } else {
+                    continuation.resume(throwing: error ?? VaultSessionError.authenticationFailed)
+                }
+            }
+        }
+    }
+}
+
 @MainActor
 final class VaultSession: ObservableObject {
     @Published private(set) var isUnlocked = false
@@ -71,21 +114,32 @@ final class VaultSession: ObservableObject {
     @Published private(set) var lastError: VaultSessionError?
 
     private let keyStore: VaultKeyStore
+    private let reauthProvider: ReauthenticationProvider
     private var handle: VaultHandle?
 
-    init(keyStore: VaultKeyStore = VaultKeyStore()) {
+    init(
+        keyStore: VaultKeyStore = VaultKeyStore(),
+        reauthProvider: ReauthenticationProvider = SystemReauthenticationProvider()
+    ) {
         self.keyStore = keyStore
+        self.reauthProvider = reauthProvider
     }
 
     /// Authenticates (Face ID/Touch ID/passcode, via `VaultKeyStore`) and
     /// opens the on-device vault at `VaultPaths.vaultFileURL()`. Safe to
     /// call again after a prior failure (e.g. the user cancelled) — it
     /// never leaves the session in a half-unlocked state.
+    ///
+    /// `acknowledgingEnrollmentChange` is `true` only when the Lock screen
+    /// already showed the user the FR-LK-4 "your biometrics changed, use
+    /// your passcode" message and the user chose to continue — see
+    /// `VaultKeyStoreError.biometryEnrollmentChanged`'s doc comment for why
+    /// this still succeeds rather than permanently losing the vault.
     @discardableResult
-    func unlock() async -> Bool {
+    func unlock(acknowledgingEnrollmentChange: Bool = false) async -> Bool {
         lastError = nil
         do {
-            let vaultKey = try await keyStore.unlockVaultKey()
+            let vaultKey = try await keyStore.unlockVaultKey(acknowledgingEnrollmentChange: acknowledgingEnrollmentChange)
             let path = try VaultPaths.vaultFileURL().path
             let handle = try VaultHandle(path: path, vaultKey: vaultKey)
             self.handle = handle
@@ -132,5 +186,26 @@ final class VaultSession: ObservableObject {
     func currentCode(entryId: String) throws -> FfiCode {
         guard let handle else { throw VaultSessionError.notUnlocked }
         return try handle.currentCode(entryId: entryId)
+    }
+
+    /// FR-LK-5: export, show-QR, and delete must each re-authenticate even
+    /// when the app is already unlocked — a separate gate from
+    /// `isUnlocked`, deliberately not short-circuited by it. `action` only
+    /// runs after a *fresh* `reauthProvider.reauthenticate(reason:)`
+    /// success; any failure (cancel, wrong passcode, lockout) propagates
+    /// without running `action` at all.
+    ///
+    /// No sensitive-action screen calls this yet this sprint (Entry
+    /// detail/Export/Show-QR are later sprints) — it exists so the
+    /// mechanism itself is built and tested now, per this sprint's own
+    /// scope note, not invoked from a placeholder screen built just to
+    /// exercise it.
+    @discardableResult
+    func withFreshAuthentication<T>(
+        reason: String,
+        action: () throws -> T
+    ) async throws -> T {
+        try await reauthProvider.reauthenticate(reason: reason)
+        return try action()
     }
 }

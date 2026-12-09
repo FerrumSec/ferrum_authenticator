@@ -8,6 +8,24 @@
 //  detail, and the Code list's copy action") is the copy affordance, not a
 //  hand-drawn substitute.
 //
+//  Sprint S4, FR-CD-3: when `hideUntilTapped` is on (Settings' "Hide codes
+//  until tapped" toggle), the code is masked and nothing but a tap on the
+//  row itself reveals it — the row's own `@State`, reset fresh every time
+//  this view is recreated (e.g. a fresh Code list appearance after a
+//  lock/unlock cycle), not persisted, which is exactly "hidden until
+//  tapped" rather than "tapped once, ever."
+//
+//  Sprint S4 design cross-check (`s3`'s real rows, read live via Quar MCP):
+//  every row's code digits ("059 274", "482 913", "731 608") sample as
+//  `#e9eef4` (`FerrumTheme.titleText`), not accent green — S3's guess
+//  (sampled from a flattened PNG, per `FerrumTheme`'s own note) had colored
+//  the code green instead, which is actually the Confirm-entry preview's
+//  color (`s5` samples `#6cf56a` there), not the Code list row's. Fixed
+//  here. The countdown ring is also a dashed-tick `#1d2a21`/`#6cf56a`
+//  pair in the real design rather than a continuous trimmed arc; kept the
+//  simpler trimmed-arc rendering (clearer under Reduce Motion, FR-AX-2)
+//  but matched its track color/width to the sampled values.
+//
 
 import SwiftUI
 
@@ -16,9 +34,19 @@ struct CodeRowView: View {
     let code: FfiCode?
     let secondsRemaining: Int?
     let periodSecs: UInt64?
+    let hideUntilTapped: Bool
     let onCopy: () -> Void
 
     @State private var justCopied = false
+    @State private var isRevealed = false
+
+    /// FR-CD-3 is "no code rendered until tapped" — not "never shown
+    /// again"; this row shows its real code either because the setting is
+    /// off, or because this specific row has been tapped this appearance.
+    /// See `CodeVisibility` for the (separately unit-tested) decision.
+    private var isMasked: Bool {
+        CodeVisibility.isMasked(hideUntilTapped: hideUntilTapped, isRevealed: isRevealed)
+    }
 
     var body: some View {
         HStack(spacing: 14) {
@@ -40,17 +68,21 @@ struct CodeRowView: View {
             Spacer(minLength: 8)
 
             VStack(alignment: .trailing, spacing: 2) {
-                Text(code.map { CodeFormatting.grouped($0.code) } ?? "\u{2014}")
+                Text(displayCodeText)
                     .font(.body.monospaced().weight(.semibold))
-                    .foregroundStyle(FerrumTheme.accent)
-                if let secondsRemaining {
+                    .foregroundStyle(FerrumTheme.titleText)
+                if isMasked {
+                    Text("Tap to reveal")
+                        .font(.caption2)
+                        .foregroundStyle(FerrumTheme.secondaryText)
+                } else if let secondsRemaining {
                     Text("\(secondsRemaining)s")
                         .font(.caption2)
                         .foregroundStyle(FerrumTheme.secondaryText)
                 }
             }
 
-            if let secondsRemaining, let periodSecs, periodSecs > 0 {
+            if !isMasked, let secondsRemaining, let periodSecs, periodSecs > 0 {
                 CountdownRing(fraction: Double(secondsRemaining) / Double(periodSecs))
                     .frame(width: 20, height: 20)
             }
@@ -77,9 +109,26 @@ struct CodeRowView: View {
         }
         .padding(14)
         .background(FerrumTheme.card, in: RoundedRectangle(cornerRadius: 16))
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if isMasked {
+                isRevealed = true
+            }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
-        .accessibilityAction(named: "Copy code", copy)
+        .accessibilityAction(named: isMasked ? "Reveal code" : "Copy code") {
+            if isMasked {
+                isRevealed = true
+            } else {
+                copy()
+            }
+        }
+    }
+
+    private var displayCodeText: String {
+        guard !isMasked else { return CodeVisibility.maskedDisplayText() }
+        return code.map { CodeFormatting.grouped($0.code) } ?? "\u{2014}"
     }
 
     private var avatar: some View {
@@ -99,6 +148,12 @@ struct CodeRowView: View {
         parts.append(entry.issuer?.isEmpty == false ? entry.issuer! : entry.account)
         if entry.issuer?.isEmpty == false {
             parts.append(entry.account)
+        }
+        if isMasked {
+            // FR-CD-3 applies to VoiceOver too: don't read the digits out
+            // just because a sighted user wouldn't see them on screen.
+            parts.append("Code hidden. Double tap to reveal.")
+            return parts.joined(separator: ", ")
         }
         if let code {
             parts.append(CodeFormatting.spelledOutForAccessibility(code.code))
@@ -133,10 +188,10 @@ private struct CountdownRing: View {
     var body: some View {
         ZStack {
             Circle()
-                .stroke(FerrumTheme.secondaryText.opacity(0.25), lineWidth: 2)
+                .stroke(Color(hex: 0x1D2A21), lineWidth: 3)
             Circle()
                 .trim(from: 0, to: max(0, min(1, fraction)))
-                .stroke(FerrumTheme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .stroke(FerrumTheme.accent, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                 .rotationEffect(.degrees(-90))
                 .animation(reduceMotion ? nil : .linear(duration: 0.3), value: fraction)
         }

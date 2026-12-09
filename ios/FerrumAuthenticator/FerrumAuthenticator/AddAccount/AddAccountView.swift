@@ -12,6 +12,18 @@
 //  deliberately omitted here — the Import screen is out of scope for this
 //  sprint (S5) and a row that led nowhere would be worse than no row.
 //
+//  Sprint S4 design cross-check (`s4`, read live via Quar MCP): fixed two
+//  real deviations from S3's no-design-access build — the "Point the
+//  camera..." caption samples as `#e9eef4` (titleText), not secondary
+//  gray, and the viewfinder card has its own slightly darker background
+//  (`#0a0e13`) plus a `#1f2833` border that S3's version had neither of.
+//  The "Enter setup key"/"Import" rows' icon containers (small `#141b24`
+//  squares behind each glyph) were also added for the same reason. No
+//  exported Quar asset exists for the pencil/edit glyph itself (only
+//  Face ID, viewfinder corners, copy, download, exchange, vault-file,
+//  google-auth, plain-list, add-plus, and checkmark were ever exported —
+//  see `assets/README.md`), so the SF Symbol substitute S3 chose stays.
+//
 
 import AVFoundation
 import SwiftUI
@@ -72,7 +84,8 @@ struct AddAccountView: View {
     private var scannerCard: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 20)
-                .fill(FerrumTheme.card)
+                .fill(FerrumTheme.viewfinderBackground)
+                .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(FerrumTheme.cardStroke, lineWidth: 1))
 
             switch cameraAuthorization {
             case .checking:
@@ -108,7 +121,7 @@ struct AddAccountView: View {
 
         Text("Point the camera at the QR code")
             .font(.footnote)
-            .foregroundStyle(FerrumTheme.secondaryText)
+            .foregroundStyle(FerrumTheme.titleText)
     }
 
     private func scanErrorBanner(_ message: String) -> some View {
@@ -213,10 +226,16 @@ private struct AddAccountRow: View {
 
     var body: some View {
         HStack(spacing: 16) {
-            Image(systemName: systemImage)
-                .font(.title3)
-                .foregroundStyle(FerrumTheme.accent)
-                .frame(width: 32)
+            // `s4_manual`/`s4_import`'s own icon container: a small
+            // rounded square (`#141b24`) behind the glyph.
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color(hex: 0x141B24))
+                .frame(width: 36, height: 36)
+                .overlay(
+                    Image(systemName: systemImage)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(FerrumTheme.accent)
+                )
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.body.weight(.semibold))

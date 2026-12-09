@@ -17,17 +17,22 @@
 //  show-QR, neither built this sprint, are the other two seed-adjacent
 //  exits) — never call `UIPasteboard` from anywhere else in this shell.
 //
+//  Sprint S4, FR-ST-1: the expiry was S3's hardcoded 60s constant; it's now
+//  a parameter so callers can pass `AppSettings.clipboardExpiry.seconds`,
+//  making the Settings screen's "Clear clipboard" row take effect on the
+//  very next copy, no restart needed. The default stays 60s so any call
+//  site that doesn't pass one explicitly keeps S3's exact prior behavior.
+//
 
 import UIKit
 import UniformTypeIdentifiers
 
 enum ClipboardCopier {
-    /// How long a copied code survives on the pasteboard before iOS clears
-    /// it automatically (FR-CD-2: "expires after 60 seconds where the OS
-    /// allows").
-    static let expiryInterval: TimeInterval = 60
+    /// FR-CD-2's original default, kept as the fallback for any call site
+    /// that doesn't have a live `AppSettings` to read from.
+    static let defaultExpiryInterval: TimeInterval = 60
 
-    static func copy(code: String, now: Date = Date()) {
+    static func copy(code: String, expiryInterval: TimeInterval = defaultExpiryInterval, now: Date = Date()) {
         UIPasteboard.general.setItems(
             [[UTType.plainText.identifier: code]],
             options: [

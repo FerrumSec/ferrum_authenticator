@@ -11,6 +11,19 @@
 //  "Current code" row; that preview is never saved or treated as proof the
 //  entry was added.
 //
+//  Sprint S4 design cross-check (`s5`, read live via Quar MCP): the real
+//  artboard is *one* rounded card (cornerRadius 18) holding the avatar/
+//  issuer/account header and the detail rows together — S3 (no design
+//  access) had split them into a separate floating header above a
+//  second, smaller-radius card. Merged into one here. The avatar's fill
+//  also varies per entry in the live design (sampled as a GitHub-specific
+//  `#262b33`/`#c9cdd2` pair, matching the Code list's own GitHub row
+//  exactly) rather than a flat color — switched to the same
+//  `AvatarPalette.color(for:)` the Code list already uses, so both
+//  screens vary an entry's avatar color the same way. The Cancel button's
+//  border is `#1f2833` in the live design, not a translucent tint of
+//  `secondaryText`.
+//
 
 import SwiftUI
 
@@ -29,20 +42,23 @@ struct ConfirmEntryView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 24) {
-                header
-
                 VStack(spacing: 0) {
+                    header
+                        .padding(.top, 20)
+                        .padding(.bottom, 16)
+                    Divider().overlay(FerrumTheme.cardStroke)
                     detailRow(label: "Type", value: otpTypeDisplay)
-                    Divider().overlay(FerrumTheme.secondaryText.opacity(0.2))
+                    Divider().overlay(FerrumTheme.cardStroke)
                     detailRow(label: "Algorithm", value: algorithmDisplay)
-                    Divider().overlay(FerrumTheme.secondaryText.opacity(0.2))
+                    Divider().overlay(FerrumTheme.cardStroke)
                     detailRow(label: draft.otpType == .totp ? "Digits and period" : "Digits and counter", value: digitsAndPeriodDisplay)
                     if let previewCode {
-                        Divider().overlay(FerrumTheme.secondaryText.opacity(0.2))
+                        Divider().overlay(FerrumTheme.cardStroke)
                         detailRow(label: "Current code", value: CodeFormatting.grouped(previewCode), valueIsCode: true)
                     }
                 }
-                .background(FerrumTheme.card, in: RoundedRectangle(cornerRadius: 16))
+                .background(FerrumTheme.card, in: RoundedRectangle(cornerRadius: 18))
+                .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(FerrumTheme.cardStroke, lineWidth: 1))
 
                 Text("Nothing is saved until you confirm.")
                     .font(.footnote)
@@ -84,9 +100,10 @@ struct ConfirmEntryView: View {
     }
 
     private var header: some View {
-        VStack(spacing: 8) {
+        let label = draft.issuer?.isEmpty == false ? draft.issuer! : draft.account
+        return VStack(spacing: 8) {
             Circle()
-                .fill(FerrumTheme.card)
+                .fill(AvatarPalette.color(for: label))
                 .frame(width: 56, height: 56)
                 .overlay(
                     Text(String((draft.issuer?.first ?? draft.account.first ?? "?")).uppercased())
@@ -173,7 +190,7 @@ struct FerrumSecondaryButtonStyle: ButtonStyle {
             .padding(.vertical, 14)
             .background(
                 RoundedRectangle(cornerRadius: 14)
-                    .stroke(FerrumTheme.secondaryText.opacity(0.4), lineWidth: 1)
+                    .stroke(FerrumTheme.cardStroke, lineWidth: 1.2)
             )
             .foregroundStyle(FerrumTheme.titleText)
             .opacity(configuration.isPressed ? 0.7 : 1)

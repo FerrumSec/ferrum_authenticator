@@ -19,8 +19,10 @@ import SwiftUI
 
 struct CodeListView: View {
     @EnvironmentObject private var session: VaultSession
+    @EnvironmentObject private var settings: AppSettings
 
     @State private var path = NavigationPath()
+    @State private var showSettings = false
     @State private var codesByEntryID: [String: FfiCode] = [:]
     @State private var now = Date()
 
@@ -39,6 +41,9 @@ struct CodeListView: View {
             .navigationTitle("Codes")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
+                    settingsButton
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
                     addButton
                 }
             }
@@ -51,6 +56,10 @@ struct CodeListView: View {
                 case .confirm(let draft):
                     ConfirmEntryView(draft: draft, path: $path)
                 }
+            }
+            .sheet(isPresented: $showSettings) {
+                SettingsView()
+                    .environmentObject(settings)
             }
         }
         .onAppear {
@@ -76,7 +85,12 @@ struct CodeListView: View {
                         code: code,
                         secondsRemaining: secondsRemaining(for: entry, code: code),
                         periodSecs: entry.periodSecs,
-                        onCopy: { if let code { ClipboardCopier.copy(code: code.code) } }
+                        hideUntilTapped: settings.hideCodesUntilTapped,
+                        onCopy: {
+                            if let code {
+                                ClipboardCopier.copy(code: code.code, expiryInterval: settings.clipboardExpiry.seconds)
+                            }
+                        }
                     )
                 }
             }
@@ -108,6 +122,30 @@ struct CodeListView: View {
             Spacer()
             Spacer()
         }
+    }
+
+    /// The `s3` artboard's "More button": a card-colored circle with a
+    /// three-dot glyph, left of Add. `assets/README.md` notes this exact
+    /// glyph was deliberately not exported — it's "a standard system glyph
+    /// (... three dots), not a brand-specific asset worth round-tripping
+    /// through Quar" — so `ellipsis` here matches the design intentionally,
+    /// not as a substitute for a missing asset. This sprint is the first
+    /// to give it a destination: Settings (`s9`).
+    private var settingsButton: some View {
+        Button {
+            showSettings = true
+        } label: {
+            ZStack {
+                Circle()
+                    .fill(FerrumTheme.card)
+                    .overlay(Circle().strokeBorder(FerrumTheme.cardStroke, lineWidth: 1))
+                    .frame(width: 32, height: 32)
+                Image(systemName: "ellipsis")
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(FerrumTheme.secondaryText)
+            }
+        }
+        .accessibilityLabel("Settings")
     }
 
     private var addButton: some View {
@@ -150,4 +188,5 @@ struct CodeListView: View {
 #Preview {
     CodeListView()
         .environmentObject(VaultSession())
+        .environmentObject(AppSettings())
 }

@@ -12,14 +12,19 @@
 //  gate (there is no dedicated Lock screen build this sprint — see
 //  `RootView`/`UnlockGateView`).
 //
-//  Step 1's copy is taken verbatim from the reference design render
-//  (`docs/Ferrum Authenticator app screens.png`, panel "1 Onboarding").
-//  Steps 2 and 3 are not visible in that reference frame (it only shows
-//  step 1 of the 3-dot pager) — their copy here is this agent's own
-//  reasonable draft from the PRD's "First run" flow text and FR-LK-6's
-//  wording, not read from a live Quar scene graph (no Quar MCP tool was
-//  available this session — see `FerrumTheme.swift`'s provenance note).
-//  Worth a design pass once that tool is reachable again.
+//  Step 1's copy matches the `s1` artboard exactly (confirmed S4 via live
+//  Quar MCP access, not just the flattened PNG S3 had). The Quar file has
+//  exactly one frame of this screen's 3-dot pager (step 1 active) — steps
+//  2 and 3 have no design data at all, so their copy stays this agent's
+//  own reasonable draft from the PRD's "First run" flow text and FR-LK-6's
+//  wording, same as S3 left it.
+//
+//  S4 fix from the live scene graph: the dots pager sits low on the
+//  screen, between the content and the primary button (`s1`'s three dot
+//  shapes are at y=-275, below the "Network permission: none" chip at
+//  y=-183.5 and above the Continue button at y=-329) — S3's guess (no
+//  design access) had put it at the very top, under the status bar.
+//  Moved to match.
 //
 
 import SwiftUI
@@ -35,8 +40,6 @@ struct OnboardingView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            dots
-
             Spacer()
 
             Group {
@@ -50,6 +53,9 @@ struct OnboardingView: View {
             .transition(.opacity)
 
             Spacer()
+
+            dots
+                .padding(.bottom, 20)
 
             footer
                 .padding(.horizontal, 28)
@@ -66,7 +72,6 @@ struct OnboardingView: View {
                     .frame(width: index == step ? 18 : 6, height: 6)
             }
         }
-        .padding(.top, 24)
     }
 
     // MARK: Step 1 — offline promise
@@ -92,6 +97,7 @@ struct OnboardingView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .background(FerrumTheme.successBackground, in: Capsule())
+                .overlay(Capsule().strokeBorder(FerrumTheme.successBorder, lineWidth: 1))
         }
         .accessibilityElement(children: .combine)
     }

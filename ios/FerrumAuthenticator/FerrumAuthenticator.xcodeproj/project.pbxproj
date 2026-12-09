@@ -27,11 +27,22 @@
 		58315D49B855D620BAE483C2 /* ConfirmEntryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 897006FA722C1AE98010E91E /* ConfirmEntryView.swift */; };
 		09356270F57E3E23B1B04740 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4133B0923C79C0C72CD3FD85 /* OnboardingView.swift */; };
 		DBF5B4E513042AE160D06D7F /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC52D3FAFD42FCE915E8659C /* RootView.swift */; };
-		C12CFA4B7D174CB36284CB14 /* UnlockGateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1568E334C4137FC88231D276 /* UnlockGateView.swift */; };
 		BB6F15347C5CB7AB05C2A6F5 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 28AE2D852B8E7C9FDFE644F0 /* Assets.xcassets */; };
 		5CB9E812F0B6107EBD9451A5 /* AddAccountErrorMessageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11295FE2B6B63773E1975A7 /* AddAccountErrorMessageTests.swift */; };
 		7859BA36D18250F81CDECF2A /* VaultRoundTripTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DE870F2DD09F4C86CF8EAB4 /* VaultRoundTripTests.swift */; };
 		4B2BF403BA9536BA5907CB58 /* CodeFormattingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 086BBDFF849E251461006322 /* CodeFormattingTests.swift */; };
+		E26702AA34D64C85A529DBEB /* AppSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 448A2DF8807345F292164E77 /* AppSettings.swift */; };
+		29937F122AE74CF9947992EB /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C83821AEBDA4A6B91AA8957 /* SettingsView.swift */; };
+		EE646FEF52F943B3B610366D /* AutoLockController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A469A29200644AC8DE0670B /* AutoLockController.swift */; };
+		AADADDB773774E7288DE9750 /* AppLockCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4AA881FEA33047F09667CE34 /* AppLockCoordinator.swift */; };
+		251099233295470B965A3968 /* PrivacyOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA4ED1476A3247348F11D48C /* PrivacyOverlayView.swift */; };
+		73B2EC22C5F04B7D9F4F5F6B /* LockScreenView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F513E4E77643403698D241B2 /* LockScreenView.swift */; };
+		B7FEB96A621545F0B8726845 /* CodeVisibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E1CDB30DA88495EBA8A9E3C /* CodeVisibility.swift */; };
+		90B73D9974114072B30E76F1 /* AutoLockControllerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02BA2586DB5649F3BA568ED9 /* AutoLockControllerTests.swift */; };
+		5C03A04C399E4F6CBF37DD90 /* AppSettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9836DB3F3394D4689BA0605 /* AppSettingsTests.swift */; };
+		56457AF311804CDBB6651A40 /* VaultSessionReauthTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B5161E7C8D0471DB36661C4 /* VaultSessionReauthTests.swift */; };
+		3E7F793533C3469588497CD2 /* VaultKeyStoreEnrollmentChangeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D802DE711AD245859FDA7E2E /* VaultKeyStoreEnrollmentChangeTests.swift */; };
+		E25202A4A9F94115A6DACCCF /* CodeVisibilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A13D5A6AE07E4C838F036666 /* CodeVisibilityTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -69,11 +80,22 @@
 		897006FA722C1AE98010E91E /* ConfirmEntryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfirmEntry/ConfirmEntryView.swift; sourceTree = "<group>"; };
 		4133B0923C79C0C72CD3FD85 /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Onboarding/OnboardingView.swift; sourceTree = "<group>"; };
 		EC52D3FAFD42FCE915E8659C /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
-		1568E334C4137FC88231D276 /* UnlockGateView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnlockGateView.swift; sourceTree = "<group>"; };
 		28AE2D852B8E7C9FDFE644F0 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		C11295FE2B6B63773E1975A7 /* AddAccountErrorMessageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddAccountErrorMessageTests.swift; sourceTree = "<group>"; };
 		8DE870F2DD09F4C86CF8EAB4 /* VaultRoundTripTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultRoundTripTests.swift; sourceTree = "<group>"; };
 		086BBDFF849E251461006322 /* CodeFormattingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeFormattingTests.swift; sourceTree = "<group>"; };
+		448A2DF8807345F292164E77 /* AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Settings/AppSettings.swift; sourceTree = "<group>"; };
+		1C83821AEBDA4A6B91AA8957 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Settings/SettingsView.swift; sourceTree = "<group>"; };
+		1A469A29200644AC8DE0670B /* AutoLockController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Vault/AutoLockController.swift; sourceTree = "<group>"; };
+		4AA881FEA33047F09667CE34 /* AppLockCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Vault/AppLockCoordinator.swift; sourceTree = "<group>"; };
+		CA4ED1476A3247348F11D48C /* PrivacyOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Lock/PrivacyOverlayView.swift; sourceTree = "<group>"; };
+		F513E4E77643403698D241B2 /* LockScreenView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Lock/LockScreenView.swift; sourceTree = "<group>"; };
+		5E1CDB30DA88495EBA8A9E3C /* CodeVisibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeList/CodeVisibility.swift; sourceTree = "<group>"; };
+		02BA2586DB5649F3BA568ED9 /* AutoLockControllerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoLockControllerTests.swift; sourceTree = "<group>"; };
+		E9836DB3F3394D4689BA0605 /* AppSettingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettingsTests.swift; sourceTree = "<group>"; };
+		5B5161E7C8D0471DB36661C4 /* VaultSessionReauthTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultSessionReauthTests.swift; sourceTree = "<group>"; };
+		D802DE711AD245859FDA7E2E /* VaultKeyStoreEnrollmentChangeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultKeyStoreEnrollmentChangeTests.swift; sourceTree = "<group>"; };
+		A13D5A6AE07E4C838F036666 /* CodeVisibilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeVisibilityTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -118,14 +140,16 @@
 			children = (
 				871F71B77DB1403BAE47215B /* FerrumAuthenticatorApp.swift */,
 				EC52D3FAFD42FCE915E8659C /* RootView.swift */,
-				1568E334C4137FC88231D276 /* UnlockGateView.swift */,
 				3A1B2C3D4E5F60718293A4B5 /* VaultKeyStore.swift */,
 				28AE2D852B8E7C9FDFE644F0 /* Assets.xcassets */,
 				CE333FA7087B55E000D80410 /* FerrumTheme.swift */,
 				287D844D183E71DDAEBFBB54 /* VaultPaths.swift */,
 				29F52291C3688ABA48E789FC /* VaultSession.swift */,
+				1A469A29200644AC8DE0670B /* AutoLockController.swift */,
+				4AA881FEA33047F09667CE34 /* AppLockCoordinator.swift */,
 				5AD4A29F9C9AE813BA674942 /* CodeFormatting.swift */,
 				1D959EE18C24BC781A31579A /* ClipboardCopier.swift */,
+				5E1CDB30DA88495EBA8A9E3C /* CodeVisibility.swift */,
 				C438E9304CD2EAB144A60ACA /* CodeRowView.swift */,
 				089D2CABD63E1048C3DB90D1 /* CodeListView.swift */,
 				D6A4CACFDBB6A66A5923EA8A /* AddAccountErrorMessage.swift */,
@@ -134,6 +158,10 @@
 				5368017BD772DB06ADE35E78 /* ManualEntryView.swift */,
 				897006FA722C1AE98010E91E /* ConfirmEntryView.swift */,
 				4133B0923C79C0C72CD3FD85 /* OnboardingView.swift */,
+				CA4ED1476A3247348F11D48C /* PrivacyOverlayView.swift */,
+				F513E4E77643403698D241B2 /* LockScreenView.swift */,
+				448A2DF8807345F292164E77 /* AppSettings.swift */,
+				1C83821AEBDA4A6B91AA8957 /* SettingsView.swift */,
 			);
 			path = FerrumAuthenticator;
 			sourceTree = "<group>";
@@ -147,6 +175,11 @@
 				C11295FE2B6B63773E1975A7 /* AddAccountErrorMessageTests.swift */,
 				8DE870F2DD09F4C86CF8EAB4 /* VaultRoundTripTests.swift */,
 				086BBDFF849E251461006322 /* CodeFormattingTests.swift */,
+				02BA2586DB5649F3BA568ED9 /* AutoLockControllerTests.swift */,
+				E9836DB3F3394D4689BA0605 /* AppSettingsTests.swift */,
+				5B5161E7C8D0471DB36661C4 /* VaultSessionReauthTests.swift */,
+				D802DE711AD245859FDA7E2E /* VaultKeyStoreEnrollmentChangeTests.swift */,
+				A13D5A6AE07E4C838F036666 /* CodeVisibilityTests.swift */,
 			);
 			path = FerrumAuthenticatorTests;
 			sourceTree = "<group>";
@@ -277,7 +310,13 @@
 				58315D49B855D620BAE483C2 /* ConfirmEntryView.swift in Sources */,
 				09356270F57E3E23B1B04740 /* OnboardingView.swift in Sources */,
 				DBF5B4E513042AE160D06D7F /* RootView.swift in Sources */,
-				C12CFA4B7D174CB36284CB14 /* UnlockGateView.swift in Sources */,
+				E26702AA34D64C85A529DBEB /* AppSettings.swift in Sources */,
+				29937F122AE74CF9947992EB /* SettingsView.swift in Sources */,
+				EE646FEF52F943B3B610366D /* AutoLockController.swift in Sources */,
+				AADADDB773774E7288DE9750 /* AppLockCoordinator.swift in Sources */,
+				251099233295470B965A3968 /* PrivacyOverlayView.swift in Sources */,
+				73B2EC22C5F04B7D9F4F5F6B /* LockScreenView.swift in Sources */,
+				B7FEB96A621545F0B8726845 /* CodeVisibility.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -291,6 +330,11 @@
 				5CB9E812F0B6107EBD9451A5 /* AddAccountErrorMessageTests.swift in Sources */,
 				7859BA36D18250F81CDECF2A /* VaultRoundTripTests.swift in Sources */,
 				4B2BF403BA9536BA5907CB58 /* CodeFormattingTests.swift in Sources */,
+				90B73D9974114072B30E76F1 /* AutoLockControllerTests.swift in Sources */,
+				5C03A04C399E4F6CBF37DD90 /* AppSettingsTests.swift in Sources */,
+				56457AF311804CDBB6651A40 /* VaultSessionReauthTests.swift in Sources */,
+				3E7F793533C3469588497CD2 /* VaultKeyStoreEnrollmentChangeTests.swift in Sources */,
+				E25202A4A9F94115A6DACCCF /* CodeVisibilityTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

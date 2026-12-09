@@ -7,21 +7,19 @@
 //  file's reference render (`docs/Ferrum Authenticator app screens.png`,
 //  the same image the PRD's UX section points to) rather than invented.
 //
-//  IMPORTANT PROVENANCE NOTE: this agent session had no live connection to
-//  the Quar Animator MCP tool the `quar-design-source` skill describes
-//  (`get_scene_context`, etc.) — it was not exposed in this session's tool
-//  set despite the task assuming it would be. Rather than invent colors
-//  freehand, every value below was sampled directly from pixel data in the
-//  reference PNG (via a small throwaway CoreGraphics/ImageIO script reading
-//  real pixels at the relevant screen regions), which is the next-best
-//  source of truth available this session. `#6cf56a` (accent) and
-//  `#04130a` (the dark glyph color used on top of accent-green fills, per
-//  `assets/README.md`'s note on `add-plus.svg`) match the already-exported
-//  SVG assets exactly, which cross-checks the sampling approach. Anyone
-//  with live Quar access should re-verify these against the real scene
-//  graph and correct this file if anything drifts — flagging this
-//  explicitly per `quar-design-source`'s own instruction to say so rather
-//  than silently guess.
+//  IMPORTANT PROVENANCE NOTE (S3): that sprint's agent session had no live
+//  connection to the Quar Animator MCP tool the `quar-design-source` skill
+//  describes (`get_scene_context`, etc.) — it was not exposed in that
+//  session's tool set despite the task assuming it would be. Every value
+//  below was instead sampled from pixel data in the reference PNG.
+//
+//  S4 UPDATE: re-verified every constant below against the live scene
+//  graph (`get_scene_context` on `s1`/`s3`/`s4`/`s5`) — all of S3's sampled
+//  hex values turned out to match exactly. What *didn't* match was which
+//  color certain elements used (see `CodeRowView`/`OnboardingView`/
+//  `ConfirmEntryView`/`AddAccountView`'s own S4 notes); the four constants
+//  below `destructive` were added this sprint for those fixes, each cited
+//  to the specific node it was sampled from.
 //
 
 import SwiftUI
@@ -77,4 +75,22 @@ enum FerrumTheme {
     /// a later sprint's delete/cancel-destructive styling has one place to
     /// match rather than each screen picking its own red).
     static let destructive = Color.red
+
+    /// The 1px hairline border/divider every card and row uses across
+    /// `s3`–`s5`, `s9` (e.g. `s3_row2`'s "Rectangle ... stroke #1f2833 1px",
+    /// identical on every other row/card/section border sampled this
+    /// sprint). Added S4 so every screen shares one source instead of each
+    /// re-typing the same hex literal.
+    static let cardStroke = Color(hex: 0x1F2833)
+
+    /// The "Network permission: none" chip's border on Onboarding
+    /// (`s1_chip`'s "Rectangle ... stroke #1c5a2a 1px") — `successBackground`
+    /// above is that same chip's fill; S3 had the fill but not this border.
+    static let successBorder = Color(hex: 0x1C5A2A)
+
+    /// The Add-account viewfinder card's own background (`s4_view`'s
+    /// "Rectangle 342x342 ... fill #0a0e13"), one shade darker than the
+    /// ordinary `card` color — distinct enough in the live scene graph to
+    /// not just reuse `card` here.
+    static let viewfinderBackground = Color(hex: 0x0A0E13)
 }

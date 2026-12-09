@@ -104,6 +104,22 @@ enum VaultKeyStoreError: Error, Equatable {
 
     /// The unwrapped plaintext was not exactly 32 bytes.
     case unexpectedKeyLength(Int)
+
+    /// FR-LK-4: the enrolled Face ID/Touch ID set has changed since this
+    /// device's last successful unlock, detected via
+    /// `LAContext.evaluatedPolicyDomainState` (Apple's own documented
+    /// mechanism for exactly this — see
+    /// `SystemBiometryEnrollmentState`/`checkBiometryEnrollmentChanged()`
+    /// below) rather than inferred from a generic `OSStatus`/`LAError`
+    /// code; iOS has no dedicated "biometry enrollment changed" error the
+    /// way Android's `KeyPermanentlyInvalidatedException` does. Thrown
+    /// *before* the Secure Enclave is touched, so the caller can show a
+    /// specific "your biometrics changed, use your passcode" message and
+    /// retry via `unlockVaultKey(acknowledgingEnrollmentChange: true)`,
+    /// which still succeeds through the access control's `.devicePasscode`
+    /// branch — FR-LK-4 only asks that the passcode be demanded once, not
+    /// that the vault become unreadable.
+    case biometryEnrollmentChanged
 }
 
 // MARK: - Testability seam for FR-LK-6's gate
@@ -134,6 +150,34 @@ struct SystemDeviceAuthenticationAvailability: DeviceAuthenticationAvailability 
     }
 }
 
+// MARK: - Testability seam for FR-LK-4's enrollment-change detection
+
+/// A seam over `LAContext.evaluatedPolicyDomainState`, Apple's documented
+/// mechanism for detecting that the enrolled biometric set changed since a
+/// previous evaluation — the correct basis for FR-LK-4, rather than
+/// pattern-matching an `OSStatus`/`LAError` code after an auth failure
+/// (which iOS does not distinguish for this case the way Android's
+/// `KeyPermanentlyInvalidatedException` does). A seam because exercising
+/// the real one deterministically needs real biometric enrollment/
+/// re-enrollment on a device, which a unit test can't drive.
+protocol BiometryEnrollmentState {
+    /// `nil` when no biometrics are enrolled at all right now (nothing
+    /// meaningful to compare); otherwise a value that changes if and only
+    /// if the enrolled fingerprint/face set has changed since the last time
+    /// this was read.
+    func currentDomainState() -> Data?
+}
+
+struct SystemBiometryEnrollmentState: BiometryEnrollmentState {
+    func currentDomainState() -> Data? {
+        let context = LAContext()
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else {
+            return nil
+        }
+        return context.evaluatedPolicyDomainState
+    }
+}
+
 // MARK: - VaultKeyStore
 
 /// Wraps the one hardware-backed vault key this device ever has. Knows
@@ -156,6 +200,8 @@ final class VaultKeyStore: @unchecked Sendable {
     private let wrappedVaultKeyService: String
     private let wrappedVaultKeyAccount = "wrappedVaultKey"
     private let authenticationAvailability: DeviceAuthenticationAvailability
+    private let biometryEnrollmentState: BiometryEnrollmentState
+    private let defaults: UserDefaults
 
     private let lock = NSLock()
     private var sessionKey: [UInt8]?
@@ -163,12 +209,16 @@ final class VaultKeyStore: @unchecked Sendable {
     init(
         keyTagSuffix: String = "vaultWrappingKey",
         service: String = "com.funwayhq.FerrumAuthenticator.vaultKey",
-        authenticationAvailability: DeviceAuthenticationAvailability = SystemDeviceAuthenticationAvailability()
+        authenticationAvailability: DeviceAuthenticationAvailability = SystemDeviceAuthenticationAvailability(),
+        biometryEnrollmentState: BiometryEnrollmentState = SystemBiometryEnrollmentState(),
+        defaults: UserDefaults = .standard
     ) {
         let bundleID = Bundle.main.bundleIdentifier ?? "com.funwayhq.FerrumAuthenticator"
         self.wrappingKeyTag = Data("\(bundleID).\(keyTagSuffix)".utf8)
         self.wrappedVaultKeyService = "\(service).\(keyTagSuffix)"
         self.authenticationAvailability = authenticationAvailability
+        self.biometryEnrollmentState = biometryEnrollmentState
+        self.defaults = defaults
     }
 
     deinit {
@@ -189,8 +239,24 @@ final class VaultKeyStore: @unchecked Sendable {
     /// Throws `VaultKeyStoreError.passcodeNotSet` (FR-LK-6) before touching
     /// the Secure Enclave or Keychain at all if the device has no passcode
     /// and no biometrics enrolled.
-    func unlockVaultKey(reason: String = "Unlock your Ferrum vault") async throws -> Data {
+    ///
+    /// Throws `VaultKeyStoreError.biometryEnrollmentChanged` (FR-LK-4),
+    /// also before touching the Secure Enclave, if the enrolled biometrics
+    /// changed since the last successful unlock — unless
+    /// `acknowledgingEnrollmentChange` is `true`, which a caller sets after
+    /// showing the user that specific message and getting them to retry;
+    /// the actual unwrap below still succeeds via the access control's
+    /// `.devicePasscode` branch, so this acknowledgment never leaves the
+    /// vault permanently unreadable.
+    func unlockVaultKey(
+        reason: String = "Unlock your Ferrum vault",
+        acknowledgingEnrollmentChange: Bool = false
+    ) async throws -> Data {
         try Self.assertDeviceAuthenticationAvailable(using: authenticationAvailability)
+
+        if !acknowledgingEnrollmentChange, checkBiometryEnrollmentChanged() {
+            throw VaultKeyStoreError.biometryEnrollmentChanged
+        }
 
         let (wrappingKey, wasFreshlyGenerated) = try ensureWrappingKeyExists()
         let existingWrapped = try readWrappedVaultKey()
@@ -216,6 +282,12 @@ final class VaultKeyStore: @unchecked Sendable {
         guard plaintext.count == 32 else {
             throw VaultKeyStoreError.unexpectedKeyLength(plaintext.count)
         }
+
+        // A successful unlock is the right moment to (re)record the
+        // baseline: this is what makes FR-LK-4's "demand the passcode
+        // once" literal — the next unlock after an acknowledged change no
+        // longer reports one, until biometrics change again.
+        recordCurrentBiometryEnrollmentState()
 
         setSessionKey(plaintext)
         return Data(plaintext)
@@ -246,6 +318,45 @@ final class VaultKeyStore: @unchecked Sendable {
             // so refuse uniformly rather than only matching one LAError code.
             throw VaultKeyStoreError.passcodeNotSet
         }
+    }
+
+    // MARK: FR-LK-4 gate
+
+    /// A per-instance (bundle ID + `keyTagSuffix`-scoped) `UserDefaults` key
+    /// for the enrollment-state baseline — scoped the same way the
+    /// Keychain items above are, so tests using an isolated
+    /// `keyTagSuffix`/`defaults` pair never collide with the app's real
+    /// state or with each other.
+    private var enrollmentStateDefaultsKey: String {
+        "\(wrappedVaultKeyService).biometryEnrollmentState"
+    }
+
+    /// `true` if the enrolled biometrics have changed since the last
+    /// successful unlock recorded a baseline — see
+    /// `BiometryEnrollmentState`'s doc comment for why this, not an
+    /// `OSStatus`/`LAError` code, is the right signal. `internal`, not
+    /// `private`, so tests can exercise it directly without a full
+    /// `unlockVaultKey()` round trip.
+    func checkBiometryEnrollmentChanged() -> Bool {
+        guard let current = biometryEnrollmentState.currentDomainState() else {
+            // Nothing enrolled right now (or the Simulator/host can't
+            // evaluate biometrics at all) — there's nothing meaningful to
+            // compare, so this is not "changed."
+            return false
+        }
+        guard let stored = defaults.data(forKey: enrollmentStateDefaultsKey) else {
+            // First time this has ever been observable on this device —
+            // record a baseline, but a baseline being created is not
+            // itself a change.
+            defaults.set(current, forKey: enrollmentStateDefaultsKey)
+            return false
+        }
+        return stored != current
+    }
+
+    private func recordCurrentBiometryEnrollmentState() {
+        guard let current = biometryEnrollmentState.currentDomainState() else { return }
+        defaults.set(current, forKey: enrollmentStateDefaultsKey)
     }
 
     // MARK: Secure Enclave wrapping key
@@ -502,6 +613,8 @@ final class VaultKeyStore: @unchecked Sendable {
             kSecAttrAccount as String: wrappedVaultKeyAccount,
         ]
         SecItemDelete(blobQuery as CFDictionary)
+
+        defaults.removeObject(forKey: enrollmentStateDefaultsKey)
     }
     #endif
 }
