@@ -31,9 +31,9 @@ through Quar's `export`/`get_export` tools — never redrawn by hand in SF Symbo
 hand-rolled Canvas/CGPath code, or a different icon set that merely looks similar. `assets/README.md`
 is the current inventory and the node each file came from:
 
-- `assets/lottie/onboarding-hero-mark.json`, `assets/lottie/lock-hero-mark.json` — the animated
-  Ferrum Authenticator mark (lock body, rotating ticks, pulsing display, floor glow), used on the
-  Onboarding and Lock screens. Drive these with a Lottie runtime (`lottie-ios` /
+- `assets/lottie/hero-mark.json` — the animated Ferrum Authenticator mark (lock body, rotating
+  ticks, pulsing display, floor glow), one file shared by both the Onboarding and Lock screens
+  (they carry the identical mark). Drive it with a Lottie runtime (`lottie-ios` /
   `lottie-android`/`compose`) rather than reimplementing the animation natively.
 - `assets/icons/*.svg` — Face ID, viewfinder corners, download, copy, and exchange icons, in the
   app's accent green (`#6cf56a`). Import as vector assets (SF Symbols-style template image on iOS,

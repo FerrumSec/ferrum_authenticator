@@ -11,17 +11,21 @@ change.
 
 | File | Source node | Used on |
 | --- | --- | --- |
-| `onboarding-hero-mark.json` | "App screens" page, artboard "1 Onboarding", `Hero mark` group | Onboarding screen |
-| `lock-hero-mark.json` | "App screens" page, artboard "2 Lock", `Hero mark` group | Lock screen |
+| `hero-mark.json` | "App screens" page, the `Hero mark` group (identical on both artboard "1 Onboarding" and artboard "2 Lock") | Onboarding screen and Lock screen |
 
-Both are the same animated mark (bob, rotating ticks, pulsing display, floor glow), 363×330,
-transparent background, 300 frames at 30fps. Quar's exporter dropped the `drop-shadow` effects on
-the shackle/body depth shading (11 effect nodes, all dropped) since Lottie has no filter-effect
-equivalent — the PRD's own open questions flagged this risk before export was attempted. Every
-shape and gradient fill (29/29) carried over; only those drop-shadows are missing. Compare the
-rendered animation against `render_preview` in the design file if the flattened look is a concern;
-a native drop-shadow added in SwiftUI/Compose around the rendered Lottie view is the likely fix if
-one is wanted, rather than fighting the exporter.
+One file, not two: the Onboarding and Lock screens carry the exact same animated mark (bob,
+rotating ticks, pulsing display, floor glow), 363×330, transparent background, 300 frames at 30fps —
+exporting each separately produced byte-identical files, so they were consolidated into this one to
+avoid maintaining two copies of the same asset. If the two screens' marks are ever deliberately
+made to differ (a different state for locked vs. onboarding, say), split this back into two
+files and update the table and both shells' references accordingly.
+
+Quar's exporter dropped the `drop-shadow` effects on the shackle/body depth shading (11 effect
+nodes, all dropped) since Lottie has no filter-effect equivalent — the PRD's own open questions
+flagged this risk before export was attempted. Every shape and gradient fill (29/29) carried over;
+only those drop-shadows are missing. Compare the rendered animation against `render_preview` in the
+design file if the flattened look is a concern; a native drop-shadow added in SwiftUI/Compose around
+the rendered Lottie view is the likely fix if one is wanted, rather than fighting the exporter.
 
 ## icons/ (SVG, 24×24-ish viewboxes, stroke color `#6cf56a`)
 
