@@ -1,0 +1,90 @@
+---
+name: vault-format
+description: The Ferrum vault entry model, on-disk file layout, merge rules on import, and field mapping to otpauth:// and CXF 1.0. Use whenever touching the vault, crypto, import, or ffi crates, or anything that reads/writes a .ferrumvault file or an otpauth:// URI.
+---
+
+# Vault format
+
+One format serves three jobs — the on-device vault, the `.ferrumvault` export file, and (later) the
+sync blob. Only how the vault key is protected differs between them. This is the current spec from
+the PRD; once sprint S2 freezes a `FORMAT.md` in the repo, treat that file as authoritative and this
+skill as a summary pointing to it.
+
+## Entry fields
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id` | UUID | Stable across devices; the merge key |
+| `type` | `totp` or `hotp` | |
+| `issuer`, `account` | Text | Shown in the list; editable |
+| `secret` | Base32 text | Never editable after creation, never logged |
+| `algorithm` | `SHA1`, `SHA256`, or `SHA512` | Default `SHA1` |
+| `digits` | 6 to 8 | Default 6 |
+| `period` | Seconds | TOTP only; default 30 |
+| `counter` | Integer | HOTP only; persisted, survives app kill |
+| `note`, `favorite`, `sort` | Text, flag, number | Organisation only |
+| `created_at`, `updated_at` | Unix seconds | `updated_at` decides merge precedence |
+| `deleted_at` | Unix seconds | Tombstone, kept 90 days for future sync |
+| `ext` | Map | Unknown fields must survive a round trip unchanged |
+
+## File layout
+
+```json
+{
+  "format": "ferrum-vault",
+  "version": 1,
+  "vault_id": "<uuid>",
+  "slots": [
+    { "type": "passphrase", "kdf": "argon2id", "m_kib": 65536, "t": 3, "p": 4,
+      "salt": "<16 bytes>", "wrapped_key": "<bytes>" }
+  ],
+  "cipher": "xchacha20-poly1305",
+  "nonce": "<24 bytes>",
+  "payload": "<ciphertext of the entries document>"
+}
+```
+
+- The payload decrypts to one JSON document: `{ "schema": 1, "entries": [...] }`.
+- At rest on-device, `slots` is empty — the vault key lives only in the platform key store.
+- An export adds exactly one `passphrase` slot wrapping the vault key. A later phase adds
+  `recovery` and per-device slots without touching the payload shape.
+- Header fields are authenticated together with the payload (AEAD associated data) — slots and
+  parameters must not be swappable without detection.
+- Argon2id: 64 MiB, 3 passes, 4 lanes (RFC 9106 memory-constrained profile). Store the parameters in
+  the file so they can rise later without breaking old files.
+- Every write uses a fresh nonce; every export uses a fresh salt.
+- Readers reject an unknown top-level `version`. Unknown fields anywhere else are preserved, not
+  dropped — this is what makes I9 ([[invariant-gates]]) possible.
+
+## Merge rules on import
+
+1. Match by `id`. The entry with the newer `updated_at` wins.
+2. No `id` match, but same `secret` + `issuer` + `account`: keep the existing entry, count it as a
+   duplicate (don't silently overwrite, don't silently drop the incoming one).
+3. A tombstone (`deleted_at` set) newer than its matching entry deletes it; an older tombstone is
+   ignored.
+4. Entries imported from a third-party app (not a `.ferrumvault` file) always get a new `id` —
+   they're new to this merge graph.
+5. Report counts of added / updated / skipped back to the caller — every import flow (FR-IM-1
+   through FR-IM-5) needs this for its result screen.
+
+## Mapping to other formats
+
+| Ferrum field | `otpauth://` URI | CXF 1.0 `totp` credential |
+| --- | --- | --- |
+| `issuer` | `issuer` parameter and label prefix | `issuer` |
+| `account` | Label | `username` |
+| `secret` | `secret` | `secret`, Base32 |
+| `algorithm` | `algorithm` | `algorithm`, lower case |
+| `digits` | `digits` | `digits` |
+| `period` | `period` | `period` |
+
+CXF 1.0 has no HOTP credential type (per the spec section reviewed for the PRD) — HOTP entries are
+excluded from CXF exports and must be counted in the export report, not silently dropped.
+
+## Supported import sources (v1)
+
+`.ferrumvault` (own format), Google Authenticator's migration QR batches, plain `otpauth://` lists
+(one URI per line, bad lines listed separately from good ones), CXF 1.0 JSON, and plaintext exports
+from Aegis, 2FAS, Ente Auth, and Proton Authenticator. Every format needs fixture files in the test
+suite — see [[otp-rfc-conformance]] for the testing approach shared across parsers.
