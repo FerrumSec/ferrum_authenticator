@@ -12,7 +12,8 @@ own estimate.
 
 Available agents: `rust-core-engineer`, `ios-shell-engineer`, `android-shell-engineer`,
 `security-invariant-reviewer`. Available skills: `invariant-gates`, `vault-format`,
-`otp-rfc-conformance`. Every sprint's exit criterion should be confirmed by running
+`otp-rfc-conformance`, `ios-platform-security`, `android-platform-security`. Every sprint's exit
+criterion should be confirmed by running
 `security-invariant-reviewer` over the sprint's diff before calling the sprint done — it's listed
 per sprint below but the rule is constant throughout.
 
@@ -33,7 +34,7 @@ gates as real CI checks rather than policy.
 CI actually fails on an `INTERNET` permission, a networking crate in `Cargo.lock`, and a disallowed
 dependency — not just that the gate is described somewhere).
 
-**Skills:** `invariant-gates`.
+**Skills:** `invariant-gates`, `ios-platform-security`, `android-platform-security`.
 
 **Kickoff prompt:**
 > Set up the Ferrum Authenticator workspace per `docs/Ferrum Authenticator PRD.md`'s architecture
@@ -91,7 +92,7 @@ freezing the file format this early is deliberate — everything in S5–S8 depe
 `setUserAuthenticationRequired`) in parallel → `security-invariant-reviewer` (I4, I5, I9, and a
 line-by-line check of `FORMAT.md` against the `vault-format` skill before it's frozen).
 
-**Skills:** `vault-format`, `invariant-gates`.
+**Skills:** `vault-format`, `invariant-gates`, `ios-platform-security`, `android-platform-security`.
 
 **Kickoff prompt:**
 > Implement the `vault` and `crypto` crates with `rust-core-engineer`, following the `vault-format`
@@ -99,9 +100,12 @@ line-by-line check of `FORMAT.md` against the `vault-format` skill before it's f
 > passes/4 lanes, XChaCha20-Poly1305, header authenticated together with the payload). Write
 > `FORMAT.md` at the repo root documenting this byte-for-byte, including the merge rules and the
 > rule that an unknown `version` is rejected while unknown fields elsewhere round-trip unchanged.
-> Then use `ios-shell-engineer` to wrap Keychain + Secure Enclave key generation (hardware-backed,
-> authentication required to release the key) and `android-shell-engineer` to do the equivalent with
-> Android Keystore + StrongBox where the device has it — these two can run in parallel. Cover FR-LK-6:
+> Then use `ios-shell-engineer`, following `ios-platform-security`, to wrap Keychain + Secure
+> Enclave key generation (`SecAccessControlCreateWithFlags` with `.biometryCurrentSet`, stored
+> `ThisDeviceOnly` to stay out of iCloud Keychain sync) and `android-shell-engineer`, following
+> `android-platform-security`, to do the equivalent with `KeyGenParameterSpec`
+> (`setUserAuthenticationRequired`, `setInvalidatedByBiometricEnrollment`, StrongBox where the
+> device has it) — these two can run in parallel. Cover FR-LK-6:
 > on a device with no passcode set, the app must store nothing and explain why, not silently
 > degrade. Write a vault round-trip test (seal, reopen, same entries back) before calling this done.
 > Finish with `security-invariant-reviewer` checking I4, I5, and I9, and specifically ask it to
@@ -123,7 +127,7 @@ onboarding ending on the empty code list).
 `security-invariant-reviewer` (I2 clipboard handling, I3 — confirm neither shell parses the QR
 payload itself beyond handing raw bytes to `ffi`, I8 partial).
 
-**Skills:** `invariant-gates`, `vault-format`.
+**Skills:** `invariant-gates`, `vault-format`, `ios-platform-security`, `android-platform-security`.
 
 **Kickoff prompt:**
 > Build the shell MVP flow on both platforms: onboarding (three steps: offline promise, app lock
@@ -134,9 +138,12 @@ payload itself beyond handing raw bytes to `ffi`, I8 partial).
 > written (FR-AC-5); and the code list itself with grouped digits, a time-left indicator, and
 > one-tap copy that flags the clipboard entry sensitive and expires it (FR-CD-1, FR-CD-2). Use
 > `ios-shell-engineer` and `android-shell-engineer` in parallel — they don't depend on each other.
-> If either hits a missing `ffi` call, extend it via `rust-core-engineer` rather than working around
-> it in shell code. Load `invariant-gates` before starting and keep I2/I3 in mind throughout: no
-> secret in a log, no parsing outside `ffi`. Close with `security-invariant-reviewer` checking I2
+> Each should follow its platform-security skill (`ios-platform-security` for
+> `AVCaptureMetadataOutput` QR decoding and `UIPasteboard` expiry/`localOnly`; `android-platform-security`
+> for CameraX+ZXing decoding and the sensitive-clipboard flag) for the concrete APIs, not just the
+> rules. If either hits a missing `ffi` call, extend it via `rust-core-engineer` rather than working
+> around it in shell code. Load `invariant-gates` before starting and keep I2/I3 in mind throughout:
+> no secret in a log, no parsing outside `ffi`. Close with `security-invariant-reviewer` checking I2
 > and I3 on both shells' diffs.
 
 ---
@@ -155,12 +162,14 @@ clipboard expiry, appearance settings).
 `security-invariant-reviewer` (this sprint is the center of gravity for I2, I5, I8 — review
 thoroughly, not as a formality).
 
-**Skills:** `invariant-gates`.
+**Skills:** `invariant-gates`, `ios-platform-security`, `android-platform-security`.
 
 **Kickoff prompt:**
 > This sprint is where I2, I5, and I8 from the `invariant-gates` skill get built, not just checked —
-> load that skill first. Implement, on both platforms via `ios-shell-engineer` and
-> `android-shell-engineer` in parallel: biometric lock falling back to device passcode (FR-LK-1);
+> load that skill first, plus `ios-platform-security` and `android-platform-security` for the
+> concrete `LAContext`/`BiometricPrompt`, `FLAG_SECURE`, and switcher-snapshot APIs below. Implement,
+> on both platforms via `ios-shell-engineer` and `android-shell-engineer` in parallel: biometric lock
+> falling back to device passcode (FR-LK-1);
 > auto-lock immediately, at 1 minute, or at 5 minutes, default immediately (FR-LK-2); a blank app-
 > switcher card plus `FLAG_SECURE` on every code/secret screen on Android and a capture-blocking
 > overlay on iOS (FR-LK-3); invalidating biometric unlock and demanding the passcode once when
@@ -226,7 +235,8 @@ export as `otpauth://` list or CXF, re-auth + warning).
 handling, show-QR screen) → `security-invariant-reviewer` (I2 for show-QR's re-auth and no-capture
 requirement, I9 for the newly added import formats).
 
-**Skills:** `vault-format`, `otp-rfc-conformance`, `invariant-gates`.
+**Skills:** `vault-format`, `otp-rfc-conformance`, `invariant-gates`, `android-platform-security`
+(the `FLAG_SECURE` detail for FR-OR-5's show-QR screen).
 
 **Kickoff prompt:**
 > Use `rust-core-engineer` to add CXF 1.0 JSON import (TOTP only — CXF has no HOTP credential type,
@@ -265,15 +275,18 @@ About screen, offline-explanation page, the two remaining code-list polish items
 `security-invariant-reviewer` (a full I1–I9 sweep across the whole app, and a drafted OWASP MASVS
 self-assessment).
 
-**Skills:** `otp-rfc-conformance`, `invariant-gates`, `vault-format`.
+**Skills:** `otp-rfc-conformance`, `invariant-gates`, `vault-format`, `ios-platform-security`,
+`android-platform-security` (the accessibility-semantics patterns for FR-AX-1/FR-AX-2).
 
 **Kickoff prompt:**
 > This sprint has two independent tracks — run them in parallel. Track one, `rust-core-engineer`:
 > stand up fuzz targets for the `uri`, `vault`, and `import` parsers per the `otp-rfc-conformance`
 > skill, and run each for 24 CPU-hours with no crash before this sprint can close (it's a release
 > gate, not a nice-to-have). Track two, `ios-shell-engineer` and `android-shell-engineer` in
-> parallel: a full VoiceOver/TalkBack pass so every code is read digit by digit and time-left is
-> exposed as text, not color or motion alone (FR-AX-1); verify no clipped text at the largest
+> parallel, each following its platform-security skill's accessibility section
+> (`.accessibilityLabel`/`.accessibilityValue` spacing on iOS, `Modifier.semantics` on Android): a
+> full VoiceOver/TalkBack pass so every code is read digit by digit and time-left is exposed as
+> text, not color or motion alone (FR-AX-1); verify no clipped text at the largest
 > accessibility text size and that reduced motion is respected (FR-AX-2); externalize every user-
 > visible string and verify RTL doesn't break the code list layout even though only English ships
 > now (FR-LO-1); an About screen showing version, licences, source link, and a build hash that

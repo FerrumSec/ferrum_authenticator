@@ -26,7 +26,10 @@ Until then, treat the PRD as the source of truth for scope, architecture, and ac
   run it after any change to the core, the vault format, or shell lock/clipboard/screenshot code).
 - **Skills** (`.claude/skills/`): `invariant-gates` (the nine I1–I9 gates and how to check each),
   `vault-format` (entry model, file layout, merge rules, format mappings), `otp-rfc-conformance`
-  (RFC vector testing, fuzzing, and cross-binding parity expectations).
+  (RFC vector testing, fuzzing, and cross-binding parity expectations), `ios-platform-security` and
+  `android-platform-security` (the concrete Keychain/Secure Enclave, Android Keystore,
+  `BiometricPrompt`/`LAContext`, `FLAG_SECURE`, clipboard, and camera APIs behind each shell's lock
+  and privacy requirements).
 Read `docs/Ferrum Authenticator PRD.md` in full before planning or implementing any feature —
 summaries below are orientation, not a substitute.
 

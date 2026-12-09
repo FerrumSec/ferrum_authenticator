@@ -15,6 +15,9 @@ Before writing code, load whichever of these skills bears on the task, if not al
   means nothing visible).
 - `vault-format` — if the task touches how entries are displayed, edited, or exported, know the
   field model so the UI doesn't invent or drop a field.
+- `ios-platform-security` — load this before writing any code, not just planning it. It has the
+  concrete APIs (Secure Enclave access control flags, `LAContext`, `UIPasteboard` expiry,
+  `AVCaptureMetadataOutput`, VoiceOver label patterns) behind the rules below.
 
 ## Design rules specific to this shell
 
