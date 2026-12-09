@@ -1,0 +1,218 @@
+//
+//  AddAccountErrorMessageTests.swift
+//  FerrumAuthenticatorTests
+//
+//  Sprint S3, FR-AC-1/FR-AC-2: proves every `FfiParseError` case maps to a
+//  distinct, specific message (not one generic "couldn't read that" string)
+//  and that several of those cases are reachable through the real
+//  `parseOtpauth`/`validateManualEntry` calls this shell actually uses —
+//  not just constructed by hand. Invariant I3: this test still never
+//  parses an `otpauth://` URI itself; it only feeds strings to the real
+//  core function and asserts on the structured error it throws.
+//
+
+import XCTest
+@testable import FerrumAuthenticator
+
+final class AddAccountErrorMessageTests: XCTestCase {
+
+    // MARK: Every case produces its own distinct message
+
+    func testEveryParseErrorCaseProducesADistinctMessage() {
+        let allCases: [FfiParseError] = [
+            .Malformed("bad uri"),
+            .WrongScheme("https"),
+            .UnsupportedType("foo"),
+            .MissingLabel,
+            .MissingSecret,
+            .InvalidSecret("bad base32"),
+            .EmptySecret,
+            .InvalidAlgorithm("MD5"),
+            .InvalidDigitsValue("abc"),
+            .DigitsOutOfRange(9),
+            .InvalidPeriodValue("abc"),
+            .PeriodOutOfRange(301),
+            .MissingCounter,
+            .InvalidCounterValue("abc"),
+        ]
+
+        let messages = allCases.map(AddAccountErrorMessage.message(for:))
+
+        XCTAssertEqual(
+            Set(messages).count, allCases.count,
+            "every FfiParseError case must produce its own distinct message, not collapse onto a shared generic one"
+        )
+
+        // None of them should be empty, and none should be the kind of
+        // generic phrase FR-AC-1 explicitly rules out.
+        for message in messages {
+            XCTAssertFalse(message.isEmpty)
+            XCTAssertNotEqual(message.lowercased(), "couldn't read that code")
+        }
+    }
+
+    // MARK: A handful of cases reached through the real parser, not hand-constructed
+
+    func testWrongSchemeIsReachableAndMessageNamesTheScheme() throws {
+        XCTAssertThrowsError(try parseOtpauth(uri: "https://example.com/foo")) { error in
+            guard let parseError = error as? FfiParseError else {
+                return XCTFail("expected FfiParseError, got \(error)")
+            }
+            guard case .WrongScheme(let scheme) = parseError else {
+                return XCTFail("expected .WrongScheme, got \(parseError)")
+            }
+            XCTAssertEqual(scheme, "https")
+            XCTAssertTrue(AddAccountErrorMessage.message(for: parseError).contains("https"))
+        }
+    }
+
+    func testMalformedIsReachableForAnUnparseableString() throws {
+        XCTAssertThrowsError(try parseOtpauth(uri: "not a uri at all")) { error in
+            guard let parseError = error as? FfiParseError else {
+                return XCTFail("expected FfiParseError, got \(error)")
+            }
+            guard case .Malformed = parseError else {
+                return XCTFail("expected .Malformed, got \(parseError)")
+            }
+        }
+    }
+
+    func testUnsupportedTypeIsReachableForANonTotpHotpHost() throws {
+        XCTAssertThrowsError(
+            try parseOtpauth(uri: "otpauth://foo/Label?secret=JBSWY3DPEHPK3PXP")
+        ) { error in
+            guard let parseError = error as? FfiParseError else {
+                return XCTFail("expected FfiParseError, got \(error)")
+            }
+            guard case .UnsupportedType(let type) = parseError else {
+                return XCTFail("expected .UnsupportedType, got \(parseError)")
+            }
+            XCTAssertEqual(type, "foo")
+        }
+    }
+
+    func testMissingLabelIsReachableForAnEmptyPath() throws {
+        XCTAssertThrowsError(
+            try parseOtpauth(uri: "otpauth://totp/?secret=JBSWY3DPEHPK3PXP")
+        ) { error in
+            guard let parseError = error as? FfiParseError, case .MissingLabel = parseError else {
+                return XCTFail("expected .MissingLabel, got \(error)")
+            }
+        }
+    }
+
+    func testMissingSecretIsReachableWhenNoSecretParamIsPresent() throws {
+        XCTAssertThrowsError(try parseOtpauth(uri: "otpauth://totp/GitHub:alex")) { error in
+            guard let parseError = error as? FfiParseError, case .MissingSecret = parseError else {
+                return XCTFail("expected .MissingSecret, got \(error)")
+            }
+        }
+    }
+
+    func testEmptySecretIsReachableWhenSecretParamIsPresentButEmpty() throws {
+        XCTAssertThrowsError(try parseOtpauth(uri: "otpauth://totp/GitHub:alex?secret=")) { error in
+            guard let parseError = error as? FfiParseError, case .EmptySecret = parseError else {
+                return XCTFail("expected .EmptySecret, got \(error)")
+            }
+        }
+    }
+
+    func testMissingCounterIsReachableForHotpWithoutACounterParam() throws {
+        XCTAssertThrowsError(
+            try parseOtpauth(uri: "otpauth://hotp/GitHub:alex?secret=JBSWY3DPEHPK3PXP")
+        ) { error in
+            guard let parseError = error as? FfiParseError, case .MissingCounter = parseError else {
+                return XCTFail("expected .MissingCounter, got \(error)")
+            }
+        }
+    }
+
+    func testDigitsOutOfRangeIsReachable() throws {
+        XCTAssertThrowsError(
+            try parseOtpauth(uri: "otpauth://totp/GitHub:alex?secret=JBSWY3DPEHPK3PXP&digits=9")
+        ) { error in
+            guard let parseError = error as? FfiParseError, case .DigitsOutOfRange(let got) = parseError else {
+                return XCTFail("expected .DigitsOutOfRange, got \(error)")
+            }
+            XCTAssertEqual(got, 9)
+        }
+    }
+
+    func testPeriodOutOfRangeIsReachable() throws {
+        XCTAssertThrowsError(
+            try parseOtpauth(uri: "otpauth://totp/GitHub:alex?secret=JBSWY3DPEHPK3PXP&period=301")
+        ) { error in
+            guard let parseError = error as? FfiParseError, case .PeriodOutOfRange(let got) = parseError else {
+                return XCTFail("expected .PeriodOutOfRange, got \(error)")
+            }
+            XCTAssertEqual(got, 301)
+        }
+    }
+
+    func testInvalidAlgorithmIsReachable() throws {
+        XCTAssertThrowsError(
+            try parseOtpauth(uri: "otpauth://totp/GitHub:alex?secret=JBSWY3DPEHPK3PXP&algorithm=MD5")
+        ) { error in
+            guard let parseError = error as? FfiParseError, case .InvalidAlgorithm(let value) = parseError else {
+                return XCTFail("expected .InvalidAlgorithm, got \(error)")
+            }
+            XCTAssertEqual(value, "MD5")
+        }
+    }
+
+    // MARK: validateManualEntry funnels through the same error type
+
+    func testValidateManualEntryRejectsAnEmptySecretInline() {
+        XCTAssertThrowsError(
+            try validateManualEntry(
+                otpType: .totp,
+                issuer: "GitHub",
+                account: "alex",
+                secretBase32: "",
+                algorithm: .sha1,
+                digits: 6,
+                periodSecs: 30,
+                counter: nil
+            )
+        ) { error in
+            guard let parseError = error as? FfiParseError, case .EmptySecret = parseError else {
+                return XCTFail("expected .EmptySecret, got \(error)")
+            }
+            XCTAssertFalse(AddAccountErrorMessage.message(for: parseError).isEmpty)
+        }
+    }
+
+    func testValidateManualEntryRejectsInvalidBase32Inline() {
+        XCTAssertThrowsError(
+            try validateManualEntry(
+                otpType: .totp,
+                issuer: "GitHub",
+                account: "alex",
+                secretBase32: "not-valid-base32!!!",
+                algorithm: .sha1,
+                digits: 6,
+                periodSecs: 30,
+                counter: nil
+            )
+        ) { error in
+            guard let parseError = error as? FfiParseError, case .InvalidSecret = parseError else {
+                return XCTFail("expected .InvalidSecret, got \(error)")
+            }
+        }
+    }
+
+    func testValidateManualEntryAcceptsASpacedLowercaseUnpaddedSecret() throws {
+        // FR-AC-2: "Spaces, lower case and missing padding are accepted."
+        let draft = try validateManualEntry(
+            otpType: .totp,
+            issuer: "GitHub",
+            account: "alex",
+            secretBase32: "jbsw y3dp ehpk 3pxp",
+            algorithm: .sha1,
+            digits: 6,
+            periodSecs: 30,
+            counter: nil
+        )
+        XCTAssertEqual(draft.secretBase32, "JBSWY3DPEHPK3PXP")
+    }
+}

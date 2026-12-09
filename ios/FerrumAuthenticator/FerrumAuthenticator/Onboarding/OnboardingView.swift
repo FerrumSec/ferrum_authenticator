@@ -1,0 +1,209 @@
+//
+//  OnboardingView.swift
+//  FerrumAuthenticator
+//
+//  Sprint S3, FR-ON-1 (`s1` "Onboarding" artboard): three steps — offline
+//  promise, app lock setup, backup explanation — ending on the empty Code
+//  list. Per FR-ON-1's acceptance test, "only the app lock step cannot be
+//  skipped": step 1 and step 3 always let the user continue; step 2 calls
+//  `VaultSession.unlock()` (Face ID/Touch ID/passcode via `VaultKeyStore`)
+//  for the first time ever on this device, and Continue stays disabled
+//  until that succeeds. This step doubles as this sprint's de facto lock
+//  gate (there is no dedicated Lock screen build this sprint — see
+//  `RootView`/`UnlockGateView`).
+//
+//  Step 1's copy is taken verbatim from the reference design render
+//  (`docs/Ferrum Authenticator app screens.png`, panel "1 Onboarding").
+//  Steps 2 and 3 are not visible in that reference frame (it only shows
+//  step 1 of the 3-dot pager) — their copy here is this agent's own
+//  reasonable draft from the PRD's "First run" flow text and FR-LK-6's
+//  wording, not read from a live Quar scene graph (no Quar MCP tool was
+//  available this session — see `FerrumTheme.swift`'s provenance note).
+//  Worth a design pass once that tool is reachable again.
+//
+
+import SwiftUI
+
+struct OnboardingView: View {
+    let onFinished: () -> Void
+
+    @EnvironmentObject private var session: VaultSession
+    @State private var step = 0
+    @State private var isAuthenticating = false
+
+    private let stepCount = 3
+
+    var body: some View {
+        VStack(spacing: 0) {
+            dots
+
+            Spacer()
+
+            Group {
+                switch step {
+                case 0: offlinePromiseStep
+                case 1: appLockStep
+                default: backupExplanationStep
+                }
+            }
+            .padding(.horizontal, 28)
+            .transition(.opacity)
+
+            Spacer()
+
+            footer
+                .padding(.horizontal, 28)
+                .padding(.bottom, 24)
+        }
+        .background(FerrumTheme.background.ignoresSafeArea())
+    }
+
+    private var dots: some View {
+        HStack(spacing: 6) {
+            ForEach(0..<stepCount, id: \.self) { index in
+                Capsule()
+                    .fill(index == step ? FerrumTheme.accent : FerrumTheme.secondaryText.opacity(0.3))
+                    .frame(width: index == step ? 18 : 6, height: 6)
+            }
+        }
+        .padding(.top, 24)
+    }
+
+    // MARK: Step 1 — offline promise
+
+    private var offlinePromiseStep: some View {
+        VStack(spacing: 20) {
+            heroMark
+
+            Text("Your codes never leave this phone")
+                .font(.title.bold())
+                .foregroundStyle(FerrumTheme.titleText)
+                .multilineTextAlignment(.center)
+
+            Text("No account. No cloud. No network access. Codes are created and stored on this device only.")
+                .font(.body)
+                .foregroundStyle(FerrumTheme.secondaryText)
+                .multilineTextAlignment(.center)
+
+            Label("Network permission: none", systemImage: "circle.fill")
+                .labelStyle(.titleOnly)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(FerrumTheme.accent)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(FerrumTheme.successBackground, in: Capsule())
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: Step 2 — app lock setup (cannot be skipped)
+
+    private var appLockStep: some View {
+        VStack(spacing: 20) {
+            heroMark
+
+            Text("Protect your codes with a lock")
+                .font(.title.bold())
+                .foregroundStyle(FerrumTheme.titleText)
+                .multilineTextAlignment(.center)
+
+            Text("Ferrum uses Face ID, Touch ID, or your device passcode to unlock your vault. Nothing is stored until this is set up.")
+                .font(.body)
+                .foregroundStyle(FerrumTheme.secondaryText)
+                .multilineTextAlignment(.center)
+
+            if session.isUnlocked {
+                Label("App lock is set up", systemImage: "checkmark.seal.fill")
+                    .foregroundStyle(FerrumTheme.accent)
+                    .font(.footnote.weight(.medium))
+            } else if let error = session.lastError {
+                Text(error.message)
+                    .font(.footnote)
+                    .foregroundStyle(FerrumTheme.warningText)
+                    .multilineTextAlignment(.center)
+                    .padding(12)
+                    .background(FerrumTheme.warningBackground, in: RoundedRectangle(cornerRadius: 12))
+            }
+        }
+    }
+
+    // MARK: Step 3 — backup explanation
+
+    private var backupExplanationStep: some View {
+        VStack(spacing: 20) {
+            heroMark
+
+            Text("Back up before you need it")
+                .font(.title.bold())
+                .foregroundStyle(FerrumTheme.titleText)
+                .multilineTextAlignment(.center)
+
+            Text("Ferrum has no account and no cloud. If this phone is lost without a backup, your codes are gone for good — Ferrum cannot recover them. Export creates an encrypted backup file only you control.")
+                .font(.body)
+                .foregroundStyle(FerrumTheme.secondaryText)
+                .multilineTextAlignment(.center)
+        }
+    }
+
+    /// Sprint S3's Lottie decision: the hero mark (`assets/lottie/hero-mark.json`)
+    /// is *not* wired up with a Lottie runtime this sprint — see
+    /// `FerrumAuthenticatorApp.swift`'s header comment for why — so this is
+    /// a static placeholder (the already-exported brand mark PNG,
+    /// `assets/app-icon/ferrum-authenticator-icon-1024.png`, not a hand-
+    /// drawn substitute) standing in for the animated version.
+    private var heroMark: some View {
+        Image("HeroMarkPlaceholder")
+            .resizable()
+            .scaledToFit()
+            .frame(width: 140, height: 140)
+            .accessibilityHidden(true)
+    }
+
+    private var footer: some View {
+        VStack(spacing: 12) {
+            Button {
+                primaryAction()
+            } label: {
+                if isAuthenticating {
+                    ProgressView().tint(FerrumTheme.onAccent)
+                } else {
+                    Text(primaryButtonTitle)
+                }
+            }
+            .buttonStyle(FerrumPrimaryButtonStyle())
+            .disabled(isAuthenticating)
+        }
+    }
+
+    private var primaryButtonTitle: String {
+        switch step {
+        case 0: return "Continue"
+        case 1: return session.isUnlocked ? "Continue" : "Set up app lock"
+        default: return "Get started"
+        }
+    }
+
+    private func primaryAction() {
+        switch step {
+        case 0:
+            withAnimation { step = 1 }
+        case 1:
+            if session.isUnlocked {
+                withAnimation { step = 2 }
+            } else {
+                Task {
+                    isAuthenticating = true
+                    _ = await session.unlock()
+                    isAuthenticating = false
+                }
+            }
+        default:
+            onFinished()
+        }
+    }
+}
+
+#Preview {
+    OnboardingView(onFinished: {})
+        .environmentObject(VaultSession())
+}

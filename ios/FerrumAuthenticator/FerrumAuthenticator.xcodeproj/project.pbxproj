@@ -8,12 +8,30 @@
 
 /* Begin PBXBuildFile section */
 		5E40075492D64482800515E4 /* FerrumAuthenticatorApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 871F71B77DB1403BAE47215B /* FerrumAuthenticatorApp.swift */; };
-		D12F5D45576640FDAADEF843 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A81AAD61755B482A86F34FF8 /* ContentView.swift */; };
 		021D8F0B3F974BE88C11B062 /* ferrum_ffi.swift in Sources */ = {isa = PBXBuildFile; fileRef = 675D6B33D9364F1F97D36C7D /* ferrum_ffi.swift */; };
 		BD9E964820C24B6E949F3015 /* FerrumAuthenticatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DAF9ADBD144417BA2E0BE6A /* FerrumAuthenticatorTests.swift */; };
 		4B2C3D4E5F60718293A4B5C6 /* VaultKeyStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A1B2C3D4E5F60718293A4B5 /* VaultKeyStore.swift */; };
 		6D4E5F60718293A4B5C6D7E8 /* VaultKeyStoreSecureEnclaveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3D4E5F60718293A4B5C6D7 /* VaultKeyStoreSecureEnclaveTests.swift */; };
 		8F60718293A4B5C6D7E8F9A0 /* VaultKeyStoreNoPasscodeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5F60718293A4B5C6D7E8F9 /* VaultKeyStoreNoPasscodeTests.swift */; };
+		CE34C086A7C3CECF228A984F /* FerrumTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE333FA7087B55E000D80410 /* FerrumTheme.swift */; };
+		116B8C90F75A519D926B4EEC /* VaultPaths.swift in Sources */ = {isa = PBXBuildFile; fileRef = 287D844D183E71DDAEBFBB54 /* VaultPaths.swift */; };
+		16127472C0960BA54E396AF7 /* VaultSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29F52291C3688ABA48E789FC /* VaultSession.swift */; };
+		D8A5827AEE6F2428B7F284EB /* CodeFormatting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AD4A29F9C9AE813BA674942 /* CodeFormatting.swift */; };
+		513B95676B295F8F002B09FA /* ClipboardCopier.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D959EE18C24BC781A31579A /* ClipboardCopier.swift */; };
+		C259C01963D467F2C5608E8F /* CodeRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C438E9304CD2EAB144A60ACA /* CodeRowView.swift */; };
+		5EDEE0B172D2D84D39CB73F8 /* CodeListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 089D2CABD63E1048C3DB90D1 /* CodeListView.swift */; };
+		9823FD3176DDBB58026806F9 /* AddAccountErrorMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6A4CACFDBB6A66A5923EA8A /* AddAccountErrorMessage.swift */; };
+		78032391B2C10EF35BA7E4F4 /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D177610A2FE40E169064843 /* QRScannerView.swift */; };
+		C442669F5BCE2BEA91FC08CE /* AddAccountView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6597774F5B16C622801968EA /* AddAccountView.swift */; };
+		FE30BE4C195593BA526C3DC2 /* ManualEntryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5368017BD772DB06ADE35E78 /* ManualEntryView.swift */; };
+		58315D49B855D620BAE483C2 /* ConfirmEntryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 897006FA722C1AE98010E91E /* ConfirmEntryView.swift */; };
+		09356270F57E3E23B1B04740 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4133B0923C79C0C72CD3FD85 /* OnboardingView.swift */; };
+		DBF5B4E513042AE160D06D7F /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC52D3FAFD42FCE915E8659C /* RootView.swift */; };
+		C12CFA4B7D174CB36284CB14 /* UnlockGateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1568E334C4137FC88231D276 /* UnlockGateView.swift */; };
+		BB6F15347C5CB7AB05C2A6F5 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 28AE2D852B8E7C9FDFE644F0 /* Assets.xcassets */; };
+		5CB9E812F0B6107EBD9451A5 /* AddAccountErrorMessageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11295FE2B6B63773E1975A7 /* AddAccountErrorMessageTests.swift */; };
+		7859BA36D18250F81CDECF2A /* VaultRoundTripTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DE870F2DD09F4C86CF8EAB4 /* VaultRoundTripTests.swift */; };
+		4B2BF403BA9536BA5907CB58 /* CodeFormattingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 086BBDFF849E251461006322 /* CodeFormattingTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -30,7 +48,6 @@
 		A858DEEF64334AB9B67EE4A5 /* FerrumAuthenticator.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FerrumAuthenticator.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		BA777B50C8E340E9B09D46E0 /* FerrumAuthenticatorTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = FerrumAuthenticatorTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		871F71B77DB1403BAE47215B /* FerrumAuthenticatorApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FerrumAuthenticatorApp.swift; sourceTree = "<group>"; };
-		A81AAD61755B482A86F34FF8 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		0DAF9ADBD144417BA2E0BE6A /* FerrumAuthenticatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FerrumAuthenticatorTests.swift; sourceTree = "<group>"; };
 		3A1B2C3D4E5F60718293A4B5 /* VaultKeyStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultKeyStore.swift; sourceTree = "<group>"; };
 		5C3D4E5F60718293A4B5C6D7 /* VaultKeyStoreSecureEnclaveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultKeyStoreSecureEnclaveTests.swift; sourceTree = "<group>"; };
@@ -38,6 +55,25 @@
 		675D6B33D9364F1F97D36C7D /* ferrum_ffi.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ferrum_ffi.swift; path = ../Generated/ferrum_ffi.swift; sourceTree = "<group>"; };
 		F492373260B546998C27413E /* ferrum_ffiFFI.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = ferrum_ffiFFI.h; path = ../Generated/ferrum_ffiFFI.h; sourceTree = "<group>"; };
 		DC96A3176A16489CB7FA0807 /* ferrum_ffiFFI.modulemap */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.module-map"; name = ferrum_ffiFFI.modulemap; path = ../Generated/ferrum_ffiFFI.modulemap; sourceTree = "<group>"; };
+		CE333FA7087B55E000D80410 /* FerrumTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme/FerrumTheme.swift; sourceTree = "<group>"; };
+		287D844D183E71DDAEBFBB54 /* VaultPaths.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Vault/VaultPaths.swift; sourceTree = "<group>"; };
+		29F52291C3688ABA48E789FC /* VaultSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Vault/VaultSession.swift; sourceTree = "<group>"; };
+		5AD4A29F9C9AE813BA674942 /* CodeFormatting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeList/CodeFormatting.swift; sourceTree = "<group>"; };
+		1D959EE18C24BC781A31579A /* ClipboardCopier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeList/ClipboardCopier.swift; sourceTree = "<group>"; };
+		C438E9304CD2EAB144A60ACA /* CodeRowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeList/CodeRowView.swift; sourceTree = "<group>"; };
+		089D2CABD63E1048C3DB90D1 /* CodeListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeList/CodeListView.swift; sourceTree = "<group>"; };
+		D6A4CACFDBB6A66A5923EA8A /* AddAccountErrorMessage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddAccount/AddAccountErrorMessage.swift; sourceTree = "<group>"; };
+		7D177610A2FE40E169064843 /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddAccount/QRScannerView.swift; sourceTree = "<group>"; };
+		6597774F5B16C622801968EA /* AddAccountView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddAccount/AddAccountView.swift; sourceTree = "<group>"; };
+		5368017BD772DB06ADE35E78 /* ManualEntryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddAccount/ManualEntryView.swift; sourceTree = "<group>"; };
+		897006FA722C1AE98010E91E /* ConfirmEntryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfirmEntry/ConfirmEntryView.swift; sourceTree = "<group>"; };
+		4133B0923C79C0C72CD3FD85 /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Onboarding/OnboardingView.swift; sourceTree = "<group>"; };
+		EC52D3FAFD42FCE915E8659C /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
+		1568E334C4137FC88231D276 /* UnlockGateView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnlockGateView.swift; sourceTree = "<group>"; };
+		28AE2D852B8E7C9FDFE644F0 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		C11295FE2B6B63773E1975A7 /* AddAccountErrorMessageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddAccountErrorMessageTests.swift; sourceTree = "<group>"; };
+		8DE870F2DD09F4C86CF8EAB4 /* VaultRoundTripTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultRoundTripTests.swift; sourceTree = "<group>"; };
+		086BBDFF849E251461006322 /* CodeFormattingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeFormattingTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -81,8 +117,23 @@
 			isa = PBXGroup;
 			children = (
 				871F71B77DB1403BAE47215B /* FerrumAuthenticatorApp.swift */,
-				A81AAD61755B482A86F34FF8 /* ContentView.swift */,
+				EC52D3FAFD42FCE915E8659C /* RootView.swift */,
+				1568E334C4137FC88231D276 /* UnlockGateView.swift */,
 				3A1B2C3D4E5F60718293A4B5 /* VaultKeyStore.swift */,
+				28AE2D852B8E7C9FDFE644F0 /* Assets.xcassets */,
+				CE333FA7087B55E000D80410 /* FerrumTheme.swift */,
+				287D844D183E71DDAEBFBB54 /* VaultPaths.swift */,
+				29F52291C3688ABA48E789FC /* VaultSession.swift */,
+				5AD4A29F9C9AE813BA674942 /* CodeFormatting.swift */,
+				1D959EE18C24BC781A31579A /* ClipboardCopier.swift */,
+				C438E9304CD2EAB144A60ACA /* CodeRowView.swift */,
+				089D2CABD63E1048C3DB90D1 /* CodeListView.swift */,
+				D6A4CACFDBB6A66A5923EA8A /* AddAccountErrorMessage.swift */,
+				7D177610A2FE40E169064843 /* QRScannerView.swift */,
+				6597774F5B16C622801968EA /* AddAccountView.swift */,
+				5368017BD772DB06ADE35E78 /* ManualEntryView.swift */,
+				897006FA722C1AE98010E91E /* ConfirmEntryView.swift */,
+				4133B0923C79C0C72CD3FD85 /* OnboardingView.swift */,
 			);
 			path = FerrumAuthenticator;
 			sourceTree = "<group>";
@@ -93,6 +144,9 @@
 				0DAF9ADBD144417BA2E0BE6A /* FerrumAuthenticatorTests.swift */,
 				5C3D4E5F60718293A4B5C6D7 /* VaultKeyStoreSecureEnclaveTests.swift */,
 				7E5F60718293A4B5C6D7E8F9 /* VaultKeyStoreNoPasscodeTests.swift */,
+				C11295FE2B6B63773E1975A7 /* AddAccountErrorMessageTests.swift */,
+				8DE870F2DD09F4C86CF8EAB4 /* VaultRoundTripTests.swift */,
+				086BBDFF849E251461006322 /* CodeFormattingTests.swift */,
 			);
 			path = FerrumAuthenticatorTests;
 			sourceTree = "<group>";
@@ -188,6 +242,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				BB6F15347C5CB7AB05C2A6F5 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -206,9 +261,23 @@
 			buildActionMask = 2147483647;
 			files = (
 				5E40075492D64482800515E4 /* FerrumAuthenticatorApp.swift in Sources */,
-				D12F5D45576640FDAADEF843 /* ContentView.swift in Sources */,
 				021D8F0B3F974BE88C11B062 /* ferrum_ffi.swift in Sources */,
 				4B2C3D4E5F60718293A4B5C6 /* VaultKeyStore.swift in Sources */,
+				CE34C086A7C3CECF228A984F /* FerrumTheme.swift in Sources */,
+				116B8C90F75A519D926B4EEC /* VaultPaths.swift in Sources */,
+				16127472C0960BA54E396AF7 /* VaultSession.swift in Sources */,
+				D8A5827AEE6F2428B7F284EB /* CodeFormatting.swift in Sources */,
+				513B95676B295F8F002B09FA /* ClipboardCopier.swift in Sources */,
+				C259C01963D467F2C5608E8F /* CodeRowView.swift in Sources */,
+				5EDEE0B172D2D84D39CB73F8 /* CodeListView.swift in Sources */,
+				9823FD3176DDBB58026806F9 /* AddAccountErrorMessage.swift in Sources */,
+				78032391B2C10EF35BA7E4F4 /* QRScannerView.swift in Sources */,
+				C442669F5BCE2BEA91FC08CE /* AddAccountView.swift in Sources */,
+				FE30BE4C195593BA526C3DC2 /* ManualEntryView.swift in Sources */,
+				58315D49B855D620BAE483C2 /* ConfirmEntryView.swift in Sources */,
+				09356270F57E3E23B1B04740 /* OnboardingView.swift in Sources */,
+				DBF5B4E513042AE160D06D7F /* RootView.swift in Sources */,
+				C12CFA4B7D174CB36284CB14 /* UnlockGateView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -219,6 +288,9 @@
 				BD9E964820C24B6E949F3015 /* FerrumAuthenticatorTests.swift in Sources */,
 				6D4E5F60718293A4B5C6D7E8 /* VaultKeyStoreSecureEnclaveTests.swift in Sources */,
 				8F60718293A4B5C6D7E8F9A0 /* VaultKeyStoreNoPasscodeTests.swift in Sources */,
+				5CB9E812F0B6107EBD9451A5 /* AddAccountErrorMessageTests.swift in Sources */,
+				7859BA36D18250F81CDECF2A /* VaultRoundTripTests.swift in Sources */,
+				4B2BF403BA9536BA5907CB58 /* CodeFormattingTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -363,6 +435,7 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(PROJECT_DIR)/../Generated";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Ferrum needs the camera to scan QR codes when adding an account. Frames are processed on this device and never saved or sent anywhere.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait";
@@ -403,6 +476,7 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(PROJECT_DIR)/../Generated";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Ferrum needs the camera to scan QR codes when adding an account. Frames are processed on this device and never saved or sent anywhere.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait";

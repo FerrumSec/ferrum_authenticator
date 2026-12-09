@@ -1,0 +1,256 @@
+//
+//  AddAccountView.swift
+//  FerrumAuthenticator
+//
+//  Sprint S3, FR-AC-1/FR-AC-2 (`s4` "Add account" artboard): the two ways to
+//  add an account — scan a QR code, or enter one by hand. Neither path
+//  writes anything to the vault from this screen; both end on Confirm
+//  entry (FR-AC-5), which is the only place `VaultSession.addEntry` is
+//  called.
+//
+//  Scope note: the reference design's "Import from another app" row is
+//  deliberately omitted here — the Import screen is out of scope for this
+//  sprint (S5) and a row that led nowhere would be worse than no row.
+//
+
+import AVFoundation
+import SwiftUI
+
+enum CameraAuthorizationState: Equatable {
+    case checking
+    case needsExplanation
+    case authorized
+    case denied
+}
+
+/// Every screen in the add-account flow (Add account itself, manual entry,
+/// and Confirm entry) is pushed onto one shared `NavigationPath` owned by
+/// `CodeListView`, so Confirm entry's Save/Cancel can pop all the way back
+/// to the Code list in one step regardless of which path (scan or manual)
+/// got there.
+enum AddAccountRoute: Hashable {
+    case addAccount
+    case manualEntry
+    case confirm(FfiEntryDraft)
+}
+
+struct AddAccountView: View {
+    @Binding var path: NavigationPath
+
+    @State private var cameraAuthorization: CameraAuthorizationState = .checking
+    @State private var scanErrorMessage: String?
+    @State private var isProcessingScan = false
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 20) {
+                scannerCard
+
+                NavigationLink(value: AddAccountRoute.manualEntry) {
+                    AddAccountRow(
+                        systemImage: "square.and.pencil",
+                        title: "Enter setup key",
+                        subtitle: "Type the secret by hand"
+                    )
+                }
+
+                Text("The camera only reads QR codes. Frames never leave this device.")
+                    .font(.footnote)
+                    .foregroundStyle(FerrumTheme.secondaryText)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal)
+            }
+            .padding()
+        }
+        .background(FerrumTheme.background.ignoresSafeArea())
+        .navigationTitle("Add account")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear(perform: checkCameraAuthorization)
+    }
+
+    @ViewBuilder
+    private var scannerCard: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 20)
+                .fill(FerrumTheme.card)
+
+            switch cameraAuthorization {
+            case .checking:
+                ProgressView()
+
+            case .needsExplanation:
+                cameraExplanationCard
+
+            case .authorized:
+                QRScannerView(onCode: handleScannedString)
+                    .clipShape(RoundedRectangle(cornerRadius: 20))
+                    .overlay(
+                        Image("ViewfinderCorners")
+                            .resizable()
+                            .renderingMode(.template)
+                            .foregroundStyle(FerrumTheme.accent)
+                            .scaledToFit()
+                            .padding(36)
+                    )
+                    .accessibilityLabel("QR code scanner")
+
+            case .denied:
+                cameraDeniedCard
+            }
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .overlay(alignment: .bottom) {
+            if let scanErrorMessage {
+                scanErrorBanner(scanErrorMessage)
+                    .padding(12)
+            }
+        }
+
+        Text("Point the camera at the QR code")
+            .font(.footnote)
+            .foregroundStyle(FerrumTheme.secondaryText)
+    }
+
+    private func scanErrorBanner(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(message)
+                .font(.footnote)
+                .foregroundStyle(FerrumTheme.warningText)
+                .accessibilityLabel("QR scan error: \(message)")
+            Spacer(minLength: 0)
+            Button {
+                scanErrorMessage = nil
+                isProcessingScan = false
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(FerrumTheme.warningText)
+            }
+            .accessibilityLabel("Dismiss error")
+        }
+        .padding(10)
+        .background(FerrumTheme.warningBackground, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var cameraExplanationCard: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "camera.fill")
+                .font(.largeTitle)
+                .foregroundStyle(FerrumTheme.accent)
+            Text("Ferrum needs the camera to scan QR codes")
+                .font(.headline)
+                .foregroundStyle(FerrumTheme.titleText)
+                .multilineTextAlignment(.center)
+            Text("The camera only reads the code on screen. Frames are processed on this device and never saved or sent anywhere.")
+                .font(.footnote)
+                .foregroundStyle(FerrumTheme.secondaryText)
+                .multilineTextAlignment(.center)
+            Button("Allow camera access") {
+                AVCaptureDevice.requestAccess(for: .video) { granted in
+                    DispatchQueue.main.async {
+                        cameraAuthorization = granted ? .authorized : .denied
+                    }
+                }
+            }
+            .buttonStyle(FerrumPrimaryButtonStyle())
+        }
+        .padding(24)
+    }
+
+    private var cameraDeniedCard: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "camera.fill")
+                .font(.largeTitle)
+                .foregroundStyle(FerrumTheme.secondaryText)
+            Text("Camera access is off")
+                .font(.headline)
+                .foregroundStyle(FerrumTheme.titleText)
+            Text("Enable the camera for Ferrum in Settings to scan a QR code, or enter the setup key by hand below.")
+                .font(.footnote)
+                .foregroundStyle(FerrumTheme.secondaryText)
+                .multilineTextAlignment(.center)
+        }
+        .padding(24)
+    }
+
+    private func checkCameraAuthorization() {
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            cameraAuthorization = .authorized
+        case .notDetermined:
+            // FR-AC-1 / `ios-platform-security`: explain before the system
+            // prompt appears, never ask cold.
+            cameraAuthorization = .needsExplanation
+        case .denied, .restricted:
+            cameraAuthorization = .denied
+        @unknown default:
+            cameraAuthorization = .denied
+        }
+    }
+
+    private func handleScannedString(_ raw: String) {
+        guard !isProcessingScan else { return }
+        isProcessingScan = true
+        do {
+            // FR-AC-1 / invariant I3: the raw scanned string is handed
+            // straight to the core; nothing in this shell inspects or
+            // parses it first.
+            let draft = try parseOtpauth(uri: raw)
+            scanErrorMessage = nil
+            path.append(AddAccountRoute.confirm(draft))
+        } catch let error as FfiParseError {
+            scanErrorMessage = AddAccountErrorMessage.message(for: error)
+        } catch {
+            scanErrorMessage = error.localizedDescription
+            isProcessingScan = false
+        }
+    }
+}
+
+private struct AddAccountRow: View {
+    let systemImage: String
+    let title: String
+    let subtitle: String
+
+    var body: some View {
+        HStack(spacing: 16) {
+            Image(systemName: systemImage)
+                .font(.title3)
+                .foregroundStyle(FerrumTheme.accent)
+                .frame(width: 32)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(FerrumTheme.titleText)
+                Text(subtitle)
+                    .font(.footnote)
+                    .foregroundStyle(FerrumTheme.secondaryText)
+            }
+            Spacer()
+            Image(systemName: "chevron.right")
+                .foregroundStyle(FerrumTheme.secondaryText)
+        }
+        .padding(16)
+        .background(FerrumTheme.card, in: RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+/// Shared primary-button look (solid accent-green fill, dark label) used by
+/// Onboarding, Add account, and Confirm entry — matches the reference
+/// design's "Continue"/"Save account" buttons.
+struct FerrumPrimaryButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .background(FerrumTheme.accent, in: RoundedRectangle(cornerRadius: 14))
+            .foregroundStyle(FerrumTheme.onAccent)
+            .opacity(configuration.isPressed ? 0.8 : 1)
+    }
+}
+
+#Preview {
+    NavigationStack {
+        AddAccountView(path: .constant(NavigationPath()))
+    }
+}
