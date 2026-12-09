@@ -46,9 +46,12 @@ class VaultKeyManager(
      * then overwriting them (e.g. `ByteArray.fill(0)`) — this class never caches the plaintext key
      * itself beyond the single return value (I2/I5: nothing secret outlives the call that needs it).
      */
-    suspend fun getOrCreateVaultKey(activity: FragmentActivity): ByteArray {
+    suspend fun getOrCreateVaultKey(
+        activity: FragmentActivity,
+        userRequestedPasscodeOnly: Boolean = false,
+    ): ByteArray {
         return if (hasWrappedKey()) {
-            unwrapExistingKey(activity)
+            unwrapExistingKey(activity, userRequestedPasscodeOnly)
         } else {
             wrapNewKey(activity)
         }
@@ -69,11 +72,14 @@ class VaultKeyManager(
         return keyBytes
     }
 
-    private suspend fun unwrapExistingKey(activity: FragmentActivity): ByteArray {
+    private suspend fun unwrapExistingKey(
+        activity: FragmentActivity,
+        userRequestedPasscodeOnly: Boolean,
+    ): ByteArray {
         val iv = Base64.decode(prefs.getString(KEY_IV, null), Base64.NO_WRAP)
         val ciphertext = Base64.decode(prefs.getString(KEY_CIPHERTEXT, null), Base64.NO_WRAP)
 
-        val cipher = vaultKeyStore.unwrapVaultKey(activity, iv)
+        val cipher = vaultKeyStore.unwrapVaultKey(activity, iv, userRequestedPasscodeOnly)
         return VaultKeyWrapping.unwrap(cipher, VaultKeyWrapping.WrappedVaultKey(iv, ciphertext))
     }
 

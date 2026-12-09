@@ -122,7 +122,25 @@ fun ConfirmEntryScreen(
                         DetailRow("Digits and counter", "${draft.digits} digits, counter ${draft.counter ?: 0}")
                     }
                     if (previewCode != null) {
-                        DetailRow("Current code", previewCode.chunked(3).joinToString(" "))
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(text = "Current code", color = FerrumColors.TextSecondary, fontSize = 13.sp)
+                            // Design file (`s5_card`): the preview code is "JetBrains Mono 22 600"
+                            // in the accent green, not a plain detail row — it's meant to read the
+                            // same way the Code list's own codes do, not blend in as just another
+                            // Type/Algorithm/Digits row.
+                            Text(
+                                text = previewCode.chunked(3).joinToString(" "),
+                                color = FerrumColors.Accent,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            )
+                        }
                     }
                 }
 

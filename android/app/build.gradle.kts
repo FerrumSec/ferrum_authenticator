@@ -131,6 +131,11 @@ dependencies {
     // explicitly not Google ML Kit/Play Services barcode scanning, which I6 excludes.
     implementation("com.google.zxing:core:3.5.3")
 
+    // S4 addition ------------------------------------------------------------------------------
+    // ProcessLifecycleOwner (FR-LK-2 auto-lock): whole-app foreground/background signal, not a
+    // per-Activity one — see AppViewModel's class doc for why that distinction matters here.
+    implementation("androidx.lifecycle:lifecycle-process:2.8.6")
+
     androidTestImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")

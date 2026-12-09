@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
 import androidx.biometric.BiometricManager
@@ -49,11 +50,34 @@ import kotlinx.coroutines.suspendCancellableCoroutine
  * exist yet — nothing in `core`'s `ffi` surface supports it yet, and wiring one up is explicitly
  * out of scope here — so [unlockVaultKey] stops at handing back the authenticated [Cipher]
  * handle, not a [ByteArray], which would require fabricating that missing step.
+ *
+ * ## S4: the two-key FR-LK-4 redesign
+ *
+ * [VAULT_KEY_ALIAS] above (S2, unchanged by this sprint) allows both `AUTH_BIOMETRIC_STRONG` and
+ * `AUTH_DEVICE_CREDENTIAL` so FR-LK-1's passcode fallback keeps working — but that is exactly why
+ * `KeyInfo.isInvalidatedByBiometricEnrollment()` reads back `false` on it (confirmed in S2 by both
+ * the implementing agent and `security-invariant-reviewer`, see the `android-two-key-fr-lk4`
+ * memory): once a device-credential path can always unlock a key, the platform doesn't need to —
+ * and in practice doesn't — invalidate it just because a fingerprint was added or removed.
+ *
+ * [DETECTION_KEY_ALIAS] is the fix: a second, *biometric-only* key (`AUTH_BIOMETRIC_STRONG` alone,
+ * no device-credential fallback) built with `setInvalidatedByBiometricEnrollment(true)`. It wraps
+ * and decrypts nothing real — its only job is to throw [KeyPermanentlyInvalidatedException] the
+ * first time [checkBiometricEnrollmentInvalidated] touches it after enrolled biometrics changed,
+ * which is the one signal the platform *does* honor reliably for a biometric-only key. When that
+ * happens, [unlockVaultKey]/[unwrapVaultKey] force the *next* prompt to accept only
+ * `AUTH_DEVICE_CREDENTIAL` — satisfying FR-LK-4's "the app demands the device passcode once" —
+ * and then regenerate [DETECTION_KEY_ALIAS] once that passcode re-auth succeeds, re-arming
+ * detection against the next enrollment change. [VAULT_KEY_ALIAS] itself is never touched by any
+ * of this; it keeps unlocking exactly as it did in S2/S3.
  */
 class VaultKeyStore(private val context: Context) {
 
     companion object {
         const val VAULT_KEY_ALIAS = "ferrum_vault_key"
+
+        /** S4: the biometric-only detector key — see the class doc's "two-key FR-LK-4 redesign". */
+        const val DETECTION_KEY_ALIAS = "ferrum_biometric_enrollment_detector"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
 
         // Not private: S3's VaultKeyWrapping instrumented test needs to build an identical
@@ -104,6 +128,17 @@ class VaultKeyStore(private val context: Context) {
     // (I2/I5) — it is never put in rememberSaveable or any persisted Bundle.
     @Volatile
     private var cachedUnlockedCipher: Cipher? = null
+
+    /**
+     * S4/FR-LK-4: set (and left set) on the most recent [unlockVaultKey]/[unwrapVaultKey] call
+     * that had to fall back to a passcode-only prompt because [checkBiometricEnrollmentInvalidated]
+     * detected a biometric-enrollment change. The Lock screen reads this right after a successful
+     * unlock to explain *why* it asked for the passcode instead of Face ID, once — it is reset to
+     * `false` at the start of every call, so it never shows stale on a later, normal unlock.
+     */
+    @Volatile
+    var lastUnlockForcedPasscode: Boolean = false
+        private set
 
     /**
      * FR-LK-6 gate. Checks via [BiometricManager] whether *any* authenticator (class-3 biometric
@@ -203,6 +238,123 @@ class VaultKeyStore(private val context: Context) {
         keyGenerator.generateKey()
     }
 
+    // --- S4: two-key FR-LK-4 redesign (detection key) -------------------------------------------
+
+    /** True if a Class-3 biometric is currently enrolled and usable (independent of any passcode). */
+    fun biometricStrongAvailable(): Boolean =
+        BiometricManager.from(context).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+            BiometricManager.BIOMETRIC_SUCCESS
+
+    /** True if the detector key currently exists under [DETECTION_KEY_ALIAS]. */
+    fun hasDetectionKey(): Boolean = keyStore.containsAlias(DETECTION_KEY_ALIAS)
+
+    /**
+     * Generates the detector key if a biometric is enrolled and it doesn't already exist; a no-op
+     * if it already exists. Deliberately does **not** generate one when no Class-3 biometric is
+     * currently enrolled ([biometricStrongAvailable] false) — with nothing biometric to protect
+     * yet, there is nothing for FR-LK-4 to guard, and a key requiring `AUTH_BIOMETRIC_STRONG`
+     * alone cannot usually even be generated on a device with no biometric enrolled.
+     *
+     * Returns whether the detector key exists after this call (i.e. `true` unless no biometric is
+     * enrolled at all).
+     */
+    fun ensureDetectionKeyExists(): Boolean {
+        if (hasDetectionKey()) return true
+        if (!biometricStrongAvailable()) return false
+
+        return try {
+            buildAndGenerateDetectionKey(useStrongBox = true)
+            true
+        } catch (e: StrongBoxUnavailableException) {
+            buildAndGenerateDetectionKey(useStrongBox = false)
+            true
+        }
+    }
+
+    private fun buildAndGenerateDetectionKey(useStrongBox: Boolean) {
+        val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val builder = KeyGenParameterSpec.Builder(
+            DETECTION_KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setUserAuthenticationRequired(true)
+            // The whole point of this key: biometric-only, no AUTH_DEVICE_CREDENTIAL fallback, so
+            // the platform's enrollment-invalidation guarantee actually applies (see class doc).
+            .setInvalidatedByBiometricEnrollment(true)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            builder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
+        }
+        if (useStrongBox) {
+            builder.setIsStrongBoxBacked(true)
+        }
+
+        keyGenerator.init(builder.build())
+        keyGenerator.generateKey()
+    }
+
+    /**
+     * Visible for testing: the exact Keystore operation that throws
+     * [KeyPermanentlyInvalidatedException] once enrolled biometrics have changed — isolated from
+     * [checkBiometricEnrollmentInvalidated]'s try/catch so an instrumented test can inject a
+     * fake probe that throws it directly, proving the recovery logic without needing a live
+     * biometric-enrollment OS event (see `TwoKeyEnrollmentDetectorInstrumentedTest` for why that
+     * event can't be driven on this emulator, and what was exercised instead).
+     */
+    internal fun probeDetectionKey() {
+        val key = keyStore.getKey(DETECTION_KEY_ALIAS, null) as SecretKey
+        Cipher.getInstance(TRANSFORMATION).init(Cipher.ENCRYPT_MODE, key)
+    }
+
+    /**
+     * FR-LK-4's actual check. Generates the detector key on first call (no-op if it already
+     * exists, or if no biometric is enrolled at all — see [ensureDetectionKeyExists]), then runs
+     * the real [probeDetectionKey] through [runDetectionProbe]. See that function's doc for why
+     * the catch/recovery step is factored out separately.
+     */
+    fun checkBiometricEnrollmentInvalidated(): Boolean {
+        if (!ensureDetectionKeyExists()) {
+            // No biometric enrolled right now at all — nothing to detect a change against yet.
+            return false
+        }
+        return runDetectionProbe(
+            probe = { probeDetectionKey() },
+            onInvalidated = { keyStore.deleteEntry(DETECTION_KEY_ALIAS) },
+        )
+    }
+
+    /**
+     * Visible for testing: the catch/recovery step alone, decoupled from whether a detector key
+     * exists at all or from what the real [KeyStore] is doing. [probe] is called; a
+     * [KeyPermanentlyInvalidatedException] — and *only* that exception, deliberately not a broad
+     * catch (I5: don't mask an unrelated Keystore failure as "enrollment changed") — means
+     * [onInvalidated] runs (production: delete the stale [DETECTION_KEY_ALIAS] entry so the next
+     * [ensureDetectionKeyExists] call regenerates it against the current enrollment) and `true` is
+     * returned. This is the exact seam `TwoKeyEnrollmentDetectorInstrumentedTest` uses to prove
+     * the catch/recovery logic with an injected probe, since a real
+     * `KeyPermanentlyInvalidatedException` from an actual biometric-enrollment change can't be
+     * driven on an emulator without a live human tap (see that test's class doc).
+     */
+    internal fun runDetectionProbe(probe: () -> Unit, onInvalidated: () -> Unit): Boolean {
+        return try {
+            probe()
+            false
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            onInvalidated()
+            true
+        }
+    }
+
+    /** Test/reset use: removes the detector key without touching [VAULT_KEY_ALIAS]. */
+    fun deleteDetectionKey() {
+        if (hasDetectionKey()) {
+            keyStore.deleteEntry(DETECTION_KEY_ALIAS)
+        }
+    }
+
     /**
      * Whether the key currently stored under [VAULT_KEY_ALIAS] is actually StrongBox-backed, per
      * [KeyInfo.getSecurityLevel]. Diagnostic/test use — never shown in product UI.
@@ -234,15 +386,27 @@ class VaultKeyStore(private val context: Context) {
      *
      * Throws [NoDeviceCredentialException] (FR-LK-6) without ever showing a prompt if no
      * authenticator is enrolled at all.
+     *
+     * [userRequestedPasscodeOnly] is the Lock screen's "Use device passcode" link (FR-LK-1's
+     * fallback, chosen deliberately by the user) — distinct from [checkBiometricEnrollmentInvalidated]
+     * forcing the same authenticator restriction automatically (FR-LK-4). Both narrow the prompt to
+     * `AUTH_DEVICE_CREDENTIAL` alone, but only the FR-LK-4 case sets [lastUnlockForcedPasscode], so
+     * the Lock screen only shows the "your biometrics changed" explanation when that's actually why.
      */
-    suspend fun unlockVaultKey(activity: FragmentActivity): Cipher {
+    suspend fun unlockVaultKey(activity: FragmentActivity, userRequestedPasscodeOnly: Boolean = false): Cipher {
         ensureVaultKeyExists() // throws NoDeviceCredentialException per FR-LK-6; no-op if key exists
+        val enrollmentChanged = checkBiometricEnrollmentInvalidated()
 
         val key = keyStore.getKey(VAULT_KEY_ALIAS, null) as SecretKey
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key)
 
-        val authenticated = authenticate(activity, cipher)
+        val authenticated = authenticate(activity, cipher, enrollmentChanged, userRequestedPasscodeOnly)
+        if (enrollmentChanged) {
+            // The forced passcode prompt above just succeeded (authenticate() would have thrown
+            // otherwise) — re-arm detection against the enrollment that's current *now*.
+            ensureDetectionKeyExists()
+        }
         cachedUnlockedCipher = authenticated
         return authenticated
     }
@@ -258,20 +422,43 @@ class VaultKeyStore(private val context: Context) {
      * [NoDeviceCredentialException] (FR-LK-6) behavior, same in-memory-only caching for
      * [wipeVaultKey] to clear on lock.
      */
-    suspend fun unwrapVaultKey(activity: FragmentActivity, iv: ByteArray): Cipher {
+    suspend fun unwrapVaultKey(
+        activity: FragmentActivity,
+        iv: ByteArray,
+        userRequestedPasscodeOnly: Boolean = false,
+    ): Cipher {
         ensureVaultKeyExists() // throws NoDeviceCredentialException per FR-LK-6; no-op if key exists
+        val enrollmentChanged = checkBiometricEnrollmentInvalidated()
 
         val key = keyStore.getKey(VAULT_KEY_ALIAS, null) as SecretKey
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
 
-        val authenticated = authenticate(activity, cipher)
+        val authenticated = authenticate(activity, cipher, enrollmentChanged, userRequestedPasscodeOnly)
+        if (enrollmentChanged) {
+            ensureDetectionKeyExists()
+        }
         cachedUnlockedCipher = authenticated
         return authenticated
     }
 
-    private suspend fun authenticate(activity: FragmentActivity, cipher: Cipher): Cipher =
-        suspendCancellableCoroutine { continuation: CancellableContinuation<Cipher> ->
+    /**
+     * Drives the real [BiometricPrompt] tied to [cipher]'s [BiometricPrompt.CryptoObject].
+     * [enrollmentChanged] (S4/FR-LK-4) and [userRequestedPasscodeOnly] (FR-LK-1's "Use device
+     * passcode" link) both narrow the allowed authenticators to `AUTH_DEVICE_CREDENTIAL` alone —
+     * the system prompt itself then demands the device passcode with no biometric option shown —
+     * but only [enrollmentChanged] sets [lastUnlockForcedPasscode] and shows the "your biometrics
+     * changed" copy, since only that case is the app *forcing* it rather than the user choosing it.
+     */
+    private suspend fun authenticate(
+        activity: FragmentActivity,
+        cipher: Cipher,
+        enrollmentChanged: Boolean = false,
+        userRequestedPasscodeOnly: Boolean = false,
+    ): Cipher {
+        lastUnlockForcedPasscode = enrollmentChanged
+        val passcodeOnly = enrollmentChanged || userRequestedPasscodeOnly
+        return suspendCancellableCoroutine { continuation: CancellableContinuation<Cipher> ->
             val executor = ContextCompat.getMainExecutor(activity)
             val callback = object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
@@ -299,17 +486,33 @@ class VaultKeyStore(private val context: Context) {
             }
 
             val prompt = BiometricPrompt(activity, executor, callback)
-            val promptInfo = BiometricPrompt.PromptInfo.Builder()
-                .setTitle("Unlock Ferrum vault")
+            val promptInfoBuilder = BiometricPrompt.PromptInfo.Builder()
                 .setAllowedAuthenticators(
-                    BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                        BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+                    if (passcodeOnly) {
+                        BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                    } else {
+                        BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                    },
                 )
-                .build()
+            when {
+                enrollmentChanged -> {
+                    // FR-LK-4: demand the passcode once, with a plain-language reason, rather than
+                    // silently narrowing the authenticator set.
+                    promptInfoBuilder
+                        .setTitle("Confirm your device passcode")
+                        .setSubtitle("Your enrolled biometrics changed — enter your passcode to continue.")
+                }
+                userRequestedPasscodeOnly -> {
+                    promptInfoBuilder.setTitle("Enter your device passcode")
+                }
+                else -> promptInfoBuilder.setTitle("Unlock Ferrum vault")
+            }
 
             continuation.invokeOnCancellation { prompt.cancelAuthentication() }
-            prompt.authenticate(promptInfo, BiometricPrompt.CryptoObject(cipher))
+            prompt.authenticate(promptInfoBuilder.build(), BiometricPrompt.CryptoObject(cipher))
         }
+    }
 
     /**
      * Clears this wrapper's own in-memory reference to the last authenticated [Cipher] on lock.

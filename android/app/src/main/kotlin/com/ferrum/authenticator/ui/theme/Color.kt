@@ -3,23 +3,26 @@ package com.ferrum.authenticator.ui.theme
 import androidx.compose.ui.graphics.Color
 
 /**
- * Colors read from the Quar design file's rendered screens (`docs/Ferrum Authenticator app
- * screens.png`, the same reference the PRD's UX section points to) and from `assets/README.md`'s
- * recorded hex values (the icons' accent green, `#6cf56a`, and the Add button glyph's dark
- * `#04130a`) — not invented. This subagent run has no live Quar MCP session available to call
- * `get_scene_context` directly (see the final report's "design source" note); these are the same
- * dark/near-black background, card surface, and accent green visible in every screen of that
- * reference image.
+ * S4 update: these are now read directly from the Quar design file's scene graph
+ * (`get_scene_context` against project `01M6KDRP11ZY3AA9REDMW6KX99`, page `pg_app`, artboards
+ * `s2`/`s3`/`s9`), not re-derived from a screenshot — the hex values below are copy-pasted from
+ * that graph's own `fill`/`stroke` fields. S3 had no live Quar session and approximated these from
+ * a reference image (see git history); this sprint had one, so the near-black background, card
+ * surface, border/divider, and text colors below replace those approximations with the exact
+ * values the design file actually stores. The accent green and its on-dark pairing were already
+ * exact (confirmed against `assets/README.md`'s recorded `#6cf56a`/`#04130a`).
  */
 object FerrumColors {
-    val Background = Color(0xFF0A0F0D)
-    val Surface = Color(0xFF141A17)
+    val Background = Color(0xFF06090D)
+    val Surface = Color(0xFF0E131A)
     val SurfaceVariant = Color(0xFF1C2420)
-    val Border = Color(0xFF232B27)
+    val Border = Color(0xFF1F2833)
     val Accent = Color(0xFF6CF56A)
     val AccentOnDark = Color(0xFF04130A)
-    val TextPrimary = Color(0xFFF5F7F6)
-    val TextSecondary = Color(0xFF8C968F)
+    val TextPrimary = Color(0xFFE9EEF4)
+    val TextSecondary = Color(0xFF93A0B0)
+    /** Section labels ("SECURITY"), footers, and chevrons on the Settings/Lock screens. */
+    val TextTertiary = Color(0xFF5C6877)
     val Warning = Color(0xFFE0A530)
     val WarningSurface = Color(0xFF2E2612)
     val Danger = Color(0xFFE05A4D)

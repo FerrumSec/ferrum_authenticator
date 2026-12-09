@@ -5,6 +5,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import com.ferrum.authenticator.AppearanceMode
 
 private val DarkColors = darkColorScheme(
     background = FerrumColors.Background,
@@ -27,8 +28,18 @@ private val LightColors = lightColorScheme(
     onPrimary = FerrumColors.AccentOnDark,
 )
 
+/**
+ * S4/FR-ST-1: [appearanceMode] is the user's Settings choice (system/light/dark); reading it here
+ * means flipping that setting recomposes this immediately, no restart needed. [AppearanceMode
+ * .SYSTEM] (the default) preserves S3's original behavior of following [isSystemInDarkTheme].
+ */
 @Composable
-fun FerrumTheme(content: @Composable () -> Unit) {
-    val colors = if (isSystemInDarkTheme()) DarkColors else LightColors
+fun FerrumTheme(appearanceMode: AppearanceMode = AppearanceMode.SYSTEM, content: @Composable () -> Unit) {
+    val useDark = when (appearanceMode) {
+        AppearanceMode.SYSTEM -> isSystemInDarkTheme()
+        AppearanceMode.DARK -> true
+        AppearanceMode.LIGHT -> false
+    }
+    val colors = if (useDark) DarkColors else LightColors
     MaterialTheme(colorScheme = colors, content = content)
 }

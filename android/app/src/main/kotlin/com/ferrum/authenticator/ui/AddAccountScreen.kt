@@ -74,6 +74,17 @@ fun AddAccountScreen(
                     subtitle = "Type the secret by hand",
                     onClick = onManualEntry,
                 )
+                Spacer(modifier = Modifier.height(20.dp))
+                // Design file (`s4`'s footer text, below the Import row): a one-line privacy
+                // reassurance tying directly to I1/I2 — worth keeping even though the Import row
+                // itself stays out of scope (no Import screen exists yet).
+                Text(
+                    text = "The camera only reads QR codes.\nFrames never leave this device.",
+                    color = FerrumColors.TextTertiary,
+                    fontSize = 12.5.sp,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }

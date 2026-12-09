@@ -3,6 +3,7 @@ package com.ferrum.authenticator.ui
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -19,17 +20,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.ferrum_ffi.FfiVaultException
 
-/** Nav destinations for S3's screens — the subset of the PRD's nine screens this sprint builds. */
+/** Nav destinations — the subset of the PRD's nine screens built so far (S3's five plus S4's Lock/Settings). */
 private object Routes {
     const val ONBOARDING_1 = "onboarding/1"
     const val ONBOARDING_2 = "onboarding/2"
     const val ONBOARDING_3 = "onboarding/3"
-    const val UNLOCK = "unlock"
+    const val LOCK = "lock"
     const val CODE_LIST = "codeList"
     const val ADD_ACCOUNT = "addAccount"
     const val SCAN_QR = "scanQr"
     const val MANUAL_ENTRY = "manualEntry"
     const val CONFIRM_ENTRY = "confirmEntry"
+    const val SETTINGS = "settings"
 }
 
 @Composable
@@ -38,14 +40,31 @@ fun FerrumApp(viewModel: AppViewModel) {
     val navController = rememberNavController()
     val scope = rememberCoroutineScope()
 
-    FerrumTheme {
+    // FR-LK-2/FR-LK-3/I8: whenever AppViewModel's whole-app auto-lock (ProcessLifecycleOwner-
+    // driven) or a manual lock flips isLocked true, jump back to the Lock screen immediately,
+    // regardless of which screen was on top — "locked means nothing visible" (I8) has to apply
+    // from every screen, not just ones that happen to check for it themselves.
+    LaunchedEffect(viewModel.isLocked) {
+        if (viewModel.isLocked && viewModel.isOnboardingComplete()) {
+            navController.navigate(Routes.LOCK) { popUpTo(0) { inclusive = true } }
+        }
+    }
+
+    FerrumTheme(appearanceMode = viewModel.settingsRepository.appearanceMode) {
         Surface(modifier = Modifier.fillMaxSize(), color = FerrumColors.Background) {
             NavHost(
                 navController = navController,
-                startDestination = if (viewModel.isOnboardingComplete()) Routes.UNLOCK else Routes.ONBOARDING_1,
+                startDestination = if (viewModel.isOnboardingComplete()) Routes.LOCK else Routes.ONBOARDING_1,
             ) {
                 composable(Routes.ONBOARDING_1) {
-                    OnboardingStep1(onContinue = { navController.navigate(Routes.ONBOARDING_2) })
+                    OnboardingStep1(
+                        onContinue = { navController.navigate(Routes.ONBOARDING_2) },
+                        // Design file (`s1_chip`'s sibling link, "Import from another app"):
+                        // rendered for visual parity, deliberately inert — the Import screen it
+                        // would lead to is a later sprint's scope, same treatment as the
+                        // Settings screen's Export/Import rows this sprint.
+                        onImportFromAnotherApp = {},
+                    )
                 }
                 composable(Routes.ONBOARDING_2) {
                     OnboardingStep2(
@@ -62,8 +81,8 @@ fun FerrumApp(viewModel: AppViewModel) {
                         },
                     )
                 }
-                composable(Routes.UNLOCK) {
-                    UnlockScreen(
+                composable(Routes.LOCK) {
+                    LockScreen(
                         activity = activity,
                         viewModel = viewModel,
                         onUnlocked = { navController.navigateToCodeList() },
@@ -72,8 +91,16 @@ fun FerrumApp(viewModel: AppViewModel) {
                 composable(Routes.CODE_LIST) {
                     CodeListScreen(
                         vaultRepository = viewModel.vaultRepository,
+                        settingsRepository = viewModel.settingsRepository,
                         highlightedEntryId = viewModel.lastAddedEntryId,
                         onAddAccount = { navController.navigate(Routes.ADD_ACCOUNT) },
+                        onSettings = { navController.navigate(Routes.SETTINGS) },
+                    )
+                }
+                composable(Routes.SETTINGS) {
+                    SettingsScreen(
+                        viewModel = viewModel,
+                        onDone = { navController.popBackStack() },
                     )
                 }
                 composable(Routes.ADD_ACCOUNT) {

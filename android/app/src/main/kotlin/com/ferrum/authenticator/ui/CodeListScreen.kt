@@ -1,6 +1,8 @@
 package com.ferrum.authenticator.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,16 +32,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ferrum.authenticator.ClipboardHelper
 import com.ferrum.authenticator.R
+import com.ferrum.authenticator.SettingsRepository
 import com.ferrum.authenticator.VaultRepository
 import com.ferrum.authenticator.ui.theme.FerrumColors
 import kotlinx.coroutines.delay
@@ -58,15 +63,28 @@ import uniffi.ferrum_ffi.FfiOtpType
 @Composable
 fun CodeListScreen(
     vaultRepository: VaultRepository,
+    settingsRepository: SettingsRepository,
     highlightedEntryId: String?,
     onAddAccount: () -> Unit,
+    onSettings: () -> Unit,
 ) {
     val context = LocalContext.current
     var tick by remember { mutableLongStateOf(0L) }
 
     LaunchedEffectOneSecondTicker { tick = it }
 
-    val entries = remember(tick) { vaultRepository.requireHandle().listEntries() }
+    // Defensive, not just tidy: this screen's own ticker recomposes once a second regardless of
+    // lock state, and FR-LK-2's auto-lock can close the vault (ProcessLifecycleOwner's onStop,
+    // see AppViewModel) in between two ticks, strictly before FerrumApp's own "isLocked -> navigate
+    // to Lock" effect has actually swapped this composable out — a real race hit during manual S4
+    // testing (IllegalStateException from requireHandle() crashing the app on a fast
+    // background/foreground cycle). Treating "not open" as "nothing to show yet" here is safe
+    // (I2/I3: no crypto/parsing happens in this branch either) and self-corrects the moment
+    // navigation actually completes, rather than crashing on an ordering race that isn't fully
+    // controllable from this composable alone.
+    val entries = remember(tick) {
+        if (vaultRepository.isOpen()) vaultRepository.requireHandle().listEntries() else emptyList()
+    }
 
     Surface(modifier = Modifier.fillMaxSize(), color = FerrumColors.Background) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -81,19 +99,47 @@ fun CodeListScreen(
                     fontSize = 30.sp,
                     fontWeight = FontWeight.Bold,
                 )
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(FerrumColors.Accent)
-                        .clickable(onClick = onAddAccount)
-                        .semantics { contentDescription = "Add account" },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    androidx.compose.foundation.Image(
-                        painter = painterResource(R.drawable.ic_add_plus),
-                        contentDescription = null,
-                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    // "More button" (s3_more in the design file: a bordered circle with three
+                    // small dots) — this sprint's entry point into the Settings screen (s9); no
+                    // dedicated icon asset exists for it (assets/README.md lists it as
+                    // deliberately not exported, same as the search glyph), so it's drawn with
+                    // plain shapes rather than substituting an unrelated icon set.
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(FerrumColors.Surface)
+                            .border(1.dp, FerrumColors.Border, CircleShape)
+                            .clickable(onClick = onSettings)
+                            .semantics { contentDescription = "Settings" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            repeat(3) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(3.6.dp)
+                                        .clip(CircleShape)
+                                        .background(FerrumColors.TextSecondary),
+                                )
+                            }
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(FerrumColors.Accent)
+                            .clickable(onClick = onAddAccount)
+                            .semantics { contentDescription = "Add account" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        androidx.compose.foundation.Image(
+                            painter = painterResource(R.drawable.ic_add_plus),
+                            contentDescription = null,
+                        )
+                    }
                 }
             }
 
@@ -112,9 +158,16 @@ fun CodeListScreen(
                         CodeRow(
                             entry = entry,
                             highlighted = entry.id == highlightedEntryId,
-                            onCopy = { code -> ClipboardHelper.copyCode(context, code) },
+                            onCopy = { code ->
+                                ClipboardHelper.copyCode(
+                                    context,
+                                    code,
+                                    clearAfterMillis = settingsRepository.clipboardClearSeconds * 1_000L,
+                                )
+                            },
                             vaultRepository = vaultRepository,
                             tick = tick,
+                            hideUntilTapped = settingsRepository.hideCodesUntilTapped,
                         )
                     }
                 }
@@ -171,13 +224,25 @@ private fun CodeRow(
     onCopy: (String) -> Unit,
     vaultRepository: VaultRepository,
     tick: Long,
+    hideUntilTapped: Boolean,
 ) {
     val code = remember(entry.id, tick) {
         runCatching { vaultRepository.requireHandle().currentCode(entry.id) }.getOrNull()
     }
 
+    // FR-CD-3: "with the option on, no code is rendered until the user taps its row." Reveal
+    // state is per-entry (keyed by id, not by tick) so it survives the once-a-second code
+    // refresh, and resets to hidden again whenever the setting is freshly turned on for a row
+    // that hadn't been tapped yet. Tapping the row — not just the copy button — reveals it,
+    // matching FR-CD-3's "its row," and the code itself (never a seed — I2) is still generated
+    // in memory regardless of whether it's drawn, so nothing is fetched twice just to reveal it.
+    var revealed by remember(entry.id) { mutableStateOf(!hideUntilTapped) }
+    val showCode = !hideUntilTapped || revealed
+
     val grouped = code?.code?.chunked(3)?.joinToString(" ") ?: "------"
     val spacedForA11y = code?.code?.toCharArray()?.joinToString(" ") ?: "no code"
+    val displayedText = if (showCode) grouped else "• • •  • • •"
+    val displayedA11y = if (showCode) spacedForA11y else "hidden, double tap to reveal"
 
     val timeLeftText = remember(code, entry.otpType) {
         if (code == null) {
@@ -208,6 +273,13 @@ private fun CodeRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(if (highlighted) FerrumColors.SurfaceVariant else FerrumColors.Surface)
+            .let { base ->
+                if (hideUntilTapped && !revealed) {
+                    base.clickable(onClickLabel = "Reveal code") { revealed = true }
+                } else {
+                    base
+                }
+            }
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -228,11 +300,15 @@ private fun CodeRow(
 
         Column(horizontalAlignment = Alignment.End) {
             Text(
-                text = grouped,
+                text = displayedText,
                 color = FerrumColors.Accent,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.semantics { contentDescription = spacedForA11y },
+                // Design file (`s3`/`s5`): the code itself is set in "JetBrains Mono" — the
+                // bundled font isn't vendored into this app yet, so the platform monospace
+                // family stands in (same fixed-digit-width intent, not a brand-exact match).
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.semantics { contentDescription = displayedA11y },
             )
             Text(
                 text = timeLeftText,
@@ -240,6 +316,20 @@ private fun CodeRow(
                 fontSize = 11.sp,
                 modifier = Modifier.semantics { contentDescription = timeLeftA11y },
             )
+        }
+
+        // PRD "Interaction rules": "Time left is shown as a number as well as a ring" — the
+        // design file's row (`s3_row1`) draws this as a small dashed-arc ellipse next to the
+        // code; FR-AX-2 means it can't be the *only* way time-left is conveyed (the text above
+        // already covers that), and per android-platform-security's accessibility guidance this
+        // ring is purely decorative (contentDescription = null) since the row's own text already
+        // carries the equivalent information for TalkBack.
+        if (code != null && entry.otpType == FfiOtpType.TOTP) {
+            val periodSecs = (entry.periodSecs ?: 30uL).toLong().coerceAtLeast(1)
+            val now = System.currentTimeMillis() / 1000L
+            val secondsLeft = (code.validUntil.toLong() - now).coerceIn(0, periodSecs)
+            val fraction = secondsLeft.toFloat() / periodSecs.toFloat()
+            TimeLeftRing(fraction = fraction, modifier = Modifier.size(22.dp).padding(start = 8.dp))
         }
 
         Spacer(modifier = Modifier.size(8.dp))
@@ -253,6 +343,34 @@ private fun CodeRow(
                 contentDescription = null,
             )
         }
+    }
+}
+
+/**
+ * The small countdown ring next to a TOTP code (`s3_row1`'s dashed-arc ellipse in the design
+ * file), decreasing clockwise from 12 o'clock as [fraction] (time remaining / period) falls. It
+ * only ticks once a second along with the rest of [CodeRow] — no continuous frame-by-frame
+ * animation — so it's already a "discrete-step indicator" by construction and needs no separate
+ * reduced-motion fallback (android-platform-security's FR-AX-2 guidance).
+ */
+@Composable
+private fun TimeLeftRing(fraction: Float, modifier: Modifier = Modifier) {
+    val stroke = Stroke(width = with(androidx.compose.ui.platform.LocalDensity.current) { 2.5.dp.toPx() })
+    Canvas(modifier = modifier) {
+        drawArc(
+            color = FerrumColors.Border,
+            startAngle = -90f,
+            sweepAngle = 360f,
+            useCenter = false,
+            style = stroke,
+        )
+        drawArc(
+            color = FerrumColors.Accent,
+            startAngle = -90f,
+            sweepAngle = 360f * fraction.coerceIn(0f, 1f),
+            useCenter = false,
+            style = stroke,
+        )
     }
 }
 
