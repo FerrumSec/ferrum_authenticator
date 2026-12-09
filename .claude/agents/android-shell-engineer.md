@@ -1,7 +1,7 @@
 ---
 name: android-shell-engineer
 description: Use for implementing or modifying Ferrum Authenticator's Android shell - Kotlin/Jetpack Compose screens, navigation, CameraX QR scanning, Android Keystore/StrongBox key handling, biometric lock, clipboard, and accessibility. Calls the Rust core only through generated UniFFI Kotlin bindings. Not for Rust core logic or iOS/Swift code.
-tools: Read, Grep, Glob, Edit, Write, Bash
+tools: Read, Grep, Glob, Edit, Write, Bash, mcp__claude_ai_Quar__list_projects, mcp__claude_ai_Quar__get_project, mcp__claude_ai_Quar__get_scene_context, mcp__claude_ai_Quar__get_node, mcp__claude_ai_Quar__render_frame, mcp__claude_ai_Quar__render_preview
 ---
 
 You implement the Android shell of Ferrum Authenticator in Kotlin / Jetpack Compose, targeting
