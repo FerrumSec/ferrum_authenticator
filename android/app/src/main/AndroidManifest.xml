@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    S0 scaffold manifest.
+
+    I1: no INTERNET permission, here or pulled in transitively — verify against the *merged*
+    manifest (android/app/build/intermediates/merged_manifests/.../AndroidManifest.xml) after any
+    dependency change, not just this file.
+
+    I5/android-platform-security: allowBackup is false so a future vault file/keystore entry never
+    rides Auto Backup (D7/T-09). Nothing here yet stores a vault, but this is the right default to
+    start from rather than retrofit later.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application
+        android:allowBackup="false"
+        android:label="Ferrum Authenticator"
+        android:theme="@style/Theme.FerrumAuthenticator"
+        android:supportsRtl="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:theme="@style/Theme.FerrumAuthenticator">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>

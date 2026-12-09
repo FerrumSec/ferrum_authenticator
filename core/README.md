@@ -65,6 +65,52 @@ cargo run -p ferrum-ffi --bin uniffi-bindgen -- generate \
 (swap `libferrum_ffi.dylib` for `libferrum_ffi.so` on Linux; the script does this detection for
 you.)
 
+## Linking `ferrum-ffi` into the iOS shell
+
+The committed `ios/Generated/ferrum_ffi.swift` is only the Swift *glue*; it needs the Rust
+`staticlib` and the C header/module map from the same `ffi` crate to actually link and import. As
+of S0 (simulator-only; this has only been built/verified on an Intel Mac, so the relevant target
+triple is the x86_64 simulator one — Apple Silicon hosts would instead need
+`aarch64-apple-ios-sim`), the pattern is a **direct static-library link**, not an XCFramework (that
+becomes worth the extra packaging once a device-arch slice is also needed — revisit then):
+
+1. Add the Rust target for the simulator architecture once per machine:
+   ```sh
+   rustup target add x86_64-apple-ios        # Intel host; use aarch64-apple-ios-sim on Apple Silicon
+   ```
+2. Build `ferrum-ffi`'s `staticlib` for that target from `core/`:
+   ```sh
+   cargo build -p ferrum-ffi --target x86_64-apple-ios
+   ```
+   This produces `core/target/x86_64-apple-ios/debug/libferrum_ffi.a` (release builds go in
+   `.../release/` with `--release`).
+3. In the Xcode project (`ios/FerrumAuthenticator/FerrumAuthenticator.xcodeproj`), the app and test
+   targets' build settings point at that output directly — no copying, no xcframework:
+   - `HEADER_SEARCH_PATHS` / `SWIFT_INCLUDE_PATHS` include `ios/Generated` (so the compiler can see
+     `ferrum_ffiFFI.h`).
+   - `OTHER_SWIFT_FLAGS` passes `-Xcc -fmodule-map-file=.../ios/Generated/ferrum_ffiFFI.modulemap`
+     so Swift's `import ferrum_ffiFFI` (inside the generated `ferrum_ffi.swift`) resolves to a real
+     Clang module instead of silently no-oping behind its `#if canImport(ferrum_ffiFFI)` guard.
+   - `LIBRARY_SEARCH_PATHS` includes `core/target/x86_64-apple-ios/debug` and `OTHER_LDFLAGS`
+     contains `-lferrum_ffi` to statically link the lib into the app binary.
+   - The generated `ferrum_ffi.swift` itself is added as a source file to the app target (not
+     copied into `ios/FerrumAuthenticator/` — it's referenced in place from `ios/Generated/` so
+     `core/generate-bindings.sh` stays the single source of truth).
+   - The unit test target needs the **same** header/module-map/library settings even though its
+     only Swift file does `@testable import FerrumAuthenticator` rather than importing
+     `ferrum_ffiFFI` directly: the app module's serialized `.swiftmodule` records
+     `ferrum_ffiFFI` as a dependency (ferrum_ffi.swift references it internally), so the test
+     target's compile step must be able to resolve it too, or you'll see
+     `error: unable to resolve module dependency: 'ferrum_ffiFFI'`.
+
+**When the next sprint adds real functionality to `ffi`:** re-run step 2 (`cargo build -p
+ferrum-ffi --target <triple>`) after any change — the `.a` is a build artifact, not committed, so
+every contributor/CI runner needs to rebuild it locally before opening the Xcode project. If a
+device-arch build is ever needed on this toolchain (`aarch64-apple-ios`) alongside the simulator
+one, that's the point to switch to `xcodebuild -create-xcframework` (bundling both arch slices'
+`.a` files plus the headers/module map) rather than juggling two sets of
+`LIBRARY_SEARCH_PATHS`/`HEADER_SEARCH_PATHS` by build configuration.
+
 ## Notes for later sprints
 
 - `ffi`'s `[lib]` section builds `crate-type = ["lib", "staticlib", "cdylib"]`: `lib` (rlib) for

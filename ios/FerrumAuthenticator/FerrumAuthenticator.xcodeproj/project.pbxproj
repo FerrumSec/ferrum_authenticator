@@ -1,0 +1,522 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		5E40075492D64482800515E4 /* FerrumAuthenticatorApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 871F71B77DB1403BAE47215B /* FerrumAuthenticatorApp.swift */; };
+		D12F5D45576640FDAADEF843 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A81AAD61755B482A86F34FF8 /* ContentView.swift */; };
+		021D8F0B3F974BE88C11B062 /* ferrum_ffi.swift in Sources */ = {isa = PBXBuildFile; fileRef = 675D6B33D9364F1F97D36C7D /* ferrum_ffi.swift */; };
+		BD9E964820C24B6E949F3015 /* FerrumAuthenticatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DAF9ADBD144417BA2E0BE6A /* FerrumAuthenticatorTests.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		39D3A4F225934B4D99734CE7 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B2CDC2E30D9746ADBC96B84C /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = B91C42A0AA6B41E79A446F42;
+			remoteInfo = FerrumAuthenticator;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		A858DEEF64334AB9B67EE4A5 /* FerrumAuthenticator.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FerrumAuthenticator.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		BA777B50C8E340E9B09D46E0 /* FerrumAuthenticatorTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = FerrumAuthenticatorTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		871F71B77DB1403BAE47215B /* FerrumAuthenticatorApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FerrumAuthenticatorApp.swift; sourceTree = "<group>"; };
+		A81AAD61755B482A86F34FF8 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		0DAF9ADBD144417BA2E0BE6A /* FerrumAuthenticatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FerrumAuthenticatorTests.swift; sourceTree = "<group>"; };
+		675D6B33D9364F1F97D36C7D /* ferrum_ffi.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ferrum_ffi.swift; path = ../Generated/ferrum_ffi.swift; sourceTree = "<group>"; };
+		F492373260B546998C27413E /* ferrum_ffiFFI.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = ferrum_ffiFFI.h; path = ../Generated/ferrum_ffiFFI.h; sourceTree = "<group>"; };
+		DC96A3176A16489CB7FA0807 /* ferrum_ffiFFI.modulemap */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.module-map"; name = ferrum_ffiFFI.modulemap; path = ../Generated/ferrum_ffiFFI.modulemap; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		7BF1699D22AE44C99322634F /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		574C30AA9C974BF182DCB934 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		BB72740A6B104D8A8964DFDF = {
+			isa = PBXGroup;
+			children = (
+				5CD3ECFCEDBA49AA9A82C23C /* Generated (ffi crate) */,
+				E37917BE9B004D4D8B15C3E6 /* FerrumAuthenticator */,
+				C8072BE8DCFD4496908DCB1C /* FerrumAuthenticatorTests */,
+				6304CC3AFAFD4CB39E64ABA5 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		6304CC3AFAFD4CB39E64ABA5 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A858DEEF64334AB9B67EE4A5 /* FerrumAuthenticator.app */,
+				BA777B50C8E340E9B09D46E0 /* FerrumAuthenticatorTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		E37917BE9B004D4D8B15C3E6 /* FerrumAuthenticator */ = {
+			isa = PBXGroup;
+			children = (
+				871F71B77DB1403BAE47215B /* FerrumAuthenticatorApp.swift */,
+				A81AAD61755B482A86F34FF8 /* ContentView.swift */,
+			);
+			path = FerrumAuthenticator;
+			sourceTree = "<group>";
+		};
+		C8072BE8DCFD4496908DCB1C /* FerrumAuthenticatorTests */ = {
+			isa = PBXGroup;
+			children = (
+				0DAF9ADBD144417BA2E0BE6A /* FerrumAuthenticatorTests.swift */,
+			);
+			path = FerrumAuthenticatorTests;
+			sourceTree = "<group>";
+		};
+		5CD3ECFCEDBA49AA9A82C23C /* Generated (ffi crate) */ = {
+			isa = PBXGroup;
+			children = (
+				675D6B33D9364F1F97D36C7D /* ferrum_ffi.swift */,
+				F492373260B546998C27413E /* ferrum_ffiFFI.h */,
+				DC96A3176A16489CB7FA0807 /* ferrum_ffiFFI.modulemap */,
+			);
+			name = "Generated (ffi crate)";
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		B91C42A0AA6B41E79A446F42 /* FerrumAuthenticator */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 39933A378A3C4FC6B6BC5E93 /* Build configuration list for PBXNativeTarget "FerrumAuthenticator" */;
+			buildPhases = (
+				1F4661F5D3E44470BF87E01A /* Sources */,
+				7BF1699D22AE44C99322634F /* Frameworks */,
+				CF08A21B88EB45F79802FD1D /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = FerrumAuthenticator;
+			productName = FerrumAuthenticator;
+			productReference = A858DEEF64334AB9B67EE4A5 /* FerrumAuthenticator.app */;
+			productType = "com.apple.product-type.application";
+		};
+		C6C1D22AC0D04F0687468276 /* FerrumAuthenticatorTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BCE2FCD528144C6D936D9BAC /* Build configuration list for PBXNativeTarget "FerrumAuthenticatorTests" */;
+			buildPhases = (
+				AB29E354D50A40CFB14DC416 /* Sources */,
+				574C30AA9C974BF182DCB934 /* Frameworks */,
+				2E2CB254E41E461F91AB17C0 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				9CAFD3B054B34E8B85703330 /* PBXTargetDependency */,
+			);
+			name = FerrumAuthenticatorTests;
+			productName = FerrumAuthenticatorTests;
+			productReference = BA777B50C8E340E9B09D46E0 /* FerrumAuthenticatorTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		B2CDC2E30D9746ADBC96B84C /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1620;
+				LastUpgradeCheck = 1620;
+				TargetAttributes = {
+					B91C42A0AA6B41E79A446F42 = {
+						CreatedOnToolsVersion = 26.6;
+					};
+					C6C1D22AC0D04F0687468276 = {
+						CreatedOnToolsVersion = 26.6;
+						TestTargetID = B91C42A0AA6B41E79A446F42;
+					};
+				};
+			};
+			buildConfigurationList = 146C98E08E394C368EFE37DE /* Build configuration list for PBXProject "FerrumAuthenticator" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = BB72740A6B104D8A8964DFDF;
+			productRefGroup = 6304CC3AFAFD4CB39E64ABA5 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				B91C42A0AA6B41E79A446F42 /* FerrumAuthenticator */,
+				C6C1D22AC0D04F0687468276 /* FerrumAuthenticatorTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		CF08A21B88EB45F79802FD1D /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		2E2CB254E41E461F91AB17C0 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		1F4661F5D3E44470BF87E01A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5E40075492D64482800515E4 /* FerrumAuthenticatorApp.swift in Sources */,
+				D12F5D45576640FDAADEF843 /* ContentView.swift in Sources */,
+				021D8F0B3F974BE88C11B062 /* ferrum_ffi.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AB29E354D50A40CFB14DC416 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BD9E964820C24B6E949F3015 /* FerrumAuthenticatorTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		9CAFD3B054B34E8B85703330 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = B91C42A0AA6B41E79A446F42 /* FerrumAuthenticator */;
+			targetProxy = 39D3A4F225934B4D99734CE7 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		1F97A3C70FB047F9929D6242 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		4AC6912D95CA49FFAB289CB8 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 6.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		09EA18D9F41642F0A0E51D82 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				HEADER_SEARCH_PATHS = "$(PROJECT_DIR)/../Generated";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/../../core/target/x86_64-apple-ios/debug",
+				);
+				MARKETING_VERSION = 1.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lferrum_ffi",
+				);
+				OTHER_SWIFT_FLAGS = (
+					"$(inherited)",
+					"-Xcc",
+					"-fmodule-map-file=$(PROJECT_DIR)/../Generated/ferrum_ffiFFI.modulemap",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.funwayhq.FerrumAuthenticator;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_INCLUDE_PATHS = "$(PROJECT_DIR)/../Generated";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		CCFD3BA0F08046E38CC2D3C3 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				HEADER_SEARCH_PATHS = "$(PROJECT_DIR)/../Generated";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/../../core/target/x86_64-apple-ios/debug",
+				);
+				MARKETING_VERSION = 1.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lferrum_ffi",
+				);
+				OTHER_SWIFT_FLAGS = (
+					"$(inherited)",
+					"-Xcc",
+					"-fmodule-map-file=$(PROJECT_DIR)/../Generated/ferrum_ffiFFI.modulemap",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.funwayhq.FerrumAuthenticator;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_INCLUDE_PATHS = "$(PROJECT_DIR)/../Generated";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		BC5F755760BB487B83711136 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				HEADER_SEARCH_PATHS = "$(PROJECT_DIR)/../Generated";
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/../../core/target/x86_64-apple-ios/debug",
+				);
+				MARKETING_VERSION = 1.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lferrum_ffi",
+				);
+				OTHER_SWIFT_FLAGS = (
+					"$(inherited)",
+					"-Xcc",
+					"-fmodule-map-file=$(PROJECT_DIR)/../Generated/ferrum_ffiFFI.modulemap",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.funwayhq.FerrumAuthenticatorTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_INCLUDE_PATHS = "$(PROJECT_DIR)/../Generated";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/FerrumAuthenticator.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/FerrumAuthenticator";
+			};
+			name = Debug;
+		};
+		AC5A36FA7770472F8448C3A4 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				HEADER_SEARCH_PATHS = "$(PROJECT_DIR)/../Generated";
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/../../core/target/x86_64-apple-ios/debug",
+				);
+				MARKETING_VERSION = 1.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lferrum_ffi",
+				);
+				OTHER_SWIFT_FLAGS = (
+					"$(inherited)",
+					"-Xcc",
+					"-fmodule-map-file=$(PROJECT_DIR)/../Generated/ferrum_ffiFFI.modulemap",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.funwayhq.FerrumAuthenticatorTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_INCLUDE_PATHS = "$(PROJECT_DIR)/../Generated";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/FerrumAuthenticator.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/FerrumAuthenticator";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		146C98E08E394C368EFE37DE /* Build configuration list for PBXProject "FerrumAuthenticator" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1F97A3C70FB047F9929D6242 /* Debug */,
+				4AC6912D95CA49FFAB289CB8 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		39933A378A3C4FC6B6BC5E93 /* Build configuration list for PBXNativeTarget "FerrumAuthenticator" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				09EA18D9F41642F0A0E51D82 /* Debug */,
+				CCFD3BA0F08046E38CC2D3C3 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		BCE2FCD528144C6D936D9BAC /* Build configuration list for PBXNativeTarget "FerrumAuthenticatorTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BC5F755760BB487B83711136 /* Debug */,
+				AC5A36FA7770472F8448C3A4 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = B2CDC2E30D9746ADBC96B84C /* Project object */;
+}

@@ -2,3 +2,8 @@
 
 # Rust build artifacts (core/ workspace)
 /core/target/
+
+# Xcode user-specific state (ios/ workspace) — never contains anything needed to build or test.
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint

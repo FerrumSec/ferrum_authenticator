@@ -1,0 +1,114 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+// --- cargo-ndk cross-compile step (I1/I3: the shell never implements crypto/parsing itself;
+// this just builds the Rust `ferrum-ffi` cdylib from `core/` and drops it where Android's
+// `jniLibs` convention expects it, so `./gradlew build` alone reproduces the native lib from
+// source without a separate manual step). See android/README.md for the rationale and the
+// manual-fallback command if this task ever needs to be run outside Gradle. ---
+val coreDir = rootProject.projectDir.resolve("../core").canonicalFile
+val jniLibsDir = projectDir.resolve("src/main/jniLibs")
+// Android NDK bundled by the SDK manager at the path given in local environment setup.
+val ndkHome = (System.getenv("ANDROID_NDK_HOME")
+    ?: file("${System.getenv("ANDROID_HOME")}/ndk/27.2.12479018").takeIf { it.exists() }?.path
+    ?: "")
+
+val cargoNdkBuildFfi = tasks.register<Exec>("cargoNdkBuildFfi") {
+    description = "Cross-compiles the ferrum-ffi Rust crate for Android ABIs via cargo-ndk."
+    workingDir = coreDir
+    environment("ANDROID_NDK_HOME", ndkHome)
+    // cargo and cargo-ndk live in ~/.cargo/bin, which is on PATH in a normal dev shell; add it
+    // explicitly too so this task doesn't depend on how the Gradle daemon was launched.
+    environment("PATH", "${System.getenv("HOME")}/.cargo/bin:${System.getenv("PATH")}")
+    commandLine(
+        "cargo", "ndk",
+        "-t", "x86_64",
+        "-t", "arm64-v8a",
+        "-o", jniLibsDir.path,
+        "build", "-p", "ferrum-ffi",
+    )
+    inputs.dir(coreDir.resolve("ffi/src"))
+    inputs.dir(coreDir.resolve("otp/src"))
+    inputs.dir(coreDir.resolve("uri/src"))
+    inputs.dir(coreDir.resolve("vault/src"))
+    inputs.dir(coreDir.resolve("crypto/src"))
+    inputs.dir(coreDir.resolve("import/src"))
+    inputs.file(coreDir.resolve("Cargo.lock"))
+    outputs.dir(jniLibsDir)
+    outputs.upToDateWhen {
+        jniLibsDir.resolve("x86_64/libferrum_ffi.so").exists() &&
+            jniLibsDir.resolve("arm64-v8a/libferrum_ffi.so").exists()
+    }
+}
+
+tasks.named("preBuild") {
+    dependsOn(cargoNdkBuildFfi)
+}
+
+android {
+    namespace = "com.ferrum.authenticator"
+    compileSdk = 34
+
+    defaultConfig {
+        applicationId = "com.ferrum.authenticator"
+        minSdk = 28
+        targetSdk = 34
+        versionCode = 1
+        versionName = "0.1.0"
+
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // S0 scaffold only targets the emulator/dev ABIs cargo-ndk builds above; arm64-v8a is
+        // included for real-device compatibility per the task brief.
+        ndk {
+            abiFilters += listOf("x86_64", "arm64-v8a")
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    buildFeatures {
+        compose = true
+    }
+
+    composeOptions {
+        kotlinCompilerExtensionVersion = "1.5.14"
+    }
+
+    packaging {
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+}
+
+dependencies {
+    // UniFFI's generated Kotlin bindings call into the native lib through JNA.
+    implementation("net.java.dev.jna:jna:5.14.0@aar")
+
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.activity:activity-compose:1.9.2")
+    implementation(platform("androidx.compose:compose-bom:2024.09.02"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.material3:material3")
+
+    androidTestImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+}
