@@ -40,8 +40,13 @@ seq 36) so they export cleanly as icon assets — don't recreate them from the w
 
 | File | Source | Notes |
 | --- | --- | --- |
-| `ferrum-authenticator-icon-1024.png` | Page 1, artboard "Ferrum Authenticator mark" (`ab_auth`), 1024×1024 | Master PNG for generating each platform's icon sizes |
-| `ferrum-authenticator-icon.svg` | Same artboard, vector | Reference only — the PNG above is the one to resize for store/app icon catalogs |
+| `ferrum-authenticator-icon-1024.png` | Page 1, artboard "Ferrum Authenticator mark" (`ab_auth`), 1024×1024, with the `au_label` wordmark text excluded | Master PNG for generating each platform's icon sizes |
+| `ferrum-authenticator-icon.svg` | Same artboard, same exclusion, vector | Reference only — the PNG above is the one to resize for store/app icon catalogs |
+
+`ab_auth` itself still carries the "Ferrum Authenticator" wordmark below the mark (for use as a
+lockup elsewhere, e.g. marketing); the app icon deliberately drops it, since a store icon is just
+the glyph. To re-export after a design change: duplicate `ab_auth`, delete its `au_label` text
+child, export the duplicate, then delete the duplicate — see `quar-design-source` for the pattern.
 
 Not yet run through either platform's icon-set generator (`Contents.json` / adaptive-icon layers);
 that's shell-side build tooling, not a design-file export.
