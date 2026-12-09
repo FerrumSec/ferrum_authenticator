@@ -1,0 +1,1 @@
+otpauth://totp/Example:alice@example.com?secret=JBSWY3DPEHPK3PXP&algorithm=SHA512&digits=7&period=15

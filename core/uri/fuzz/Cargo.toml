@@ -1,0 +1,26 @@
+[package]
+name = "uri-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+# Keeps this fuzz crate out of the `core/` workspace (standard cargo-fuzz
+# layout) so its sanitizer-instrumented build doesn't affect, or get
+# affected by, the main workspace's build graph/lockfile.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.uri]
+path = ".."
+
+[[bin]]
+name = "parse_otpauth"
+path = "fuzz_targets/parse_otpauth.rs"
+test = false
+doc = false
+bench = false

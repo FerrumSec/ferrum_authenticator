@@ -1,0 +1,7 @@
+target
+artifacts
+coverage
+# The seed corpus (corpus/parse_otpauth/) is committed on purpose so S7's
+# 24-CPU-hour fuzz run has a starting point; don't ignore it. Any corpus
+# cargo-fuzz grows for *other* targets added later should get its own
+# narrower ignore rule instead of blanket-ignoring `corpus/`.

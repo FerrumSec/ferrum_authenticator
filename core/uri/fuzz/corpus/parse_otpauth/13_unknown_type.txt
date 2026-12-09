@@ -1,0 +1,1 @@
+otpauth://weird/Example:alice@example.com?secret=JBSWY3DPEHPK3PXP

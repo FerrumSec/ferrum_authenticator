@@ -4,9 +4,29 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "otpauth:// URI parsing/writing and Google migration payload decoding. Stub crate — filled in sprint S1."
+description = "otpauth:// URI parsing/writing and Base32 secret normalization."
 
 [lib]
 name = "uri"
 
 [dependencies]
+# Lower-level HOTP/TOTP primitives and shared parameter validation
+# (algorithm, digit, and period ranges) — `uri` builds `EntryDraft`s that
+# are meant to be fed straight into `otp::totp`/`otp::hotp` later.
+otp = { path = "../otp" }
+# WHATWG URL parsing for the `otpauth://` scheme/host/path/query split. No
+# networking is performed — this is pure string parsing (verified by
+# `cargo tree`, invariant I1).
+url = "2"
+# Percent-encoding/decoding of the URI's label (issuer:account) segment.
+percent-encoding = "2"
+# Base32 (RFC 4648) codec for the `secret` parameter.
+data-encoding = "2"
+thiserror = "1"
+
+[dev-dependencies]
+proptest = "1"
+
+# A `fuzz/` subdirectory (cargo-fuzz layout, its own workspace-excluded
+# Cargo.toml) holds the libFuzzer target for `parse_otpauth` plus a seed
+# corpus. It is not a workspace member — cargo-fuzz manages it directly.
