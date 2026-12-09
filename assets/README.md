@@ -32,9 +32,22 @@ one is wanted, rather than fighting the exporter.
 | `copy.svg` | Entry detail screen, `Copy button > Copy icon` | Entry detail, and the Code list's copy action |
 | `download.svg` | Import screen, `Other authenticator apps > Download icon` | Import screen rows |
 | `exchange.svg` | Import screen, `Credential Exchange file > Exchange icon` | Import screen (CXF row) |
+| `vault-file.svg` | Import screen, `Ferrum vault file` row icon | Import screen (`.ferrumvault` row) |
+| `google-auth.svg` | Import screen, `Google Authenticator` row icon | Import screen |
+| `plain-list.svg` | Import screen, `Plain otpauth:// list` row icon | Import screen |
+| `add-plus.svg` | Code list screen, `Add button` plus glyph | Code list's Add button. Stroke is `#04130a` (dark), not the usual `#6cf56a` — it's drawn on top of the button's own green circle, which the shell draws natively; don't also wrap it in a green circle. |
+| `checkmark.svg` | Export screen, the "Passphrases match" confirmation glyph | Export screen's passphrase-match state |
 
-These five were specifically rebuilt as single open paths (see the design file's version history,
-seq 36) so they export cleanly as icon assets — don't recreate them from the whole-screen mockups.
+The first five were specifically rebuilt as single open paths (see the design file's version
+history, seq 36) so they export cleanly as icon assets; the other five were found later directly on
+their screens (not pre-built as named icon groups) — don't recreate any of them from the
+whole-screen mockups.
+
+**Deliberately not exported**: the Code list's search field (magnifying glass) and "more options"
+(three dots) glyphs, and the Export screen's warning card have no icon — these are either a few
+plain shapes trivial to draw natively or a standard system glyph (`magnifyingglass` on iOS,
+`Icons.search`/Material search on Android), not a brand-specific asset worth round-tripping through
+Quar.
 
 ## app-icon/
 
