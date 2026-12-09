@@ -1,0 +1,54 @@
+# assets
+
+Graphics exported from the Quar Animator design file ("Ferrum Suite - vector logo set",
+`01M6KDRP11ZY3AA9REDMW6KX99`), which is the source of truth referenced in
+`docs/Ferrum Authenticator PRD.md`'s UX section. Regenerate these from that file, through Quar's
+own export tools, rather than hand-editing or redrawing them — see
+`.claude/skills/quar-design-source/SKILL.md` for the workflow and how to re-export after a design
+change.
+
+## lottie/
+
+| File | Source node | Used on |
+| --- | --- | --- |
+| `onboarding-hero-mark.json` | "App screens" page, artboard "1 Onboarding", `Hero mark` group | Onboarding screen |
+| `lock-hero-mark.json` | "App screens" page, artboard "2 Lock", `Hero mark` group | Lock screen |
+
+Both are the same animated mark (bob, rotating ticks, pulsing display, floor glow), 363×330,
+transparent background, 300 frames at 30fps. Quar's exporter dropped the `drop-shadow` effects on
+the shackle/body depth shading (11 effect nodes, all dropped) since Lottie has no filter-effect
+equivalent — the PRD's own open questions flagged this risk before export was attempted. Every
+shape and gradient fill (29/29) carried over; only those drop-shadows are missing. Compare the
+rendered animation against `render_preview` in the design file if the flattened look is a concern;
+a native drop-shadow added in SwiftUI/Compose around the rendered Lottie view is the likely fix if
+one is wanted, rather than fighting the exporter.
+
+## icons/ (SVG, 24×24-ish viewboxes, stroke color `#6cf56a`)
+
+| File | Source node | Used on |
+| --- | --- | --- |
+| `face-id.svg` | Lock screen, `Face ID button > Face ID icon` | Lock screen |
+| `viewfinder-corners.svg` | Add account screen, `Viewfinder > Viewfinder corners` | Add account (QR scan) |
+| `copy.svg` | Entry detail screen, `Copy button > Copy icon` | Entry detail, and the Code list's copy action |
+| `download.svg` | Import screen, `Other authenticator apps > Download icon` | Import screen rows |
+| `exchange.svg` | Import screen, `Credential Exchange file > Exchange icon` | Import screen (CXF row) |
+
+These five were specifically rebuilt as single open paths (see the design file's version history,
+seq 36) so they export cleanly as icon assets — don't recreate them from the whole-screen mockups.
+
+## app-icon/
+
+| File | Source | Notes |
+| --- | --- | --- |
+| `ferrum-authenticator-icon-1024.png` | Page 1, artboard "Ferrum Authenticator mark" (`ab_auth`), 1024×1024 | Master PNG for generating each platform's icon sizes |
+| `ferrum-authenticator-icon.svg` | Same artboard, vector | Reference only — the PNG above is the one to resize for store/app icon catalogs |
+
+Not yet run through either platform's icon-set generator (`Contents.json` / adaptive-icon layers);
+that's shell-side build tooling, not a design-file export.
+
+## Re-exporting after a design change
+
+1. Open the project in Quar (`list_projects` / `get_project` for the current version).
+2. Re-run `export` with the same node/page/format as the table above.
+3. Replace the file here with the same name — don't rename, since the sprint-plan prompts and
+   agent instructions reference these paths.

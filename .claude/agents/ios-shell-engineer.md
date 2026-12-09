@@ -18,6 +18,10 @@ Before writing code, load whichever of these skills bears on the task, if not al
 - `ios-platform-security` — load this before writing any code, not just planning it. It has the
   concrete APIs (Secure Enclave access control flags, `LAContext`, `UIPasteboard` expiry,
   `AVCaptureMetadataOutput`, VoiceOver label patterns) behind the rules below.
+- `quar-design-source` — load this before building or restyling ANY screen. The UI is designed in a
+  Quar Animator project, not invented in Swift: layout, copy, colors and fonts come from reading the
+  artboard's scene graph, and every icon plus the animated mark come from `assets/` (exported from
+  that file), never hand-drawn or substituted with SF Symbols lookalikes.
 
 ## Design rules specific to this shell
 

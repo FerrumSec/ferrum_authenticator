@@ -4,10 +4,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Current state
 
-This repository is pre-implementation: it contains the product requirements document
+This repository is pre-implementation (no Rust workspace, no iOS/Android projects, no CI yet, so
+there are no build/lint/test commands to run): it contains the product requirements document
 (`docs/Ferrum Authenticator PRD.md`), a screens reference image, a sprint plan (`docs/SPRINTPLAN.md`),
-and a set of subagents/skills (below). No Rust workspace, no iOS/Android projects, and no CI exist
-yet. There are no build, lint, or test commands to run.
+a set of subagents/skills (below), and `assets/` — graphics (icons, the animated logo mark, the app
+icon) exported from the project's Quar Animator design file, which is the real UI source of truth;
+see `assets/README.md` and the `quar-design-source` skill before building any screen.
 
 When the first code lands (per `docs/SPRINTPLAN.md`, starting with S0 "Foundations"), update this
 file with the actual workspace layout and commands (`cargo test`, `cargo deny`, UniFFI binding
@@ -29,7 +31,9 @@ Until then, treat the PRD as the source of truth for scope, architecture, and ac
   (RFC vector testing, fuzzing, and cross-binding parity expectations), `ios-platform-security` and
   `android-platform-security` (the concrete Keychain/Secure Enclave, Android Keystore,
   `BiometricPrompt`/`LAContext`, `FLAG_SECURE`, clipboard, and camera APIs behind each shell's lock
-  and privacy requirements).
+  and privacy requirements), `quar-design-source` (the UI is designed in a Quar Animator project,
+  not invented in Swift/Kotlin — read it for layout/copy, and pull graphics from `assets/`, which is
+  exported from it, rather than hand-drawing icons or the logo mark).
 Read `docs/Ferrum Authenticator PRD.md` in full before planning or implementing any feature —
 summaries below are orientation, not a substitute.
 

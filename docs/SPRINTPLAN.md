@@ -12,8 +12,10 @@ own estimate.
 
 Available agents: `rust-core-engineer`, `ios-shell-engineer`, `android-shell-engineer`,
 `security-invariant-reviewer`. Available skills: `invariant-gates`, `vault-format`,
-`otp-rfc-conformance`, `ios-platform-security`, `android-platform-security`. Every sprint's exit
-criterion should be confirmed by running
+`otp-rfc-conformance`, `ios-platform-security`, `android-platform-security`, `quar-design-source`.
+Any sprint that touches shell UI should load `quar-design-source` and build from the matching
+artboard and from `assets/`, not from a freehand interpretation of the PRD's screen table. Every
+sprint's exit criterion should be confirmed by running
 `security-invariant-reviewer` over the sprint's diff before calling the sprint done — it's listed
 per sprint below but the rule is constant throughout.
 
@@ -127,7 +129,10 @@ onboarding ending on the empty code list).
 `security-invariant-reviewer` (I2 clipboard handling, I3 — confirm neither shell parses the QR
 payload itself beyond handing raw bytes to `ffi`, I8 partial).
 
-**Skills:** `invariant-gates`, `vault-format`, `ios-platform-security`, `android-platform-security`.
+**Skills:** `invariant-gates`, `vault-format`, `ios-platform-security`, `android-platform-security`,
+`quar-design-source` (the Onboarding animated mark, the Add account viewfinder-corners icon, and
+the Code list's copy icon all come from `assets/`, exported from the Quar design file — see that
+skill before drawing any of them by hand).
 
 **Kickoff prompt:**
 > Build the shell MVP flow on both platforms: onboarding (three steps: offline promise, app lock
@@ -162,7 +167,8 @@ clipboard expiry, appearance settings).
 `security-invariant-reviewer` (this sprint is the center of gravity for I2, I5, I8 — review
 thoroughly, not as a formality).
 
-**Skills:** `invariant-gates`, `ios-platform-security`, `android-platform-security`.
+**Skills:** `invariant-gates`, `ios-platform-security`, `android-platform-security`,
+`quar-design-source` (the Lock screen's animated mark and Face ID icon come from `assets/`).
 
 **Kickoff prompt:**
 > This sprint is where I2, I5, and I8 from the `invariant-gates` skill get built, not just checked —
@@ -236,7 +242,8 @@ handling, show-QR screen) → `security-invariant-reviewer` (I2 for show-QR's re
 requirement, I9 for the newly added import formats).
 
 **Skills:** `vault-format`, `otp-rfc-conformance`, `invariant-gates`, `android-platform-security`
-(the `FLAG_SECURE` detail for FR-OR-5's show-QR screen).
+(the `FLAG_SECURE` detail for FR-OR-5's show-QR screen), `quar-design-source` (the Import screen's
+download and exchange icons come from `assets/`).
 
 **Kickoff prompt:**
 > Use `rust-core-engineer` to add CXF 1.0 JSON import (TOTP only — CXF has no HOTP credential type,
@@ -276,7 +283,9 @@ About screen, offline-explanation page, the two remaining code-list polish items
 self-assessment).
 
 **Skills:** `otp-rfc-conformance`, `invariant-gates`, `vault-format`, `ios-platform-security`,
-`android-platform-security` (the accessibility-semantics patterns for FR-AX-1/FR-AX-2).
+`android-platform-security` (the accessibility-semantics patterns for FR-AX-1/FR-AX-2),
+`quar-design-source` (the About screen's version/licence rows and the app icon for store listings
+come from `assets/app-icon/`).
 
 **Kickoff prompt:**
 > This sprint has two independent tracks — run them in parallel. Track one, `rust-core-engineer`:
