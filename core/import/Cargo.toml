@@ -1,0 +1,12 @@
+[package]
+name = "import"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Third-party export format importers (Google Authenticator, Aegis, 2FAS, Ente, Proton, CXF 1.0). Stub crate — filled in a later sprint."
+
+[lib]
+name = "import"
+
+[dependencies]

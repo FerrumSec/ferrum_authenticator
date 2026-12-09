@@ -1,0 +1,25 @@
+[package]
+name = "ferrum-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "UniFFI interface surface for Ferrum Authenticator: the only typed API the iOS and Android shells call into the Rust core."
+
+[lib]
+# "lib"       — rlib, for native/host tests and for other Rust crates to depend on.
+# "staticlib" — for iOS, which links the core statically into the app binary.
+# "cdylib"    — for Android, which loads the core as a shared library via JNI,
+#               and for `uniffi-bindgen` itself to introspect at bindgen time.
+crate-type = ["lib", "staticlib", "cdylib"]
+name = "ferrum_ffi"
+
+[dependencies]
+# `cli` pulls in the bindgen machinery (clap, uniffi_bindgen) needed by the
+# `uniffi-bindgen` binary target below. No networking crate is pulled in by
+# any of uniffi's feature sets (see I1 — verified with `cargo tree`).
+uniffi = { version = "0.33", features = ["cli"] }
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"

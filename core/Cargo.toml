@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = [
+    "otp",
+    "uri",
+    "vault",
+    "crypto",
+    "import",
+    "ffi",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[profile.release]
+# Debug assertions and overflow checks stay off in release per normal Rust
+# defaults; nothing security-relevant depends on this profile beyond the
+# default optimizations.
+strip = true

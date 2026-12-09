@@ -1,0 +1,12 @@
+[package]
+name = "uri"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "otpauth:// URI parsing/writing and Google migration payload decoding. Stub crate — filled in sprint S1."
+
+[lib]
+name = "uri"
+
+[dependencies]

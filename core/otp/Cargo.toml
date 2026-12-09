@@ -1,0 +1,12 @@
+[package]
+name = "otp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "HOTP (RFC 4226) and TOTP (RFC 6238) code generation. Stub crate — filled in sprint S1."
+
+[lib]
+name = "otp"
+
+[dependencies]
