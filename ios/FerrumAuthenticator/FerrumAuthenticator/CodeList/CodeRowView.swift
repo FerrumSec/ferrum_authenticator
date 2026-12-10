@@ -26,6 +26,16 @@
 //  simpler trimmed-arc rendering (clearer under Reduce Motion, FR-AX-2)
 //  but matched its track color/width to the sampled values.
 //
+//  Sprint S6, FR-OR-2 through FR-OR-5: adds an explicit trailing chevron
+//  (`onShowDetail`) to open `EntryDetailView`, rather than making the
+//  whole row a `NavigationLink` — this row already owns two tap-sensitive
+//  affordances of its own (tap-to-reveal when masked, tap-to-copy), and a
+//  `NavigationLink` wrapping the entire row would compete with both for
+//  the same gesture (a `NavigationLink`'s row-wide tap target and a nested
+//  `.onTapGesture`/`Button` are a known SwiftUI conflict — whichever
+//  recognizer wins, the other stops working). A separate, small,
+//  independently-accessible tap target avoids that entirely.
+//
 
 import SwiftUI
 
@@ -36,6 +46,7 @@ struct CodeRowView: View {
     let periodSecs: UInt64?
     let hideUntilTapped: Bool
     let onCopy: () -> Void
+    var onShowDetail: (() -> Void)? = nil
 
     @State private var justCopied = false
     @State private var isRevealed = false
@@ -106,6 +117,16 @@ struct CodeRowView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Copy code")
+
+            if let onShowDetail {
+                Button(action: onShowDetail) {
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(FerrumTheme.labelText)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Account details")
+            }
         }
         .padding(14)
         .background(FerrumTheme.card, in: RoundedRectangle(cornerRadius: 16))
@@ -123,6 +144,9 @@ struct CodeRowView: View {
             } else {
                 copy()
             }
+        }
+        .accessibilityAction(named: "Account details") {
+            onShowDetail?()
         }
     }
 

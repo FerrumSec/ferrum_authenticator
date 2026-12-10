@@ -14,17 +14,30 @@
 //  poll, but a sub-200ms refresh loop is explicit over-engineering the task
 //  description rules out; see that file's own note on this tradeoff.
 //
+//  Sprint S6: adds the live `s3_search` field (FR-OR-1 — a pure in-memory
+//  filter, `EntrySearch`, over `session.entries`; no core call) and routes
+//  a tap on a row to `EntryDetailView` (FR-OR-2 through FR-OR-5's new
+//  screen — see that file's own header for which of its affordances are
+//  actually live this sprint vs. blocked on a missing core call). Also
+//  consumes `DeepLinkCoordinator`'s pending draft/error (FR-AC-7): once
+//  this view is on screen (i.e. the vault is unlocked), a tapped
+//  `otpauth://` link from another app pushes the exact same
+//  `AddAccountRoute.confirm` destination a QR scan does.
+//
 
 import SwiftUI
 
 struct CodeListView: View {
     @EnvironmentObject private var session: VaultSession
     @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var deepLink: DeepLinkCoordinator
 
     @State private var path = NavigationPath()
     @State private var showSettings = false
     @State private var codesByEntryID: [String: FfiCode] = [:]
     @State private var now = Date()
+    @State private var searchQuery = ""
+    @State private var deepLinkErrorMessage: String?
 
     private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -35,10 +48,15 @@ struct CodeListView: View {
                     emptyState
                 } else {
                     VStack(spacing: 0) {
+                        searchField
                         if showBackupBanner {
                             backupReminderBanner
                         }
-                        entryList
+                        if filteredEntries.isEmpty {
+                            noSearchResultsState
+                        } else {
+                            entryList
+                        }
                     }
                 }
             }
@@ -70,15 +88,30 @@ struct CodeListView: View {
                     ImportView()
                 }
             }
+            .navigationDestination(for: EntryDetailRoute.self) { route in
+                EntryDetailView(entryID: route.entryID, path: $path)
+            }
             .sheet(isPresented: $showSettings) {
                 SettingsView()
                     .environmentObject(session)
                     .environmentObject(settings)
             }
+            .alert(
+                "Couldn't add that account",
+                isPresented: .init(
+                    get: { deepLinkErrorMessage != nil },
+                    set: { if !$0 { deepLinkErrorMessage = nil } }
+                )
+            ) {
+                Button("OK") { deepLinkErrorMessage = nil }
+            } message: {
+                Text(deepLinkErrorMessage ?? "")
+            }
         }
         .onAppear {
             session.refreshEntries()
             refreshCodes()
+            consumePendingDeepLink()
         }
         .onChange(of: session.entries) { _, _ in
             refreshCodes()
@@ -87,12 +120,83 @@ struct CodeListView: View {
             now = date
             refreshCodes()
         }
+        .onChange(of: deepLink.pendingDraft) { _, _ in
+            consumePendingDeepLink()
+        }
+    }
+
+    // MARK: Deep links (FR-AC-7)
+
+    /// Pushes the same `AddAccountRoute.confirm` destination a QR scan
+    /// pushes, for whichever `otpauth://` link `DeepLinkCoordinator`
+    /// already parsed — called on appear (covers "the link arrived while
+    /// this view wasn't on screen yet, e.g. the vault was locked") and on
+    /// every change to `pendingDraft` (covers "the link arrived while this
+    /// view already was on screen"). Idempotent: consuming clears the
+    /// coordinator's state, so a given link is never pushed twice even if
+    /// both triggers fire for it.
+    private func consumePendingDeepLink() {
+        if let draft = deepLink.pendingDraft {
+            deepLink.consumePendingDraft()
+            path.append(AddAccountRoute.confirm(draft))
+        } else if let message = deepLink.pendingErrorMessage {
+            deepLink.consumePendingErrorMessage()
+            deepLinkErrorMessage = message
+        }
+    }
+
+    /// FR-OR-1: `session.entries` filtered by `searchQuery`, in-memory
+    /// only — see `EntrySearch`'s own header for why this needs no core
+    /// call. Entries already come back from `VaultHandle.listEntries`
+    /// ordered by their stored `sort`/`favorite` fields; this only removes
+    /// rows, it never reorders what's left (reordering is FR-OR-2, blocked
+    /// on a missing core call — see `EntryDetailView`'s header).
+    private var filteredEntries: [FfiEntry] {
+        EntrySearch.filter(session.entries, query: searchQuery)
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(FerrumTheme.labelText)
+            TextField("Search accounts", text: $searchQuery)
+                .foregroundStyle(FerrumTheme.titleText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .accessibilityLabel("Search accounts by issuer or account name")
+            if !searchQuery.isEmpty {
+                Button {
+                    searchQuery = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(FerrumTheme.labelText)
+                }
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(FerrumTheme.card, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(FerrumTheme.cardStroke, lineWidth: 1))
+        .padding([.horizontal, .top], 16)
+    }
+
+    private var noSearchResultsState: some View {
+        VStack(spacing: 8) {
+            Spacer()
+            Text("No accounts match \u{201c}\(searchQuery)\u{201d}")
+                .font(.subheadline)
+                .foregroundStyle(FerrumTheme.secondaryText)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+            Spacer()
+        }
     }
 
     private var entryList: some View {
         ScrollView {
             LazyVStack(spacing: 10) {
-                ForEach(session.entries, id: \.id) { entry in
+                ForEach(filteredEntries, id: \.id) { entry in
                     let code = codesByEntryID[entry.id]
                     CodeRowView(
                         entry: entry,
@@ -104,6 +208,9 @@ struct CodeListView: View {
                             if let code {
                                 ClipboardCopier.copy(code: code.code, expiryInterval: settings.clipboardExpiry.seconds)
                             }
+                        },
+                        onShowDetail: {
+                            path.append(EntryDetailRoute(entryID: entry.id))
                         }
                     )
                 }

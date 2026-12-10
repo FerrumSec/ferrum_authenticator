@@ -277,4 +277,88 @@ final class VaultSession: ObservableObject {
         try await reauthProvider.reauthenticate(reason: reason)
         return try action()
     }
+
+    // MARK: Sprint S6 — third-party importers and plaintext export
+    // (FR-IM-4, FR-IM-5, FR-EX-3)
+    //
+    // Same thin-forward-and-refresh shape as the S5 importers above. Every
+    // one of these calls takes already-decoded text (I3: this shell only
+    // reads raw file bytes and decodes them as UTF-8 before handing the
+    // string to the core — it never inspects the CXF/Aegis/2FAS/Proton
+    // JSON, or the Ente `otpauth://` list, itself).
+
+    /// FR-IM-4: imports a CXF 1.0 JSON export. HOTP-shaped credentials are
+    /// counted in the result's `skipped`, never silently dropped (CXF has
+    /// no HOTP credential type).
+    @discardableResult
+    func importCxf(text: String) throws -> FfiThirdPartyImportResult {
+        guard let handle else { throw VaultSessionError.notUnlocked }
+        let result = try handle.importCxf(text: text)
+        refreshEntries()
+        return result
+    }
+
+    /// FR-IM-5: imports an Aegis plaintext export. An encrypted export
+    /// throws `FfiVaultError.AegisEncrypted` before this session's state
+    /// changes at all.
+    @discardableResult
+    func importAegis(text: String) throws -> FfiThirdPartyImportResult {
+        guard let handle else { throw VaultSessionError.notUnlocked }
+        let result = try handle.importAegis(text: text)
+        refreshEntries()
+        return result
+    }
+
+    /// FR-IM-5: imports a 2FAS plaintext backup. An encrypted (password-
+    /// protected) backup throws `FfiVaultError.TwoFasEncrypted`.
+    @discardableResult
+    func importTwofas(text: String) throws -> FfiThirdPartyImportResult {
+        guard let handle else { throw VaultSessionError.notUnlocked }
+        let result = try handle.importTwofas(text: text)
+        refreshEntries()
+        return result
+    }
+
+    /// FR-IM-5: imports an Ente Auth plaintext export — the same
+    /// one-`otpauth://`-per-line shape as `importPlainOtpauthList`, so this
+    /// returns the same `FfiPlainListImportResult` (bad lines, not
+    /// warnings).
+    @discardableResult
+    func importEnte(text: String) throws -> FfiPlainListImportResult {
+        guard let handle else { throw VaultSessionError.notUnlocked }
+        let result = try handle.importEnte(text: text)
+        refreshEntries()
+        return result
+    }
+
+    /// FR-IM-5: imports a Proton Authenticator export. A password-protected
+    /// export throws `FfiVaultError.ProtonPasswordProtected`; a Steam Guard
+    /// entry is counted in `skipped` (non-RFC scheme).
+    @discardableResult
+    func importProton(text: String) throws -> FfiThirdPartyImportResult {
+        guard let handle else { throw VaultSessionError.notUnlocked }
+        let result = try handle.importProton(text: text)
+        refreshEntries()
+        return result
+    }
+
+    /// FR-EX-3: this handle's current entries as a plaintext `otpauth://`
+    /// list, one URI per line. **Not passphrase-protected** — the caller
+    /// (`PlainTextExportView`) is responsible for FR-LK-5's re-
+    /// authentication gate and the unprotected-file warning *before*
+    /// calling this, exactly as `exportToPassphrase` already documents for
+    /// itself. Read-only: never refreshes `entries`.
+    func exportOtpauthList() -> String {
+        guard let handle else { return "" }
+        return handle.exportOtpauthList()
+    }
+
+    /// FR-EX-3: this handle's current entries as a plaintext CXF 1.0 JSON
+    /// file. Same re-authentication/warning responsibility as
+    /// `exportOtpauthList` above. HOTP entries are excluded and counted in
+    /// `skippedHotp` (CXF has no HOTP credential type).
+    func exportCxf() -> FfiCxfExportResult {
+        guard let handle else { return FfiCxfExportResult(data: Data(), exported: 0, skippedHotp: 0) }
+        return handle.exportCxf()
+    }
 }

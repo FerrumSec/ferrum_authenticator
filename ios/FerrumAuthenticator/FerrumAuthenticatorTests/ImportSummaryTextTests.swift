@@ -71,4 +71,32 @@ final class ImportSummaryTextTests: XCTestCase {
     func testScanProgressFormatsNOfM() {
         XCTAssertEqual(ImportSummaryText.scanProgress(scannedCount: 2, batchSize: 5), "Scanned 2 of 5 codes")
     }
+
+    // MARK: Sprint S6 — third-party importers (FR-IM-4/FR-IM-5)
+
+    func testSkippedCredentialsCalloutIsNilWhenZero() {
+        XCTAssertNil(ImportSummaryText.skippedCredentialsCallout(count: 0, totalSeen: 5))
+    }
+
+    func testSkippedCredentialsCalloutSingularWording() {
+        XCTAssertEqual(
+            ImportSummaryText.skippedCredentialsCallout(count: 1, totalSeen: 3),
+            "1 of 3 credential was skipped."
+        )
+    }
+
+    func testSkippedCredentialsCalloutPluralWording() {
+        XCTAssertEqual(
+            ImportSummaryText.skippedCredentialsCallout(count: 2, totalSeen: 3),
+            "2 of 3 credentials were skipped."
+        )
+    }
+
+    func testSkippedItemDescriptionIncludesContextAndReason() {
+        let warning = FfiImportWarning(context: "Carol's HOTP", reason: "HOTP isn't supported by CXF")
+        XCTAssertEqual(
+            ImportSummaryText.skippedItemDescription(warning),
+            "Carol's HOTP: HOTP isn't supported by CXF"
+        )
+    }
 }

@@ -8,7 +8,14 @@
 //  authenticator apps, Credential Exchange file, Plain otpauth:// list —
 //  followed by a "Last import finished" result card and a footer caption.
 //
-//  Scope note: the live artboard has five source rows; this sprint only
+//  Sprint S6, FR-IM-4/FR-IM-5: adds the remaining two rows the live
+//  artboard always had — "Other authenticator apps" (Aegis/2FAS/Ente/
+//  Proton, one sub-picker, see `ThirdPartyImportView`'s own header note)
+//  and "Credential Exchange file" (CXF 1.0, `CxfImportView`) — in the live
+//  artboard's own order: vault file, Google Authenticator, other apps,
+//  CXF, plain list.
+//
+//  Scope note (S5, kept for history): the live artboard has five source rows; that sprint only
 //  covers three (FR-IM-1/2/3 — `.ferrumvault`, Google Authenticator,
 //  plain `otpauth://` list). "Other authenticator apps" (Aegis/2FAS/Ente/
 //  Proton, FR-IM-5) and "Credential Exchange file" (CXF 1.0, FR-IM-4) are
@@ -41,6 +48,8 @@ struct ImportOutcome: Equatable {
 private enum ImportRoute: Hashable {
     case ferrumVault
     case googleMigration
+    case otherApps
+    case cxf
     case plainList
 }
 
@@ -70,6 +79,22 @@ struct ImportView: View {
                             iconName: "GoogleAuthIcon",
                             title: "Google Authenticator",
                             subtitle: "Scan its export QR codes"
+                        )
+                    }
+
+                    NavigationLink(value: ImportRoute.otherApps) {
+                        ImportSourceRow(
+                            iconName: "DownloadIcon",
+                            title: "Other authenticator apps",
+                            subtitle: "Aegis, 2FAS, Ente Auth, Proton"
+                        )
+                    }
+
+                    NavigationLink(value: ImportRoute.cxf) {
+                        ImportSourceRow(
+                            iconName: "ExchangeIcon",
+                            title: "Credential Exchange file",
+                            subtitle: "CXF 1.0 JSON"
                         )
                     }
 
@@ -103,6 +128,14 @@ struct ImportView: View {
                     }
                 case .googleMigration:
                     GoogleMigrationImportView(path: $path) { outcome in
+                        lastOutcome = outcome
+                    }
+                case .otherApps:
+                    ThirdPartyImportView(path: $path) { outcome in
+                        lastOutcome = outcome
+                    }
+                case .cxf:
+                    CxfImportView(path: $path) { outcome in
                         lastOutcome = outcome
                     }
                 case .plainList:

@@ -29,6 +29,19 @@
 //  `min`/`got` are plain counts the core itself computed, not echoed input,
 //  so those two are kept.
 //
+//  Sprint S6: adds the third-party importers' own cases (FR-IM-4/FR-IM-5).
+//  `.CxfMalformed`/`.AegisMalformed`/`.TwoFasMalformed`/`.ProtonMalformed`
+//  each drop their `detail` string for the same reason `.Malformed` does —
+//  it echoes the picked file's own JSON text, which is exactly the "wrong
+//  file on the wrong row" case this sprint's task calls out (e.g. picking a
+//  `.ferrumvault` file on the Aegis row): the message must still be
+//  specific ("this doesn't look like an Aegis export"), just not built out
+//  of the file's own content. `.AegisEncrypted`/`.TwoFasEncrypted`/
+//  `.ProtonPasswordProtected` point the user at that app's own "export
+//  without encryption"/password-removal step, matching those three
+//  `VaultHandleProtocol` doc comments exactly (I4: no second KDF/cipher
+//  scheme added here to read them directly).
+//
 
 import Foundation
 
@@ -71,6 +84,22 @@ enum VaultFileErrorMessage {
             return "That QR code's export data isn't valid — try scanning it again."
         case .MigrationInvalidProtobuf:
             return "That QR code's export data couldn't be read — try scanning it again."
+        case .CxfMalformed:
+            return "This doesn't look like a Credential Exchange (CXF) file."
+        case .AegisMalformed:
+            return "This doesn't look like an Aegis export file."
+        case .AegisEncrypted:
+            return "This Aegis export is encrypted. In Aegis, export again and choose the option without encryption, then import that file."
+        case .TwoFasMalformed:
+            return "This doesn't look like a 2FAS backup file."
+        case .TwoFasEncrypted:
+            return "This 2FAS backup is password-protected. In 2FAS, create a backup without a password, then import that file."
+        case .ProtonMalformed:
+            return "This doesn't look like a Proton Authenticator export file."
+        case .ProtonUnsupportedVersion:
+            return "This Proton Authenticator export was made by a version Ferrum doesn't support yet."
+        case .ProtonPasswordProtected:
+            return "This Proton Authenticator export is password-protected. In Proton Authenticator, export again without a password, then import that file."
         }
     }
 }

@@ -51,4 +51,28 @@ enum ImportSummaryText {
         guard let batchSize, batchSize > 0 else { return nil }
         return "Scanned \(scannedCount) of \(batchSize) codes"
     }
+
+    // MARK: Sprint S6 — third-party importers (FR-IM-4/FR-IM-5)
+
+    /// The third-party importers' (`FfiThirdPartyImportResult`) own
+    /// skipped-credential callout — distinct wording from
+    /// `unsupportedCallout` above (that one is Google migration's
+    /// unsupported-*algorithm* case specifically) since here "skipped"
+    /// covers several reasons (HOTP in a CXF file, an unsupported algorithm,
+    /// a Steam Guard entry, …) — the per-item `skippedItemDescription`
+    /// below is what names the actual reason for each one; this is just the
+    /// "not buried" count callout alongside it.
+    static func skippedCredentialsCallout(count: Int, totalSeen: UInt32) -> String? {
+        guard count > 0 else { return nil }
+        let noun = count == 1 ? "credential" : "credentials"
+        return "\(count) of \(totalSeen) \(noun) \(count == 1 ? "was" : "were") skipped."
+    }
+
+    /// One skipped item's own row text — "<context>: <reason>". `context`
+    /// is always a safe label the core already vetted (an index or display
+    /// name, per `FfiImportWarning`'s own doc comment) — this never
+    /// receives a raw record or secret (invariant I2).
+    static func skippedItemDescription(_ warning: FfiImportWarning) -> String {
+        "\(warning.context): \(warning.reason)"
+    }
 }

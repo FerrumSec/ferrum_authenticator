@@ -22,12 +22,12 @@
 //  content (the passphrase fields, the Export button) is reachable at
 //  all. This is that mechanism's first real caller.
 //
-//  `s8`'s "Plain-text export" row (FR-EX-3: `otpauth://`/CXF, unprotected,
-//  re-auth + warning) is explicitly a later sprint (S6, per
-//  `docs/SPRINTPLAN.md`) — rendered here, disabled, for visual fidelity to
-//  the artboard, same precedent as `SettingsView`'s inert BACKUP/ABOUT
-//  rows for destinations earlier sprints hadn't built yet. A live button
-//  that led nowhere would be worse than a visibly inert one.
+//  Sprint S6, FR-EX-3: `s8`'s "Plain-text export" row is now wired up —
+//  tapping it presents `PlainTextExportView` as a sheet (its own
+//  re-authentication, its own distinctly-worded unprotected-file warning,
+//  its own `otpauth://`-list/CXF choice). A sheet rather than a push
+//  because this screen has no `NavigationPath` of its own to push onto
+//  (unlike the Import screen's sub-screens, which share one).
 //
 
 import SwiftUI
@@ -52,6 +52,7 @@ struct ExportView: View {
     @State private var exportedData: Data?
     @State private var showFileExporter = false
     @State private var saveConfirmationMessage: String?
+    @State private var showPlainTextExport = false
 
     @FocusState private var focusedField: Field?
     private enum Field { case passphrase, repeatPassphrase }
@@ -79,6 +80,10 @@ struct ExportView: View {
             defaultFilename: "ferrum-backup.ferrumvault",
             onCompletion: handleSaveCompletion
         )
+        .sheet(isPresented: $showPlainTextExport) {
+            PlainTextExportView()
+                .environmentObject(session)
+        }
     }
 
     // MARK: Re-authentication gate (FR-LK-5)
@@ -164,10 +169,14 @@ struct ExportView: View {
                 .buttonStyle(FerrumPrimaryButtonStyle())
                 .disabled(isExporting || session.entries.isEmpty)
 
-                // FR-EX-3 (plain-text export) is S6 scope — see file header.
-                Text("Plain-text export")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(FerrumTheme.secondaryText.opacity(0.5))
+                Button {
+                    showPlainTextExport = true
+                } label: {
+                    Text("Plain-text export")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(FerrumTheme.secondaryText)
+                }
+                .disabled(session.entries.isEmpty)
             }
             .padding()
         }

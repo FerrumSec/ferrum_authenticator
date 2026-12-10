@@ -40,6 +40,7 @@ struct FerrumAuthenticatorApp: App {
     @StateObject private var session: VaultSession
     @StateObject private var settings: AppSettings
     @StateObject private var lockCoordinator: AppLockCoordinator
+    @StateObject private var deepLinkCoordinator = DeepLinkCoordinator()
 
     init() {
         let session = VaultSession()
@@ -57,6 +58,16 @@ struct FerrumAuthenticatorApp: App {
                 .environmentObject(session)
                 .environmentObject(settings)
                 .environmentObject(lockCoordinator)
+                .environmentObject(deepLinkCoordinator)
+                // FR-AC-7: iOS delivers a tapped `otpauth://` link (Safari,
+                // Mail, …) here once the app is registered for that scheme
+                // (`Info.plist`'s `CFBundleURLTypes`) — routed through the
+                // same `parseOtpauth`/Confirm-entry path a QR scan uses, via
+                // `DeepLinkCoordinator` (see its own header note for why a
+                // shared piece of state, not a direct push, is needed here).
+                .onOpenURL { url in
+                    deepLinkCoordinator.handle(url: url)
+                }
         }
     }
 }

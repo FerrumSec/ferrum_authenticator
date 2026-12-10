@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	Sprint S6, FR-AC-7: switched from GENERATE_INFOPLIST_FILE = YES (every
+	key below was previously an INFOPLIST_KEY_* build setting, see the S3
+	note that approach still carries in `FerrumVaultDocument.swift` for why
+	it was fine until now) to a real Info.plist, because registering this
+	app as a handler for the `otpauth://` scheme (`CFBundleURLTypes`, an
+	array of dictionaries) has no INFOPLIST_KEY_* equivalent — Apple's
+	build-setting-driven Info.plist generation only covers a fixed list of
+	flat/scalar keys. Every key below that previously lived in a build
+	setting is reproduced here unchanged; nothing else about the app's
+	Info.plist content changes.
+	-->
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+	</dict>
+	<key>UILaunchScreen</key>
+	<dict/>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Ferrum needs the camera to scan QR codes when adding an account. Frames are processed on this device and never saved or sent anywhere.</string>
+	<!--
+	FR-AC-7: registers Ferrum as a handler for `otpauth://` links so
+	tapping one in another app (Mail, Safari, a password manager, …)
+	delivers it to `DeepLinkCoordinator` via SwiftUI's `.onOpenURL` —
+	routed through the exact same `parseOtpauth`/Confirm-entry path a QR
+	scan uses (see that file's own header note).
+	-->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.funwayhq.FerrumAuthenticator.otpauth</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>otpauth</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>
