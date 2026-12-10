@@ -61,6 +61,11 @@ struct CodeRowView: View {
     var nextCode: FfiCode? = nil
     let onCopy: () -> Void
     var onShowDetail: (() -> Void)? = nil
+    /// FR-AC-4: `CodeListView`'s "generate new code" action for an HOTP
+    /// entry — `nil` for a TOTP entry (that row never renders the
+    /// button at all; see `HotpGenerateControl.isEnabled`), same
+    /// optional-closure shape as `onShowDetail` above.
+    var onGenerateHotpCode: (() -> Void)? = nil
     /// `nil` while a search filter is active — `CodeListView` disables
     /// reordering by search-filtered subset entirely (see that file's own
     /// header note on why), and that rule applies here identically,
@@ -102,6 +107,19 @@ struct CodeRowView: View {
         .accessibilityAction(named: "Account details") {
             onShowDetail?()
         }
+        // FR-AC-4/FR-AX-1: the VoiceOver-accessible equivalent of the
+        // visible generate button below — this whole row is one
+        // `accessibilityElement(children: .ignore)`, so a nested
+        // `Button`'s own label alone would never be independently
+        // reachable, exactly like "Copy code"/"Account details" above.
+        // Only registered when the button itself would actually be
+        // shown and usable (see `trailingControls`' identical gate), so
+        // VoiceOver never advertises an action that would silently do
+        // nothing.
+        .accessibilityGenerateHotpAction(
+            isEnabled: HotpGenerateControl.isEnabled(otpType: entry.otpType, isMasked: isMasked),
+            action: onGenerateHotpCode
+        )
         // Sprint S7, FR-OR-2/FR-AX-1: the VoiceOver-accessible alternative
         // to the drag-to-reorder gesture above — a drag cannot be
         // triggered by VoiceOver's touch passthrough at all, so without
@@ -216,6 +234,24 @@ struct CodeRowView: View {
             if !isMasked, let secondsRemaining, let periodSecs, periodSecs > 0 {
                 CountdownRing(fraction: Double(secondsRemaining) / Double(periodSecs))
                     .frame(width: 20, height: 20)
+            }
+
+            // FR-AC-4: HOTP's "generate new code" action — never shown
+            // for a TOTP entry (`HotpGenerateControl.isApplicable`) and
+            // never while masked (FR-CD-3's "hide codes until tapped"),
+            // matching `CountdownRing`'s own `!isMasked` guard just
+            // above: nothing that could reveal a code's existence or
+            // behavior is shown before the normal reveal tap. A distinct
+            // `arrow.clockwise` glyph, not the copy icon, so the two
+            // actions stay clearly separate.
+            if let onGenerateHotpCode, HotpGenerateControl.isEnabled(otpType: entry.otpType, isMasked: isMasked) {
+                Button(action: onGenerateHotpCode) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(FerrumTheme.accent)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Generate new code")
             }
 
             Button(action: copy) {
@@ -365,6 +401,19 @@ private extension View {
             self
                 .accessibilityAction(named: "Move up") { onMove(.up) }
                 .accessibilityAction(named: "Move down") { onMove(.down) }
+        } else {
+            self
+        }
+    }
+
+    /// FR-AC-4: registers the "Generate new code" VoiceOver custom action
+    /// only when the visible button would actually be shown and usable
+    /// (see `CodeRowView.body`'s call site) — same reasoning as
+    /// `accessibilityMoveActions` above.
+    @ViewBuilder
+    func accessibilityGenerateHotpAction(isEnabled: Bool, action: (() -> Void)?) -> some View {
+        if isEnabled, let action {
+            self.accessibilityAction(named: "Generate new code", action)
         } else {
             self
         }

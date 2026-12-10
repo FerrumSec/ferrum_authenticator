@@ -213,6 +213,29 @@ final class VaultSession: ObservableObject {
         return try handle.nextCode(entryId: entryId)
     }
 
+    /// FR-AC-4: generates `entryId`'s next HOTP code and **persists the
+    /// advanced counter** — the mutating counterpart to `currentCode`/
+    /// `nextCode` above, which only ever read. Unlike those two thin
+    /// forwards, this follows the `addEntry`/`setFavorite`/`updateEntry`
+    /// mutating-method pattern and calls `refreshEntries()` on success,
+    /// so `entry.counter` is current for every observer of `entries`
+    /// (`CodeListView`, `EntryDetailView`) right away, not just the one
+    /// code value this returns. Calling this on a TOTP entry throws
+    /// `FfiVaultError.NotApplicableForTotp` — callers are expected to
+    /// gate on `entry.otpType == .hotp` first (see `HotpGenerateControl`),
+    /// so this isn't expected to be hit in practice, but it still
+    /// propagates like any other `FfiVaultError` would (same thin-forward
+    /// shape as `currentCode`/`nextCode` — no mapping here; callers map
+    /// via `VaultSessionError.from(_:)`/`VaultFileErrorMessage`, same as
+    /// every other `FfiVaultError` catch site).
+    @discardableResult
+    func generateHotpCode(entryId: String) throws -> FfiCode {
+        guard let handle else { throw VaultSessionError.notUnlocked }
+        let code = try handle.generateHotpCode(entryId: entryId)
+        refreshEntries()
+        return code
+    }
+
     // MARK: Sprint S5 — export/import (FR-EX-1, FR-EX-2, FR-IM-1/2/3)
     //
     // Every call below is a thin forward to `VaultHandle`, matching

@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -29,6 +30,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +58,8 @@ import androidx.compose.ui.zIndex
 import com.ferrumsec.authenticator.ClipboardHelper
 import com.ferrumsec.authenticator.CodeAccessibility
 import com.ferrumsec.authenticator.EntryReorder
+import com.ferrumsec.authenticator.FfiErrorMessages
+import com.ferrumsec.authenticator.HotpGenerateGate
 import com.ferrumsec.authenticator.NextCodePreview
 import com.ferrumsec.authenticator.R
 import com.ferrumsec.authenticator.SettingsRepository
@@ -68,6 +72,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.ferrum_ffi.FfiEntry
 import uniffi.ferrum_ffi.FfiOtpType
+import uniffi.ferrum_ffi.FfiVaultException
 
 /**
  * Code list / home screen (FR-CD-1, FR-CD-2, FR-OR-1), matching the reference design's "3 Code
@@ -551,7 +556,23 @@ private fun CodeRow(
     hideUntilTapped: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val code = remember(entry.id, tick) {
+    val scope = rememberCoroutineScope()
+
+    // FR-AC-4: bumped after a successful `generateHotpCode` call so `code` below recomputes
+    // immediately, independent of the once-a-second `tick` -- a direct user action (tapping
+    // "generate new code") must show its result right away, not after waiting for the next tick
+    // like a passive background refresh would. Keyed by entry.id, same as `revealed` below, so a
+    // row doesn't inherit another row's nonce if entries are added/removed/reordered.
+    var regenerateNonce by remember(entry.id) { mutableIntStateOf(0) }
+
+    // Transient, user-visible failure from a "generate new code" tap (FR-AC-4 is a direct user
+    // action, unlike `currentCode`'s passive per-tick fetch above, so its failure must surface --
+    // not be silently swallowed by `runCatching { }.getOrNull()`). No dedicated Snackbar/Toast
+    // pattern exists anywhere in this codebase yet; this mirrors EntryDetailScreen's own
+    // `actionMessage` inline-banner treatment rather than inventing a new one for this one button.
+    var generateError by remember(entry.id) { mutableStateOf<String?>(null) }
+
+    val code = remember(entry.id, tick, regenerateNonce) {
         runCatching { vaultRepository.requireHandle().currentCode(entry.id) }.getOrNull()
     }
 
@@ -689,6 +710,17 @@ private fun CodeRow(
                     },
                 )
             }
+            // FR-AC-4: a transient, user-visible failure from the "generate new code" tap below
+            // -- not auto-dismissed, same as EntryDetailScreen's `actionMessage`, since a brief
+            // inline sentence next to the row it's about is clearer than timing its disappearance.
+            if (entry.otpType == FfiOtpType.HOTP && generateError != null) {
+                Text(
+                    text = generateError ?: "",
+                    color = FerrumColors.Danger,
+                    fontSize = 10.sp,
+                    modifier = Modifier.semantics { contentDescription = generateError ?: "" },
+                )
+            }
         }
 
         // PRD "Interaction rules": "Time left is shown as a number as well as a ring" — the
@@ -702,6 +734,41 @@ private fun CodeRow(
             val ringSecondsLeft = (secondsLeft ?: 0L).coerceIn(0, periodSecs)
             val fraction = ringSecondsLeft.toFloat() / periodSecs.toFloat()
             TimeLeftRing(fraction = fraction, modifier = Modifier.size(22.dp).padding(start = 8.dp))
+        } else if (entry.otpType == FfiOtpType.HOTP) {
+            // FR-AC-4: the counter-advance fix's user-facing trigger -- until now an HOTP entry's
+            // code was frozen forever since nothing ever called `generateHotpCode`. Hidden
+            // entirely (not just disabled) while the row is masked and not yet revealed
+            // ([HotpGenerateGate.canGenerateFromRow]'s own masking gate): FR-CD-3's hide-until-
+            // tapped mask must not gain a new way around it via this button.
+            val canGenerate = HotpGenerateGate.canGenerateFromRow(entry.otpType, hideUntilTapped, revealed)
+            if (canGenerate) {
+                IconButton(
+                    onClick = {
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                runCatching { vaultRepository.requireHandle().generateHotpCode(entry.id) }
+                            }
+                            result.onSuccess {
+                                generateError = null
+                                regenerateNonce += 1
+                            }.onFailure { error ->
+                                generateError = (error as? FfiVaultException)
+                                    ?.let { FfiErrorMessages.forVaultError(it) }
+                                    ?: "Couldn't generate a new code."
+                            }
+                        }
+                    },
+                    modifier = Modifier.semantics {
+                        contentDescription = "Generate new code for ${entry.issuer ?: entry.account}"
+                    },
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = null,
+                        tint = FerrumColors.TextSecondary,
+                    )
+                }
+            }
         }
 
         Spacer(modifier = Modifier.size(8.dp))

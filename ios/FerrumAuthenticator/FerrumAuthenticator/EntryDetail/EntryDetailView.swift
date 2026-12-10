@@ -185,9 +185,30 @@ struct EntryDetailView: View {
                     .foregroundStyle(FerrumTheme.labelText)
                     .accessibilityLabel(CodeFormatting.timeRemainingAccessibilityText(secondsRemaining: secondsRemaining))
             } else {
-                Text("Counter-based code")
-                    .font(.caption)
-                    .foregroundStyle(FerrumTheme.labelText)
+                // FR-AC-4: the core now exposes
+                // `VaultHandle.generateHotpCode(entryId:)`, which
+                // actually advances and persists this entry's counter
+                // (previously nothing ever did, so an HOTP code was
+                // frozen forever) — augment the static descriptor with
+                // the action that drives it, rather than leaving this an
+                // inert label.
+                HStack(spacing: 10) {
+                    Text("Counter-based code")
+                        .font(.caption)
+                        .foregroundStyle(FerrumTheme.labelText)
+                    Spacer(minLength: 0)
+                    Button(action: { generateHotpCode(entry) }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.clockwise")
+                            Text("Generate new code")
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(FerrumTheme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isPerformingAction || !HotpGenerateControl.isEnabled(otpType: entry.otpType, isMasked: false))
+                    .accessibilityLabel("Generate new code")
+                }
             }
         }
         .padding(20)
@@ -354,6 +375,29 @@ struct EntryDetailView: View {
         actionMessage = nil
         do {
             try session.setFavorite(id: entry.id, favorite: favorite)
+        } catch {
+            actionMessage = VaultSessionError.from(error).message
+        }
+        isPerformingAction = false
+    }
+
+    /// FR-AC-4: the code card's "generate new code" action for an HOTP
+    /// entry — the mutating counterpart to this screen's own
+    /// `refreshCode()` above, which only ever reads `currentCode`.
+    /// `VaultSession.generateHotpCode` persists the advanced counter and
+    /// refreshes `session.entries` itself (see that method's own doc
+    /// comment); `entry` here is a computed property over
+    /// `session.entries` (see `body`'s top), so `entry.counter` — and
+    /// therefore the Parameters row's "counter N" text — reflects the new
+    /// value automatically on the next body evaluation, with no separate
+    /// re-fetch needed. `code` is still updated directly below for the
+    /// same immediacy requirement `CodeRowView`'s own action has: the big
+    /// code display must not wait for the next 1-second `ticker` tick.
+    private func generateHotpCode(_ entry: FfiEntry) {
+        isPerformingAction = true
+        actionMessage = nil
+        do {
+            code = try session.generateHotpCode(entryId: entry.id)
         } catch {
             actionMessage = VaultSessionError.from(error).message
         }

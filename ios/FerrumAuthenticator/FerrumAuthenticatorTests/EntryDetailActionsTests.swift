@@ -53,6 +53,20 @@ final class EntryDetailActionsTests: XCTestCase {
         return try handle.addEntry(draft: draft)
     }
 
+    private func addSampleHotpEntry(
+        to handle: VaultHandle,
+        issuer: String? = "GitHub",
+        account: String = "alex-dev",
+        secretBase32: String = "JBSWY3DPEHPK3PXP",
+        startingCounter: UInt64 = 0
+    ) throws -> FfiEntry {
+        let draft = try validateManualEntry(
+            otpType: .hotp, issuer: issuer, account: account, secretBase32: secretBase32,
+            algorithm: .sha1, digits: 6, periodSecs: nil, counter: startingCounter
+        )
+        return try handle.addEntry(draft: draft)
+    }
+
     // MARK: FR-OR-3 — edit (update issuer/account/note)
 
     func testUpdateEntryChangesFieldsAndListEntriesReflectsIt() throws {
@@ -243,6 +257,104 @@ final class EntryDetailActionsTests: XCTestCase {
         )
 
         XCTAssertNil(handle.findDuplicate(draft: draft))
+    }
+
+    // MARK: FR-AC-4 — HOTP counter advance (generateHotpCode)
+    //
+    // Before this fix, nothing ever advanced an HOTP entry's counter —
+    // `currentCode` only reads it. These exercise the real
+    // `VaultHandle.generateHotpCode(entryId:)` the core added, the same
+    // "real round-trip against the actual `ffi` crate" pattern every
+    // other test above uses, for the identical reason documented at this
+    // file's own header and bottom: `VaultSession` has no seam to open
+    // its handle against a temp directory (its `unlock()` goes through
+    // real Keychain/Secure Enclave access, which the Simulator can't
+    // satisfy — see `VaultKeyStoreSecureEnclaveTests`'s own documented
+    // limitation), so the real behavior is proven directly against
+    // `VaultHandle` here, exactly like `testSetFavoriteTogglesAnd...`/
+    // `testUpdateEntryChangesFieldsAndListEntriesReflectsIt` above do for
+    // their own methods. `VaultSession.generateHotpCode` itself is a
+    // one-line forward-then-`refreshEntries()` over this same call,
+    // identical in shape to `setFavorite`/`updateEntry`'s own forwards —
+    // its one additional testable behavior beyond the thin forward (the
+    // `notUnlocked` guard) is covered directly below without needing a
+    // live unlock, since that guard fires before any Keychain access at
+    // all.
+
+    func testGenerateHotpCodeAdvancesAndPersistsTheCounter() throws {
+        let handle = try makeHandle()
+        let saved = try addSampleHotpEntry(to: handle, startingCounter: 0)
+        XCTAssertEqual(saved.counter, 0)
+
+        _ = try handle.generateHotpCode(entryId: saved.id)
+
+        let relisted = handle.listEntries().first { $0.id == saved.id }
+        XCTAssertEqual(relisted?.counter, 1, "generateHotpCode must advance and persist the counter")
+
+        // "Persisted," not just updated in memory: a fresh handle at the
+        // same path must see the advanced counter too, same proof shape
+        // as `testDeleteSurvivesAFreshHandleAtTheSamePath` above.
+        let path = try VaultPaths.vaultFileURL(applicationSupportDirectory: tempDirectory).path
+        let reopened = try VaultHandle(path: path, vaultKey: sampleVaultKey())
+        XCTAssertEqual(reopened.listEntries().first { $0.id == saved.id }?.counter, 1)
+    }
+
+    func testGenerateHotpCodeReturnsTheCodeForTheCounterItAdvancesFrom() throws {
+        // `generateHotpCode` must return the code for the counter value
+        // *before* advancing it (RFC 4226's "generate, then advance"),
+        // not the code for the already-advanced value — proven by
+        // comparing against `currentCode`'s own (non-mutating) read of
+        // the counter one step later: generating again from that same
+        // now-current counter must match what `currentCode` already saw.
+        let handle = try makeHandle()
+        let saved = try addSampleHotpEntry(to: handle, startingCounter: 0)
+
+        _ = try handle.generateHotpCode(entryId: saved.id) // counter 0 -> 1
+        let codeAtCounterOne = try handle.currentCode(entryId: saved.id) // reads counter 1, doesn't advance
+
+        let secondGenerated = try handle.generateHotpCode(entryId: saved.id) // counter 1 -> 2
+        XCTAssertEqual(
+            secondGenerated.code, codeAtCounterOne.code,
+            "generateHotpCode must return the code for the counter's value before advancing it"
+        )
+
+        let finalCounter = handle.listEntries().first { $0.id == saved.id }?.counter
+        XCTAssertEqual(finalCounter, 2)
+    }
+
+    func testGenerateHotpCodeOnATotpEntryThrowsNotApplicableForTotp() throws {
+        let handle = try makeHandle()
+        let saved = try addSampleEntry(to: handle) // TOTP, per this file's default helper
+
+        XCTAssertThrowsError(try handle.generateHotpCode(entryId: saved.id)) { error in
+            XCTAssertEqual(error as? FfiVaultError, .NotApplicableForTotp)
+        }
+
+        // Must never have mutated anything on the failed attempt.
+        XCTAssertNil(handle.listEntries().first { $0.id == saved.id }?.counter)
+    }
+
+    func testGenerateHotpCodeOnAnUnknownIdThrowsEntryNotFound() throws {
+        let handle = try makeHandle()
+        XCTAssertThrowsError(try handle.generateHotpCode(entryId: UUID().uuidString)) { error in
+            XCTAssertEqual(error as? FfiVaultError, .EntryNotFound)
+        }
+    }
+
+    /// `VaultSession.generateHotpCode`'s one behavior that doesn't need a
+    /// live unlock to exercise directly: the `notUnlocked` guard fires
+    /// before any Keychain/Secure Enclave access, exactly like every
+    /// other mutating method's identical guard (`addEntry`, `setFavorite`,
+    /// etc.) — a session that was never unlocked must throw rather than
+    /// touch a `nil` handle.
+    @MainActor
+    func testGenerateHotpCodeOnASessionThatWasNeverUnlockedThrowsNotUnlocked() {
+        let session = VaultSession(keyStore: VaultKeyStore(keyTagSuffix: "EntryDetailActionsTests.generateHotpCode.notUnlocked"))
+        XCTAssertFalse(session.isUnlocked)
+
+        XCTAssertThrowsError(try session.generateHotpCode(entryId: "irrelevant")) { error in
+            XCTAssertEqual(error as? VaultSessionError, .notUnlocked)
+        }
     }
 
     // MARK: VaultSession forwarding + FR-LK-5 re-authentication gating

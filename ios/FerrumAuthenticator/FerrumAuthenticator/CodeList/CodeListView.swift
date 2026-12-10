@@ -61,6 +61,15 @@ struct CodeListView: View {
     @State private var now = Date()
     @State private var searchQuery = ""
     @State private var deepLinkErrorMessage: String?
+    /// FR-AC-4: surfaces a failed "generate new code" tap (see
+    /// `generateHotpCode(for:)` below) — not expected in practice since
+    /// `CodeRowView` only shows that action for an HOTP entry, but a
+    /// direct user action still needs to show *something* on failure
+    /// rather than a silent `try?`, same reasoning as `EntryDetailView`'s
+    /// own `actionMessage`. Reuses this file's existing alert-driven
+    /// error-surfacing shape (see `deepLinkErrorMessage`'s alert below)
+    /// rather than inventing a new one.
+    @State private var hotpGenerateErrorMessage: String?
     @State private var displayOrder: [FfiEntry] = []
     @State private var draggedEntryID: String?
 
@@ -131,6 +140,17 @@ struct CodeListView: View {
                 Button("OK") { deepLinkErrorMessage = nil }
             } message: {
                 Text(deepLinkErrorMessage ?? "")
+            }
+            .alert(
+                "Couldn't generate a new code",
+                isPresented: .init(
+                    get: { hotpGenerateErrorMessage != nil },
+                    set: { if !$0 { hotpGenerateErrorMessage = nil } }
+                )
+            ) {
+                Button("OK") { hotpGenerateErrorMessage = nil }
+            } message: {
+                Text(hotpGenerateErrorMessage ?? "")
             }
         }
         .onAppear {
@@ -279,6 +299,9 @@ struct CodeListView: View {
                         },
                         onShowDetail: {
                             path.append(EntryDetailRoute(entryID: entry.id))
+                        },
+                        onGenerateHotpCode: {
+                            generateHotpCode(for: entry)
                         },
                         // Sprint S7, FR-OR-2/FR-AX-1: the VoiceOver
                         // alternative to the drag gesture below — `nil`
@@ -481,6 +504,27 @@ struct CodeListView: View {
         }
         codesByEntryID = updatedCurrent
         nextCodesByEntryID = updatedNext
+    }
+
+    /// FR-AC-4: `CodeRowView`'s "generate new code" action for an HOTP
+    /// entry. `VaultSession.generateHotpCode` already persists the
+    /// advanced counter and refreshes `session.entries` itself (see that
+    /// method's own doc comment) — this calls `refreshCodes()` right
+    /// after too, so `codesByEntryID` (and therefore what this row shows)
+    /// picks up the newly generated digits immediately rather than
+    /// waiting for the next 1-second `ticker` tick. A failure (expected
+    /// to be rare — `CodeRowView` only shows this action for an HOTP
+    /// entry, see `HotpGenerateControl`) surfaces the same fixed,
+    /// non-interpolated message every other `VaultSessionError` catch
+    /// site in this shell renders (I2), via `hotpGenerateErrorMessage`'s
+    /// alert above.
+    private func generateHotpCode(for entry: FfiEntry) {
+        do {
+            _ = try session.generateHotpCode(entryId: entry.id)
+            refreshCodes()
+        } catch {
+            hotpGenerateErrorMessage = VaultSessionError.from(error).message
+        }
     }
 
     private func secondsRemaining(for entry: FfiEntry, code: FfiCode?) -> Int? {

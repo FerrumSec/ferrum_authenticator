@@ -12,12 +12,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -51,6 +53,7 @@ import androidx.fragment.app.FragmentActivity
 import com.ferrumsec.authenticator.CodeAccessibility
 import com.ferrumsec.authenticator.EntryDetailActions
 import com.ferrumsec.authenticator.FfiErrorMessages
+import com.ferrumsec.authenticator.HotpGenerateGate
 import com.ferrumsec.authenticator.NextCodePreview
 import com.ferrumsec.authenticator.QrCodeGenerator
 import com.ferrumsec.authenticator.SensitiveActionAuth
@@ -130,7 +133,11 @@ fun EntryDetailScreen(
         }
 
         val title = entry.issuer?.takeIf { it.isNotEmpty() } ?: entry.account
-        val code = remember(entry.id, tick) {
+        // `refreshTrigger` (already bumped after edit/favourite/delete above) is included here too
+        // so a successful "generate new code" tap (FR-AC-4) shows its result immediately, the same
+        // way every other mutation on this screen already does, rather than waiting up to a
+        // second for the next ticker `tick`.
+        val code = remember(entry.id, tick, refreshTrigger) {
             runCatching { vaultRepository.requireHandle().currentCode(entry.id) }.getOrNull()
         }
 
@@ -188,7 +195,23 @@ fun EntryDetailScreen(
             Column(
                 modifier = Modifier.fillMaxSize().weight(1f).padding(horizontal = 20.dp).verticalScroll(rememberScrollState()),
             ) {
-                CodeCard(entry, code, nextCode)
+                CodeCard(
+                    entry = entry,
+                    code = code,
+                    nextCode = nextCode,
+                    onGenerateHotpCode = {
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    vaultRepository.requireHandle().generateHotpCode(entry.id)
+                                }
+                                refreshTrigger += 1
+                            } catch (e: FfiVaultException) {
+                                actionMessage = FfiErrorMessages.forVaultError(e)
+                            }
+                        }
+                    },
+                )
                 Spacer(modifier = Modifier.height(16.dp))
                 CopyButton(enabled = code != null) {
                     code?.let {
@@ -379,7 +402,12 @@ fun EntryDetailScreen(
 }
 
 @Composable
-private fun CodeCard(entry: FfiEntry, code: uniffi.ferrum_ffi.FfiCode?, nextCode: uniffi.ferrum_ffi.FfiCode? = null) {
+private fun CodeCard(
+    entry: FfiEntry,
+    code: uniffi.ferrum_ffi.FfiCode?,
+    nextCode: uniffi.ferrum_ffi.FfiCode? = null,
+    onGenerateHotpCode: () -> Unit = {},
+) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -452,6 +480,36 @@ private fun CodeCard(entry: FfiEntry, code: uniffi.ferrum_ffi.FfiCode?, nextCode
                     contentDescription = CodeAccessibility.COUNTER_BASED_CONTENT_DESCRIPTION
                 },
             )
+            // FR-AC-4: the counter-advance fix's user-facing trigger -- until now an HOTP entry's
+            // code was frozen forever since nothing ever called `generateHotpCode`. Entry detail
+            // has no hide-until-tapped mask (unlike the Code list's row), so
+            // [HotpGenerateGate.isApplicable] alone decides whether this is shown.
+            if (HotpGenerateGate.isApplicable(entry.otpType)) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onGenerateHotpCode)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "Generate new code for ${entry.issuer ?: entry.account}"
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = null,
+                        tint = FerrumColors.Accent,
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Generate new code",
+                        color = FerrumColors.Accent,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
         }
     }
 }
