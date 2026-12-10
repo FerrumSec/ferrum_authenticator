@@ -71,6 +71,16 @@ class FfiVaultErrorMessagesInstrumentedTest {
     }
 
     @Test
+    fun notApplicableForTotp_mapsToANonBlankFixedMessage() {
+        // FR-AC-4 (generateHotpCode): closes the `when (error)` branch newly required by
+        // `VaultHandle.generateHotpCode`'s `FfiVaultException.NotApplicableForTotp` — thrown only
+        // if shell code mistakenly calls it on a TOTP entry, but the mapper must still have a
+        // fixed, non-blank message for it rather than an unhandled branch.
+        val message = FfiErrorMessages.forVaultError(FfiVaultException.NotApplicableForTotp())
+        assertFalse(message.isBlank())
+    }
+
+    @Test
     fun protonPasswordProtected_namesProton_distinctFromProtonUnsupportedVersion() {
         val passwordMessage = FfiErrorMessages.forVaultError(FfiVaultException.ProtonPasswordProtected())
         val versionMessage = FfiErrorMessages.forVaultError(FfiVaultException.ProtonUnsupportedVersion(7UL))

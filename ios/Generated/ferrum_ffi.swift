@@ -735,6 +735,32 @@ public protocol VaultHandleProtocol: AnyObject, Sendable {
     func findDuplicate(draft: FfiEntryDraft)  -> FfiEntry?
     
     /**
+     * Generates the *next* HOTP code for the entry with id `entry_id` and
+     * **persists the advanced counter before returning** (FR-AC-4: "the
+     * counter survives an app kill straight after a code is shown" — by
+     * the time the returned code is on screen, the new counter must
+     * already be on disk, not just sitting in memory).
+     *
+     * This is the mutating counterpart to [`Self::current_code`] (which
+     * only *reads* `entry.counter` and never advances it) and to
+     * [`Self::next_code`] (which previews the *next* value for a TOTP
+     * entry without persisting anything) — calling this is how a shell
+     * says "show the next HOTP code and remember that it was shown".
+     *
+     * TOTP-only entries have no counter to advance: calling this on one
+     * returns [`FfiVaultError::NotApplicableForTotp`] rather than
+     * silently reusing the time-derived code, since a TOTP code is purely
+     * time-derived and has no "generate and advance" concept the way
+     * HOTP does.
+     *
+     * Follows the same lock-mutate-persist-rollback-on-failure pattern as
+     * [`Self::update_entry`]/[`Self::set_favorite`]: if persisting fails,
+     * the in-memory counter is rolled back to its previous value so it is
+     * never left ahead of what's actually on disk.
+     */
+    func generateHotpCode(entryId: String) throws  -> FfiCode
+    
+    /**
      * FR-EX-2's backup-reminder banner needs "has anything changed since
      * the last export" — the shell already tracks the last-export
      * timestamp itself (nothing here persists one), and already has each
@@ -1121,6 +1147,40 @@ open func findDuplicate(draft: FfiEntryDraft) -> FfiEntry?  {
     uniffi_ferrum_ffi_fn_method_vaulthandle_find_duplicate(
             self.uniffiCloneHandle(),
         FfiConverterTypeFfiEntryDraft_lower(draft),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Generates the *next* HOTP code for the entry with id `entry_id` and
+     * **persists the advanced counter before returning** (FR-AC-4: "the
+     * counter survives an app kill straight after a code is shown" — by
+     * the time the returned code is on screen, the new counter must
+     * already be on disk, not just sitting in memory).
+     *
+     * This is the mutating counterpart to [`Self::current_code`] (which
+     * only *reads* `entry.counter` and never advances it) and to
+     * [`Self::next_code`] (which previews the *next* value for a TOTP
+     * entry without persisting anything) — calling this is how a shell
+     * says "show the next HOTP code and remember that it was shown".
+     *
+     * TOTP-only entries have no counter to advance: calling this on one
+     * returns [`FfiVaultError::NotApplicableForTotp`] rather than
+     * silently reusing the time-derived code, since a TOTP code is purely
+     * time-derived and has no "generate and advance" concept the way
+     * HOTP does.
+     *
+     * Follows the same lock-mutate-persist-rollback-on-failure pattern as
+     * [`Self::update_entry`]/[`Self::set_favorite`]: if persisting fails,
+     * the in-memory counter is rolled back to its previous value so it is
+     * never left ahead of what's actually on disk.
+     */
+open func generateHotpCode(entryId: String)throws  -> FfiCode  {
+    return try  FfiConverterTypeFfiCode_lift(try rustCallWithError(FfiConverterTypeFfiVaultError_lift) {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_method_vaulthandle_generate_hotp_code(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(entryId),uniffiCallStatus
     )
 })
 }
@@ -2869,6 +2929,7 @@ enum FfiVaultError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError 
     case CodeGeneration(String
     )
     case NotApplicableForHotp
+    case NotApplicableForTotp
     case PassphraseTooShort(min: UInt32, got: UInt32
     )
     case MigrationMalformed(String
@@ -2951,41 +3012,42 @@ public struct FfiConverterTypeFfiVaultError: FfiConverterRustBuffer {
             try FfiConverterString.read(from: &buf)
             )
         case 13: return .NotApplicableForHotp
-        case 14: return .PassphraseTooShort(
+        case 14: return .NotApplicableForTotp
+        case 15: return .PassphraseTooShort(
             min: try FfiConverterUInt32.read(from: &buf), 
             got: try FfiConverterUInt32.read(from: &buf)
             )
-        case 15: return .MigrationMalformed(
+        case 16: return .MigrationMalformed(
             try FfiConverterString.read(from: &buf)
             )
-        case 16: return .MigrationWrongScheme(
+        case 17: return .MigrationWrongScheme(
             try FfiConverterString.read(from: &buf)
             )
-        case 17: return .MigrationMissingData
-        case 18: return .MigrationInvalidBase64(
+        case 18: return .MigrationMissingData
+        case 19: return .MigrationInvalidBase64(
             try FfiConverterString.read(from: &buf)
             )
-        case 19: return .MigrationInvalidProtobuf(
+        case 20: return .MigrationInvalidProtobuf(
             try FfiConverterString.read(from: &buf)
             )
-        case 20: return .CxfMalformed(
+        case 21: return .CxfMalformed(
             try FfiConverterString.read(from: &buf)
             )
-        case 21: return .AegisMalformed(
+        case 22: return .AegisMalformed(
             try FfiConverterString.read(from: &buf)
             )
-        case 22: return .AegisEncrypted
-        case 23: return .TwoFasMalformed(
+        case 23: return .AegisEncrypted
+        case 24: return .TwoFasMalformed(
             try FfiConverterString.read(from: &buf)
             )
-        case 24: return .TwoFasEncrypted
-        case 25: return .ProtonMalformed(
+        case 25: return .TwoFasEncrypted
+        case 26: return .ProtonMalformed(
             try FfiConverterString.read(from: &buf)
             )
-        case 26: return .ProtonUnsupportedVersion(
+        case 27: return .ProtonUnsupportedVersion(
             try FfiConverterUInt64.read(from: &buf)
             )
-        case 27: return .ProtonPasswordProtected
+        case 28: return .ProtonPasswordProtected
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -3058,71 +3120,75 @@ public struct FfiConverterTypeFfiVaultError: FfiConverterRustBuffer {
             writeInt(&buf, Int32(13))
         
         
-        case let .PassphraseTooShort(min,got):
+        case .NotApplicableForTotp:
             writeInt(&buf, Int32(14))
+        
+        
+        case let .PassphraseTooShort(min,got):
+            writeInt(&buf, Int32(15))
             FfiConverterUInt32.write(min, into: &buf)
             FfiConverterUInt32.write(got, into: &buf)
             
         
         case let .MigrationMalformed(v1):
-            writeInt(&buf, Int32(15))
-            FfiConverterString.write(v1, into: &buf)
-            
-        
-        case let .MigrationWrongScheme(v1):
             writeInt(&buf, Int32(16))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case .MigrationMissingData:
+        case let .MigrationWrongScheme(v1):
             writeInt(&buf, Int32(17))
-        
-        
-        case let .MigrationInvalidBase64(v1):
-            writeInt(&buf, Int32(18))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case let .MigrationInvalidProtobuf(v1):
+        case .MigrationMissingData:
+            writeInt(&buf, Int32(18))
+        
+        
+        case let .MigrationInvalidBase64(v1):
             writeInt(&buf, Int32(19))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case let .CxfMalformed(v1):
+        case let .MigrationInvalidProtobuf(v1):
             writeInt(&buf, Int32(20))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case let .AegisMalformed(v1):
+        case let .CxfMalformed(v1):
             writeInt(&buf, Int32(21))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case .AegisEncrypted:
+        case let .AegisMalformed(v1):
             writeInt(&buf, Int32(22))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case .AegisEncrypted:
+            writeInt(&buf, Int32(23))
         
         
         case let .TwoFasMalformed(v1):
-            writeInt(&buf, Int32(23))
+            writeInt(&buf, Int32(24))
             FfiConverterString.write(v1, into: &buf)
             
         
         case .TwoFasEncrypted:
-            writeInt(&buf, Int32(24))
+            writeInt(&buf, Int32(25))
         
         
         case let .ProtonMalformed(v1):
-            writeInt(&buf, Int32(25))
+            writeInt(&buf, Int32(26))
             FfiConverterString.write(v1, into: &buf)
             
         
         case let .ProtonUnsupportedVersion(v1):
-            writeInt(&buf, Int32(26))
+            writeInt(&buf, Int32(27))
             FfiConverterUInt64.write(v1, into: &buf)
             
         
         case .ProtonPasswordProtected:
-            writeInt(&buf, Int32(27))
+            writeInt(&buf, Int32(28))
         
         }
     }
@@ -3479,6 +3545,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ferrum_ffi_checksum_method_vaulthandle_find_duplicate() != 5638) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ferrum_ffi_checksum_method_vaulthandle_generate_hotp_code() != 1547) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ferrum_ffi_checksum_method_vaulthandle_has_changed_since() != 24608) {

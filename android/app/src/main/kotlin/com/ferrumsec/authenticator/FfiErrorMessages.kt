@@ -92,6 +92,11 @@ object FfiErrorMessages {
             // variant gets a fixed, non-interpolated message here regardless (I2) rather than an
             // unhandled branch or a raw error string.
             "This account doesn't support previewing the next code."
+        is FfiVaultException.NotApplicableForTotp ->
+            // FR-AC-4 (generateHotpCode): a TOTP code is purely time-derived and has no counter
+            // to advance, so this should only ever be thrown if shell code mistakenly calls
+            // generateHotpCode on a TOTP entry. Fixed, non-interpolated message regardless (I2).
+            "This account's code can't be regenerated this way."
         is FfiVaultException.PassphraseTooShort ->
             "Passphrase must be at least ${error.min} characters (currently ${error.got})."
         is FfiVaultException.MigrationMalformed ->

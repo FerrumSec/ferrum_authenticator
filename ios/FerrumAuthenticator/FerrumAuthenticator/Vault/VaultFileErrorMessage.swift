@@ -79,6 +79,13 @@ enum VaultFileErrorMessage {
             // isn't expected to surface in the UI — it's handled here only
             // to keep this switch exhaustive over `FfiVaultError`.
             return "That account doesn't have a time-based next code to show."
+        case .NotApplicableForTotp:
+            // `VaultHandle.generateHotpCode(entryId:)` throws this for a
+            // TOTP entry. Not expected to surface in the UI once the
+            // shell only calls it from an HOTP-specific action, but every
+            // `FfiVaultError` case gets a fixed, non-interpolated message
+            // here regardless (I2).
+            return "That account's code can't be regenerated this way."
         case .PassphraseTooShort(let min, let got):
             return "Passphrase must be at least \(min) characters — this one has \(got)."
         case .MigrationMalformed:

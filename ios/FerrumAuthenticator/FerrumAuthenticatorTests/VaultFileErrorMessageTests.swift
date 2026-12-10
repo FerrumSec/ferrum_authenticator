@@ -30,6 +30,7 @@ final class VaultFileErrorMessageTests: XCTestCase {
             .EntryNotFound,
             .CodeGeneration("codegen detail"),
             .NotApplicableForHotp,
+            .NotApplicableForTotp,
             .PassphraseTooShort(min: 12, got: 5),
             .MigrationMalformed("migration detail"),
             .MigrationWrongScheme("scheme detail"),

@@ -759,6 +759,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_find_duplicate(
     ): Int
+    external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_generate_hotp_code(
+    ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_has_changed_since(
     ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_import_aegis(
@@ -831,6 +833,8 @@ internal object UniffiLib {
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_export_to_passphrase(`ptr`: Long,`passphrase`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_find_duplicate(`ptr`: Long,`draft`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ferrum_ffi_fn_method_vaulthandle_generate_hotp_code(`ptr`: Long,`entryId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_has_changed_since(`ptr`: Long,`unixTime`: Long,uniffi_out_err: Pointer, 
     ): Byte
@@ -1026,6 +1030,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_find_duplicate() and 0xFFFF) != 5638) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_generate_hotp_code() and 0xFFFF) != 1547) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_has_changed_since() and 0xFFFF) != 24608) {
@@ -1606,6 +1613,32 @@ public interface VaultHandleInterface {
     fun `findDuplicate`(`draft`: FfiEntryDraft): FfiEntry?
     
     /**
+     * Generates the *next* HOTP code for the entry with id `entry_id` and
+     * **persists the advanced counter before returning** (FR-AC-4: "the
+     * counter survives an app kill straight after a code is shown" — by
+     * the time the returned code is on screen, the new counter must
+     * already be on disk, not just sitting in memory).
+     *
+     * This is the mutating counterpart to [`Self::current_code`] (which
+     * only *reads* `entry.counter` and never advances it) and to
+     * [`Self::next_code`] (which previews the *next* value for a TOTP
+     * entry without persisting anything) — calling this is how a shell
+     * says "show the next HOTP code and remember that it was shown".
+     *
+     * TOTP-only entries have no counter to advance: calling this on one
+     * returns [`FfiVaultError::NotApplicableForTotp`] rather than
+     * silently reusing the time-derived code, since a TOTP code is purely
+     * time-derived and has no "generate and advance" concept the way
+     * HOTP does.
+     *
+     * Follows the same lock-mutate-persist-rollback-on-failure pattern as
+     * [`Self::update_entry`]/[`Self::set_favorite`]: if persisting fails,
+     * the in-memory counter is rolled back to its previous value so it is
+     * never left ahead of what's actually on disk.
+     */
+    fun `generateHotpCode`(`entryId`: kotlin.String): FfiCode
+    
+    /**
      * FR-EX-2's backup-reminder banner needs "has anything changed since
      * the last export" — the shell already tracks the last-export
      * timestamp itself (nothing here persists one), and already has each
@@ -2082,6 +2115,45 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
         it,
         
         FfiConverterTypeFfiEntryDraft.lower(`draft`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Generates the *next* HOTP code for the entry with id `entry_id` and
+     * **persists the advanced counter before returning** (FR-AC-4: "the
+     * counter survives an app kill straight after a code is shown" — by
+     * the time the returned code is on screen, the new counter must
+     * already be on disk, not just sitting in memory).
+     *
+     * This is the mutating counterpart to [`Self::current_code`] (which
+     * only *reads* `entry.counter` and never advances it) and to
+     * [`Self::next_code`] (which previews the *next* value for a TOTP
+     * entry without persisting anything) — calling this is how a shell
+     * says "show the next HOTP code and remember that it was shown".
+     *
+     * TOTP-only entries have no counter to advance: calling this on one
+     * returns [`FfiVaultError::NotApplicableForTotp`] rather than
+     * silently reusing the time-derived code, since a TOTP code is purely
+     * time-derived and has no "generate and advance" concept the way
+     * HOTP does.
+     *
+     * Follows the same lock-mutate-persist-rollback-on-failure pattern as
+     * [`Self::update_entry`]/[`Self::set_favorite`]: if persisting fails,
+     * the in-memory counter is rolled back to its previous value so it is
+     * never left ahead of what's actually on disk.
+     */
+    @Throws(FfiVaultException::class)override fun `generateHotpCode`(`entryId`: kotlin.String): FfiCode {
+            return FfiConverterTypeFfiCode.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiVaultException) { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_generate_hotp_code(
+        it,
+        
+        FfiConverterString.lower(`entryId`),_status)
 }
     }
     )
@@ -3815,6 +3887,12 @@ sealed class FfiVaultException: kotlin.Exception() {
             get() = ""
     }
     
+    class NotApplicableForTotp(
+        ) : FfiVaultException() {
+        override val message
+            get() = ""
+    }
+    
     class PassphraseTooShort(
         
         val `min`: kotlin.UInt, 
@@ -3969,41 +4047,42 @@ public object FfiConverterTypeFfiVaultError : FfiConverterRustBuffer<FfiVaultExc
                 FfiConverterString.read(buf),
                 )
             13 -> FfiVaultException.NotApplicableForHotp()
-            14 -> FfiVaultException.PassphraseTooShort(
+            14 -> FfiVaultException.NotApplicableForTotp()
+            15 -> FfiVaultException.PassphraseTooShort(
                 FfiConverterUInt.read(buf),
                 FfiConverterUInt.read(buf),
                 )
-            15 -> FfiVaultException.MigrationMalformed(
+            16 -> FfiVaultException.MigrationMalformed(
                 FfiConverterString.read(buf),
                 )
-            16 -> FfiVaultException.MigrationWrongScheme(
+            17 -> FfiVaultException.MigrationWrongScheme(
                 FfiConverterString.read(buf),
                 )
-            17 -> FfiVaultException.MigrationMissingData()
-            18 -> FfiVaultException.MigrationInvalidBase64(
+            18 -> FfiVaultException.MigrationMissingData()
+            19 -> FfiVaultException.MigrationInvalidBase64(
                 FfiConverterString.read(buf),
                 )
-            19 -> FfiVaultException.MigrationInvalidProtobuf(
+            20 -> FfiVaultException.MigrationInvalidProtobuf(
                 FfiConverterString.read(buf),
                 )
-            20 -> FfiVaultException.CxfMalformed(
+            21 -> FfiVaultException.CxfMalformed(
                 FfiConverterString.read(buf),
                 )
-            21 -> FfiVaultException.AegisMalformed(
+            22 -> FfiVaultException.AegisMalformed(
                 FfiConverterString.read(buf),
                 )
-            22 -> FfiVaultException.AegisEncrypted()
-            23 -> FfiVaultException.TwoFasMalformed(
+            23 -> FfiVaultException.AegisEncrypted()
+            24 -> FfiVaultException.TwoFasMalformed(
                 FfiConverterString.read(buf),
                 )
-            24 -> FfiVaultException.TwoFasEncrypted()
-            25 -> FfiVaultException.ProtonMalformed(
+            25 -> FfiVaultException.TwoFasEncrypted()
+            26 -> FfiVaultException.ProtonMalformed(
                 FfiConverterString.read(buf),
                 )
-            26 -> FfiVaultException.ProtonUnsupportedVersion(
+            27 -> FfiVaultException.ProtonUnsupportedVersion(
                 FfiConverterULong.read(buf),
                 )
-            27 -> FfiVaultException.ProtonPasswordProtected()
+            28 -> FfiVaultException.ProtonPasswordProtected()
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
     }
@@ -4067,6 +4146,10 @@ public object FfiConverterTypeFfiVaultError : FfiConverterRustBuffer<FfiVaultExc
                 + FfiConverterString.allocationSize(value.v1)
             )
             is FfiVaultException.NotApplicableForHotp -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is FfiVaultException.NotApplicableForTotp -> (
                 // Add the size for the Int that specifies the variant plus the size needed for all fields
                 4UL
             )
@@ -4202,71 +4285,75 @@ public object FfiConverterTypeFfiVaultError : FfiConverterRustBuffer<FfiVaultExc
                 buf.putInt(13)
                 Unit
             }
-            is FfiVaultException.PassphraseTooShort -> {
+            is FfiVaultException.NotApplicableForTotp -> {
                 buf.putInt(14)
+                Unit
+            }
+            is FfiVaultException.PassphraseTooShort -> {
+                buf.putInt(15)
                 FfiConverterUInt.write(value.`min`, buf)
                 FfiConverterUInt.write(value.`got`, buf)
                 Unit
             }
             is FfiVaultException.MigrationMalformed -> {
-                buf.putInt(15)
-                FfiConverterString.write(value.v1, buf)
-                Unit
-            }
-            is FfiVaultException.MigrationWrongScheme -> {
                 buf.putInt(16)
                 FfiConverterString.write(value.v1, buf)
                 Unit
             }
-            is FfiVaultException.MigrationMissingData -> {
+            is FfiVaultException.MigrationWrongScheme -> {
                 buf.putInt(17)
-                Unit
-            }
-            is FfiVaultException.MigrationInvalidBase64 -> {
-                buf.putInt(18)
                 FfiConverterString.write(value.v1, buf)
                 Unit
             }
-            is FfiVaultException.MigrationInvalidProtobuf -> {
+            is FfiVaultException.MigrationMissingData -> {
+                buf.putInt(18)
+                Unit
+            }
+            is FfiVaultException.MigrationInvalidBase64 -> {
                 buf.putInt(19)
                 FfiConverterString.write(value.v1, buf)
                 Unit
             }
-            is FfiVaultException.CxfMalformed -> {
+            is FfiVaultException.MigrationInvalidProtobuf -> {
                 buf.putInt(20)
                 FfiConverterString.write(value.v1, buf)
                 Unit
             }
-            is FfiVaultException.AegisMalformed -> {
+            is FfiVaultException.CxfMalformed -> {
                 buf.putInt(21)
                 FfiConverterString.write(value.v1, buf)
                 Unit
             }
-            is FfiVaultException.AegisEncrypted -> {
+            is FfiVaultException.AegisMalformed -> {
                 buf.putInt(22)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is FfiVaultException.AegisEncrypted -> {
+                buf.putInt(23)
                 Unit
             }
             is FfiVaultException.TwoFasMalformed -> {
-                buf.putInt(23)
+                buf.putInt(24)
                 FfiConverterString.write(value.v1, buf)
                 Unit
             }
             is FfiVaultException.TwoFasEncrypted -> {
-                buf.putInt(24)
+                buf.putInt(25)
                 Unit
             }
             is FfiVaultException.ProtonMalformed -> {
-                buf.putInt(25)
+                buf.putInt(26)
                 FfiConverterString.write(value.v1, buf)
                 Unit
             }
             is FfiVaultException.ProtonUnsupportedVersion -> {
-                buf.putInt(26)
+                buf.putInt(27)
                 FfiConverterULong.write(value.v1, buf)
                 Unit
             }
             is FfiVaultException.ProtonPasswordProtected -> {
-                buf.putInt(27)
+                buf.putInt(28)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
