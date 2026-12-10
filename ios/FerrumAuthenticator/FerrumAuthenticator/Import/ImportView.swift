@@ -156,7 +156,7 @@ private struct ImportSourceRow: View {
     var body: some View {
         HStack(spacing: 16) {
             RoundedRectangle(cornerRadius: 10)
-                .fill(Color(hex: 0x141B24))
+                .fill(FerrumTheme.iconBadgeBackground)
                 .frame(width: 36, height: 36)
                 .overlay(
                     Image(iconName)

@@ -241,7 +241,7 @@ private struct AddAccountRow: View {
             // `s4_manual`/`s4_import`'s own icon container: a small
             // rounded square (`#141b24`) behind the glyph.
             RoundedRectangle(cornerRadius: 10)
-                .fill(Color(hex: 0x141B24))
+                .fill(FerrumTheme.iconBadgeBackground)
                 .frame(width: 36, height: 36)
                 .overlay(
                     Image(systemName: systemImage)

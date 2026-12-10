@@ -379,7 +379,7 @@ private struct CountdownRing: View {
     var body: some View {
         ZStack {
             Circle()
-                .stroke(Color(hex: 0x1D2A21), lineWidth: 3)
+                .stroke(FerrumTheme.trackBackground, lineWidth: 3)
             Circle()
                 .trim(from: 0, to: max(0, min(1, fraction)))
                 .stroke(FerrumTheme.accent, style: StrokeStyle(lineWidth: 3, lineCap: .round))

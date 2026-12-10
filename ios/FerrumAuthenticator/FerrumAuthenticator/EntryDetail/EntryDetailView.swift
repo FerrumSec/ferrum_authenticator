@@ -172,7 +172,7 @@ struct EntryDetailView: View {
             if entry.otpType == .totp, let secondsRemaining, let periodSecs = entry.periodSecs, periodSecs > 0 {
                 GeometryReader { geometry in
                     ZStack(alignment: .leading) {
-                        RoundedRectangle(cornerRadius: 2).fill(Color(hex: 0x1D2A21))
+                        RoundedRectangle(cornerRadius: 2).fill(FerrumTheme.trackBackground)
                         RoundedRectangle(cornerRadius: 2)
                             .fill(FerrumTheme.accent)
                             .frame(width: geometry.size.width * CGFloat(secondsRemaining) / CGFloat(periodSecs))
@@ -236,8 +236,8 @@ struct EntryDetailView: View {
             .foregroundStyle(FerrumTheme.accent)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 14)
-            .background(Color(hex: 0x0B2212), in: RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color(hex: 0x1C5A2A), lineWidth: 1))
+            .background(FerrumTheme.successBackground, in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(FerrumTheme.successBorder, lineWidth: 1))
         }
         .buttonStyle(.plain)
         .disabled(code == nil)

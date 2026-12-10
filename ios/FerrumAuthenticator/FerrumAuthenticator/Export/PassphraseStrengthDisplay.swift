@@ -14,10 +14,23 @@
 import SwiftUI
 
 struct PassphraseStrengthDisplay: Equatable {
+    /// Which `FerrumTheme` semantic color the caption uses. A token, not a
+    /// raw hex: light-mode support (see `FerrumTheme.swift`'s own header
+    /// note) made a fixed `UInt32` wrong here, since the old
+    /// `captionColorHex` baked in only the dark-mode hex and bypassed the
+    /// adaptive `Theme*.colorset` assets entirely — this struct is a pure,
+    /// testable model, so it holds the *semantic* choice and leaves
+    /// resolving it to a real, mode-aware `Color` to `captionColor` below.
+    enum Tone: Equatable {
+        case secondary
+        case warning
+        case accent
+    }
+
     let filledSegments: Int
     let totalSegments: Int
     let caption: String
-    let captionColorHex: UInt32
+    let captionTone: Tone
 
     static func display(for strength: FfiPassphraseStrength, passphraseLength: Int) -> PassphraseStrengthDisplay {
         let characterWord = passphraseLength == 1 ? "character" : "characters"
@@ -26,34 +39,40 @@ struct PassphraseStrengthDisplay: Equatable {
             return PassphraseStrengthDisplay(
                 filledSegments: 0, totalSegments: 4,
                 caption: "Too short, \(passphraseLength) \(characterWord)",
-                captionColorHex: 0x93A0B0 // secondaryText
+                captionTone: .secondary
             )
         case .weak:
             return PassphraseStrengthDisplay(
                 filledSegments: 1, totalSegments: 4,
                 caption: "Weak, \(passphraseLength) \(characterWord)",
-                captionColorHex: 0xFFD98A // warningText
+                captionTone: .warning
             )
         case .fair:
             return PassphraseStrengthDisplay(
                 filledSegments: 2, totalSegments: 4,
                 caption: "Fair, \(passphraseLength) \(characterWord)",
-                captionColorHex: 0xFFD98A // warningText
+                captionTone: .warning
             )
         case .good:
             return PassphraseStrengthDisplay(
                 filledSegments: 3, totalSegments: 4,
                 caption: "Good, \(passphraseLength) \(characterWord)",
-                captionColorHex: 0x6CF56A // accent
+                captionTone: .accent
             )
         case .strong:
             return PassphraseStrengthDisplay(
                 filledSegments: 4, totalSegments: 4,
                 caption: "Strong, \(passphraseLength) \(characterWord)",
-                captionColorHex: 0x6CF56A // accent
+                captionTone: .accent
             )
         }
     }
 
-    var captionColor: Color { Color(hex: captionColorHex) }
+    var captionColor: Color {
+        switch captionTone {
+        case .secondary: return FerrumTheme.secondaryText
+        case .warning: return FerrumTheme.warningText
+        case .accent: return FerrumTheme.accent
+        }
+    }
 }
