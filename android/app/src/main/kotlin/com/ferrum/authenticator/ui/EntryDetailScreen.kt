@@ -46,15 +46,20 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
-import com.ferrum.authenticator.EntryDetailCoreGap
+import com.ferrum.authenticator.EntryDetailActions
+import com.ferrum.authenticator.FfiErrorMessages
+import com.ferrum.authenticator.QrCodeGenerator
 import com.ferrum.authenticator.SensitiveActionAuth
 import com.ferrum.authenticator.SettingsRepository
 import com.ferrum.authenticator.VaultRepository
 import com.ferrum.authenticator.ui.theme.FerrumColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import uniffi.ferrum_ffi.FfiEntry
 import uniffi.ferrum_ffi.FfiOtpType
+import uniffi.ferrum_ffi.FfiVaultException
 
 /**
  * Entry detail (FR-OR-2 through FR-OR-5), matching the Quar design file's `s6` artboard ("6 Entry
@@ -63,14 +68,13 @@ import uniffi.ferrum_ffi.FfiOtpType
  * ("Show QR code" row, Parameters row), and "Delete account" with its "Deleting can lock you out
  * of <issuer>." warning underneath.
  *
- * **Core gap, built around rather than worked around:** editing, favoriting/reordering, deleting,
- * and showing a saved entry as a QR code all need a `VaultHandle` call that doesn't exist yet —
- * see [EntryDetailCoreGap]'s doc comment for exactly what's missing and why this screen doesn't
- * fake any of the four with local-only state. Every one of those four actions is still built up to
- * the missing call: its own re-authentication (FR-LK-5, for Show QR and Delete), its own
- * confirmation/warning/form UI, and then [EntryDetailCoreGap]'s specific message rather than a
- * silent no-op or a disabled control — so the UX this sprint asked for is in place and ready the
- * moment `core/ffi` gains the needed method.
+ * Editing, favouriting, deleting, and showing a saved entry as a QR code each call straight
+ * through to the matching `VaultHandle` method via [EntryDetailActions] —
+ * `updateEntry`/`setFavorite`/`deleteEntry`/`entryOtpauthUri` respectively — after their own
+ * confirmation/warning/form UI. Delete and Show QR both re-authenticate
+ * ([SensitiveActionAuth.authenticate], FR-LK-5) *before* their real call, via
+ * [EntryDetailActions.deleteEntry]/[EntryDetailActions.showQr]'s own "authenticate, then act"
+ * ordering, not just before the warning dialog.
  */
 @Composable
 fun EntryDetailScreen(
@@ -91,7 +95,11 @@ fun EntryDetailScreen(
         }
     }
 
-    val entry = remember(tick, entryId) {
+    // Bumped after any successful edit/favourite/delete so `entry` below recomputes immediately
+    // rather than waiting up to a second for the next ticker tick.
+    var refreshTrigger by remember { mutableStateOf(0) }
+
+    val entry = remember(tick, entryId, refreshTrigger) {
         if (vaultRepository.isOpen()) {
             vaultRepository.requireHandle().listEntries().firstOrNull { it.id == entryId }
         } else {
@@ -103,11 +111,15 @@ fun EntryDetailScreen(
     var showDeleteConfirmation by remember { mutableStateOf(false) }
     var actionMessage by remember { mutableStateOf<String?>(null) }
     var performingAction by remember { mutableStateOf(false) }
+    // I2: the otpauth URI is held only for as long as the Show-QR dialog is open to render one
+    // image from it — cleared the moment the dialog is dismissed, never logged, never cached
+    // anywhere else.
+    var qrUri by remember { mutableStateOf<String?>(null) }
 
     Surface(modifier = Modifier.fillMaxSize(), color = FerrumColors.Background) {
         if (entry == null) {
-            // The entry vanished out from under this screen (e.g. once delete actually exists, a
-            // fresh import's merge touching the same id) — pop rather than show a blank detail
+            // The entry vanished out from under this screen (this screen's own delete action, or
+            // a fresh import's merge touching the same id) — pop rather than show a blank detail
             // screen for an id that no longer resolves.
             androidx.compose.runtime.LaunchedEffect(Unit) { onBack() }
             return@Surface
@@ -182,7 +194,22 @@ fun EntryDetailScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 DetailsCard(
                     entry = entry,
-                    onToggleFavorite = { actionMessage = EntryDetailCoreGap.FAVORITE },
+                    onToggleFavorite = {
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    EntryDetailActions.setFavorite(
+                                        vaultRepository.requireHandle(),
+                                        entry.id,
+                                        !entry.favorite,
+                                    )
+                                }
+                                refreshTrigger += 1
+                            } catch (e: FfiVaultException) {
+                                actionMessage = FfiErrorMessages.forVaultError(e)
+                            }
+                        }
+                    },
                 )
 
                 Spacer(modifier = Modifier.height(24.dp))
@@ -194,12 +221,23 @@ fun EntryDetailScreen(
                     onShowQr = {
                         performingAction = true
                         scope.launch {
-                            val ok = SensitiveActionAuth.authenticate(
-                                activity,
-                                title = "Confirm it's you",
-                                subtitle = "Required to show this account as a QR code",
-                            )
-                            if (ok) actionMessage = EntryDetailCoreGap.SHOW_QR
+                            try {
+                                val uri = EntryDetailActions.showQr(
+                                    vaultRepository.requireHandle(),
+                                    entry.id,
+                                ) {
+                                    SensitiveActionAuth.authenticate(
+                                        activity,
+                                        title = "Confirm it's you",
+                                        subtitle = "Required to show this account as a QR code",
+                                    )
+                                }
+                                if (uri != null) {
+                                    qrUri = uri
+                                }
+                            } catch (e: FfiVaultException) {
+                                actionMessage = FfiErrorMessages.forVaultError(e)
+                            }
                             performingAction = false
                         }
                     },
@@ -233,11 +271,30 @@ fun EntryDetailScreen(
             EditEntryDialog(
                 entry = entry,
                 onDismiss = { showEditSheet = false },
-                onSave = {
+                onSave = { issuer, account, note ->
                     showEditSheet = false
-                    actionMessage = EntryDetailCoreGap.EDIT
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                EntryDetailActions.updateEntry(
+                                    vaultRepository.requireHandle(),
+                                    entry.id,
+                                    issuer,
+                                    account,
+                                    note,
+                                )
+                            }
+                            refreshTrigger += 1
+                        } catch (e: FfiVaultException) {
+                            actionMessage = FfiErrorMessages.forVaultError(e)
+                        }
+                    }
                 },
             )
+        }
+
+        if (qrUri != null) {
+            ShowQrDialog(uri = qrUri ?: "", onDismiss = { qrUri = null })
         }
 
         if (showDeleteConfirmation) {
@@ -259,12 +316,26 @@ fun EntryDetailScreen(
                             showDeleteConfirmation = false
                             performingAction = true
                             scope.launch {
-                                val ok = SensitiveActionAuth.authenticate(
-                                    activity,
-                                    title = "Confirm it's you",
-                                    subtitle = "Required to delete this account",
-                                )
-                                if (ok) actionMessage = EntryDetailCoreGap.DELETE
+                                try {
+                                    val deleted = EntryDetailActions.deleteEntry(
+                                        vaultRepository.requireHandle(),
+                                        entry.id,
+                                    ) {
+                                        SensitiveActionAuth.authenticate(
+                                            activity,
+                                            title = "Confirm it's you",
+                                            subtitle = "Required to delete this account",
+                                        )
+                                    }
+                                    if (deleted) {
+                                        // The entry is gone from a subsequent listEntries() —
+                                        // nothing left on this screen to show, so leave rather
+                                        // than wait for `entry == null`'s own pop-and-bail branch.
+                                        onBack()
+                                    }
+                                } catch (e: FfiVaultException) {
+                                    actionMessage = FfiErrorMessages.forVaultError(e)
+                                }
                                 performingAction = false
                             }
                         },
@@ -415,13 +486,16 @@ private fun HorizontalDivider() {
 
 /**
  * FR-OR-3's edit form: issuer, account, note — never the secret or the generated code, matching
- * the acceptance test literally. Attempts to save immediately on submit and reports
- * [EntryDetailCoreGap.EDIT], since `VaultHandle` has no update call yet (see this file's header) —
- * built as a real form rather than a disabled link so the field layout/validation shape is ready
- * the moment that call exists.
+ * the acceptance test literally. [onSave] hands the three edited values back to the caller, which
+ * is the one that actually calls [EntryDetailActions.updateEntry] — this dialog itself never
+ * touches `VaultHandle`.
  */
 @Composable
-private fun EditEntryDialog(entry: FfiEntry, onDismiss: () -> Unit, onSave: () -> Unit) {
+private fun EditEntryDialog(
+    entry: FfiEntry,
+    onDismiss: () -> Unit,
+    onSave: (issuer: String?, account: String, note: String?) -> Unit,
+) {
     var issuer by remember { mutableStateOf(entry.issuer ?: "") }
     var account by remember { mutableStateOf(entry.account) }
     var note by remember { mutableStateOf(entry.note ?: "") }
@@ -467,7 +541,12 @@ private fun EditEntryDialog(entry: FfiEntry, onDismiss: () -> Unit, onSave: () -
             }
         },
         confirmButton = {
-            TextButton(onClick = onSave) {
+            TextButton(
+                onClick = {
+                    onSave(issuer.takeIf { it.isNotBlank() }, account, note.takeIf { it.isNotBlank() })
+                },
+                enabled = account.isNotBlank(),
+            ) {
                 Text(text = "Save", color = FerrumColors.Accent, fontWeight = FontWeight.SemiBold)
             }
         },
@@ -486,3 +565,51 @@ private fun editFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedTextColor = FerrumColors.TextPrimary,
     unfocusedTextColor = FerrumColors.TextPrimary,
 )
+
+/**
+ * FR-OR-5: one entry's otpauth:// URI, rendered as a QR code entirely on-device ([QrCodeGenerator],
+ * ZXing). `FLAG_SECURE` is already set once on this single Activity's `Window` in
+ * `MainActivity.onCreate`, which covers every Compose destination it hosts including this
+ * dialog — no separate per-screen flag is needed (android-platform-security: "a single-Activity
+ * Compose app needs it set once at the Activity hosting all sensitive screens"). I2: [uri] is held
+ * by the caller only for as long as this dialog is open; [onDismiss] is the only way to close it,
+ * and the caller nulls its copy out right there — nothing outlives this dialog, and nothing here
+ * logs or otherwise persists it.
+ */
+@Composable
+private fun ShowQrDialog(uri: String, onDismiss: () -> Unit) {
+    val qrBitmap = remember(uri) { QrCodeGenerator.generate(uri) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = FerrumColors.Surface,
+        title = { Text(text = "Scan to add elsewhere", color = FerrumColors.TextPrimary) },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                androidx.compose.foundation.Image(
+                    bitmap = qrBitmap,
+                    contentDescription = "QR code to add this account in another authenticator app",
+                    modifier = Modifier
+                        .size(220.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(androidx.compose.ui.graphics.Color.White)
+                        .padding(12.dp),
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = "Anyone who scans this can generate codes for this account. Keep it private.",
+                    color = FerrumColors.TextSecondary,
+                    fontSize = 12.5.sp,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = "Done", color = FerrumColors.Accent, fontWeight = FontWeight.SemiBold)
+            }
+        },
+    )
+}

@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -30,12 +31,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -44,12 +49,18 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.ferrum.authenticator.ClipboardHelper
+import com.ferrum.authenticator.EntryReorder
 import com.ferrum.authenticator.R
 import com.ferrum.authenticator.SettingsRepository
 import com.ferrum.authenticator.VaultRepository
 import com.ferrum.authenticator.ui.theme.FerrumColors
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import uniffi.ferrum_ffi.FfiEntry
 import uniffi.ferrum_ffi.FfiOtpType
 
@@ -63,6 +74,15 @@ import uniffi.ferrum_ffi.FfiOtpType
  * new core call, since issuer/account are already in every [uniffi.ferrum_ffi.FfiEntry] this
  * screen lists. S5 added the "N accounts not backed up" banner (`s3_banner` in the design file)
  * that was deferred here — see [BackupBanner].
+ *
+ * S6 also adds drag-to-reorder (FR-OR-2, long-press a row then drag — there's no separate drag
+ * handle; the design file has no such glyph and `assets/README.md` is explicit that minor chrome
+ * like this isn't worth inventing an icon for). [entries] from [uniffi.ferrum_ffi.VaultHandle
+ * .listEntries] is rendered in the order it comes back, favourites-first and all — **this screen
+ * never re-sorts it**, per that method's own doc comment ("a shell should render what this
+ * returns as-is rather than re-sorting it"); a drop calls
+ * [uniffi.ferrum_ffi.VaultHandle.reorder] with the full resulting id order and nothing else
+ * changes it client-side.
  */
 @Composable
 fun CodeListScreen(
@@ -75,6 +95,7 @@ fun CodeListScreen(
     onOpenEntryDetail: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var tick by remember { mutableLongStateOf(0L) }
 
     LaunchedEffectOneSecondTicker { tick = it }
@@ -199,6 +220,22 @@ fun CodeListScreen(
             } else if (visibleEntries.isEmpty()) {
                 NoSearchResults(searchQuery)
             } else {
+                // FR-OR-2: drag-to-reorder only makes sense over the *full*, unfiltered order
+                // `listEntries()` returns — disabled while a search is narrowing what's shown,
+                // rather than silently reordering a subset in a way that would look wrong the
+                // moment the search is cleared.
+                val reorderEnabled = searchQuery.isBlank() && visibleEntries.size > 1
+
+                // The live drag order, optimistically updated as a row is dragged past others.
+                // Reset whenever the underlying (unfiltered) entry list actually changes content
+                // (add/delete/import, or a `reorder()` this screen itself just persisted) — not
+                // on every one-second code-refresh tick, since `entries`/`visibleEntries` are
+                // structurally equal (not just same reference) across ticks when nothing changed,
+                // so `remember` doesn't recompute this unless the order or membership really did.
+                var localOrder by remember(visibleEntries) { mutableStateOf(visibleEntries.map { it.id }) }
+                var draggingId by remember { mutableStateOf<String?>(null) }
+                var dragOffsetPx by remember { mutableStateOf(0f) }
+
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(
@@ -207,7 +244,16 @@ fun CodeListScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(visibleEntries, key = { it.id }) { entry ->
+                    itemsIndexed(localOrder, key = { _, id -> id }) { _, id ->
+                        val entry = visibleEntries.firstOrNull { it.id == id }
+                        if (entry == null) {
+                            // Shouldn't happen (localOrder is derived from visibleEntries' own
+                            // ids) but fail safe rather than crash this row if it ever does.
+                            return@itemsIndexed
+                        }
+                        val isDragging = draggingId == id
+                        var rowHeightPx by remember { mutableStateOf(0) }
+
                         CodeRow(
                             entry = entry,
                             highlighted = entry.id == highlightedEntryId,
@@ -222,6 +268,57 @@ fun CodeListScreen(
                             vaultRepository = vaultRepository,
                             tick = tick,
                             hideUntilTapped = settingsRepository.hideCodesUntilTapped,
+                            modifier = Modifier
+                                .animateItem()
+                                .zIndex(if (isDragging) 1f else 0f)
+                                .graphicsLayer { translationY = if (isDragging) dragOffsetPx else 0f }
+                                .onSizeChanged { rowHeightPx = it.height }
+                                .let { base ->
+                                    if (!reorderEnabled) {
+                                        base
+                                    } else {
+                                        base.pointerInput(id) {
+                                            detectDragGesturesAfterLongPress(
+                                                onDragStart = {
+                                                    draggingId = id
+                                                    dragOffsetPx = 0f
+                                                },
+                                                onDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    dragOffsetPx += dragAmount.y
+                                                    val heightPx = rowHeightPx
+                                                    if (heightPx <= 0) return@detectDragGesturesAfterLongPress
+                                                    val moveBy = (dragOffsetPx / heightPx).roundToInt()
+                                                    if (moveBy != 0) {
+                                                        val currentIndex = localOrder.indexOf(id)
+                                                        val targetIndex = (currentIndex + moveBy)
+                                                            .coerceIn(0, localOrder.lastIndex)
+                                                        if (targetIndex != currentIndex) {
+                                                            localOrder = EntryReorder.moved(localOrder, currentIndex, targetIndex)
+                                                            dragOffsetPx -= moveBy * heightPx
+                                                        }
+                                                    }
+                                                },
+                                                onDragEnd = {
+                                                    draggingId = null
+                                                    dragOffsetPx = 0f
+                                                    val finalOrder = localOrder
+                                                    scope.launch {
+                                                        if (vaultRepository.isOpen()) {
+                                                            withContext(Dispatchers.IO) {
+                                                                vaultRepository.requireHandle().reorder(finalOrder)
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                onDragCancel = {
+                                                    draggingId = null
+                                                    dragOffsetPx = 0f
+                                                },
+                                            )
+                                        }
+                                    }
+                                },
                         )
                     }
                 }
@@ -398,6 +495,7 @@ private fun CodeRow(
     vaultRepository: VaultRepository,
     tick: Long,
     hideUntilTapped: Boolean,
+    modifier: Modifier = Modifier,
 ) {
     val code = remember(entry.id, tick) {
         runCatching { vaultRepository.requireHandle().currentCode(entry.id) }.getOrNull()
@@ -442,7 +540,7 @@ private fun CodeRow(
     }
 
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(if (highlighted) FerrumColors.SurfaceVariant else FerrumColors.Surface)

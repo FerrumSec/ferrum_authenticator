@@ -7,9 +7,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.fragment.app.FragmentActivity
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -22,6 +27,7 @@ import com.ferrum.authenticator.ui.theme.FerrumTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.ferrum_ffi.FfiEntry
 import uniffi.ferrum_ffi.FfiParseException
 import uniffi.ferrum_ffi.FfiVaultException
 import uniffi.ferrum_ffi.parseOtpauth
@@ -246,43 +252,87 @@ fun FerrumApp(viewModel: AppViewModel) {
                         // than crash or fabricate a draft.
                         navController.navigateToCodeList()
                     } else {
+                        // FR-AC-6: a match found by `VaultHandle.findDuplicate` — non-null while
+                        // the "Keep both or Cancel" prompt is up. `findDuplicate`'s own result
+                        // (`FfiEntry`, which deliberately carries no `secret` — I2) is exactly what
+                        // this screen needs to describe the existing match without ever comparing
+                        // secrets itself (I3: the matching logic lives only in `core`).
+                        var duplicateMatch by remember(draft) { mutableStateOf<FfiEntry?>(null) }
+
+                        fun saveDraft() {
+                            scope.launch {
+                                try {
+                                    val saved = withContext(Dispatchers.IO) {
+                                        viewModel.vaultRepository.requireHandle().addEntry(draft)
+                                    }
+                                    viewModel.markAdded(saved.id)
+                                    navController.popBackStack(Routes.CODE_LIST, inclusive = false)
+                                } catch (e: FfiVaultException) {
+                                    // S3 has no dedicated error-toast component yet; surfacing
+                                    // nothing silently wrong here would violate FR-AC-5's
+                                    // "nothing is written until confirmed" only in the success
+                                    // direction, so at minimum this must not pretend to have
+                                    // saved. Left as a no-op retry point: the user stays on
+                                    // Confirm entry and can tap Save again.
+                                }
+                            }
+                        }
+
                         ConfirmEntryScreen(
                             draft = draft,
                             onCancel = {
                                 viewModel.clearPendingDraft()
                                 navController.popBackStack(Routes.CODE_LIST, inclusive = false)
                             },
-                            // FR-AC-6 (duplicate detection, "Keep both or Cancel" when a scanned/
-                            // typed/deep-linked entry's secret+issuer+account already match an
-                            // existing one) is NOT implemented here — see this sprint's final
-                            // report. `VaultHandle` has no method that can tell the shell "does
-                            // this draft duplicate an existing entry": `FfiEntry` deliberately
-                            // carries no `secret` (I2), so this screen cannot compare drafts
-                            // against the list itself, and `add_entry` performs no such check on
-                            // its own (unlike `merge_entries`, which the bulk importers use, and
-                            // which only silently counts a duplicate as "skipped" rather than
-                            // offering a choice). A core addition (e.g. a
-                            // `VaultHandle.findDuplicate(draft)` call) is needed before this can be
-                            // built without re-implementing `uri`'s otpauth-URI writing in Kotlin.
                             onSave = {
                                 scope.launch {
-                                    try {
-                                        val saved = withContext(Dispatchers.IO) {
-                                            viewModel.vaultRepository.requireHandle().addEntry(draft)
-                                        }
-                                        viewModel.markAdded(saved.id)
-                                        navController.popBackStack(Routes.CODE_LIST, inclusive = false)
-                                    } catch (e: FfiVaultException) {
-                                        // S3 has no dedicated error-toast component yet; surfacing
-                                        // nothing silently wrong here would violate FR-AC-5's
-                                        // "nothing is written until confirmed" only in the success
-                                        // direction, so at minimum this must not pretend to have
-                                        // saved. Left as a no-op retry point: the user stays on
-                                        // Confirm entry and can tap Save again.
+                                    val duplicate = withContext(Dispatchers.IO) {
+                                        viewModel.vaultRepository.requireHandle().findDuplicate(draft)
+                                    }
+                                    if (duplicate != null) {
+                                        // Neither silently added nor silently blocked (FR-AC-6) —
+                                        // the user decides via the dialog below.
+                                        duplicateMatch = duplicate
+                                    } else {
+                                        saveDraft()
                                     }
                                 }
                             },
                         )
+
+                        val duplicate = duplicateMatch
+                        if (duplicate != null) {
+                            AlertDialog(
+                                onDismissRequest = { duplicateMatch = null },
+                                containerColor = FerrumColors.Surface,
+                                title = { Text(text = "This account may already exist", color = FerrumColors.TextPrimary) },
+                                text = {
+                                    Text(
+                                        text = "An account for ${duplicate.issuer ?: duplicate.account} " +
+                                            "(${duplicate.account}) with the same setup key is already in your " +
+                                            "vault. Add it again anyway?",
+                                        color = FerrumColors.TextSecondary,
+                                    )
+                                },
+                                confirmButton = {
+                                    TextButton(onClick = {
+                                        duplicateMatch = null
+                                        saveDraft()
+                                    }) {
+                                        Text(text = "Keep both", color = FerrumColors.Accent, fontWeight = FontWeight.SemiBold)
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = {
+                                        duplicateMatch = null
+                                        viewModel.clearPendingDraft()
+                                        navController.popBackStack(Routes.CODE_LIST, inclusive = false)
+                                    }) {
+                                        Text(text = "Cancel", color = FerrumColors.TextSecondary)
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             }
