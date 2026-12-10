@@ -38,7 +38,7 @@ class ImportResultFormattingInstrumentedTest {
 
     @Test
     fun badLineDescription_namesTheLineNumberAndTheSpecificReason_notAGenericFailure() {
-        val line = FfiBadLine(lineNumber = 7u, text = "not-a-uri", reason = "missing the otpauth:// scheme")
+        val line = FfiBadLine(lineNumber = 7u, reason = "missing the otpauth:// scheme")
         assertEquals(
             "Line 7: missing the otpauth:// scheme",
             ImportResultFormatting.badLineDescription(line),
@@ -47,8 +47,8 @@ class ImportResultFormattingInstrumentedTest {
 
     @Test
     fun badLineDescription_distinctReasons_produceDistinctMessages() {
-        val a = FfiBadLine(1u, "x", "reason A")
-        val b = FfiBadLine(2u, "y", "reason B")
+        val a = FfiBadLine(1u, "reason A")
+        val b = FfiBadLine(2u, "reason B")
         val msgA = ImportResultFormatting.badLineDescription(a)
         val msgB = ImportResultFormatting.badLineDescription(b)
         assert(msgA != msgB) { "different bad lines must not collapse into the same displayed text" }

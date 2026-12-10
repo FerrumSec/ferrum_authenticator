@@ -979,17 +979,21 @@ public func FfiConverterTypeVaultHandle_lift(_ handle: UInt64) throws -> VaultHa
  * One line from a plain `otpauth://` list (FR-IM-3) that failed to parse,
  * with enough context for a result screen to show *why* — not just that
  * it failed. Mirrors `import::BadLine`.
+ *
+ * Deliberately carries no copy of the line's own text: see `BadLine`'s doc
+ * comment in `import::plain_list` for why a "bad" line can still contain a
+ * live, valid secret, and why that means this type must never surface one
+ * (invariant I2) — not even as an unused field a future screen might
+ * render without realizing what it's showing.
  */
 public struct FfiBadLine: Equatable, Hashable {
     public var lineNumber: UInt32
-    public var text: String
     public var reason: String
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(lineNumber: UInt32, text: String, reason: String) {
+    public init(lineNumber: UInt32, reason: String) {
         self.lineNumber = lineNumber
-        self.text = text
         self.reason = reason
     }
 
@@ -1010,14 +1014,12 @@ public struct FfiConverterTypeFfiBadLine: FfiConverterRustBuffer {
         return
             try FfiBadLine(
                 lineNumber: FfiConverterUInt32.read(from: &buf), 
-                text: FfiConverterString.read(from: &buf), 
                 reason: FfiConverterString.read(from: &buf)
         )
     }
 
     public static func write(_ value: FfiBadLine, into buf: inout [UInt8]) {
         FfiConverterUInt32.write(value.lineNumber, into: &buf)
-        FfiConverterString.write(value.text, into: &buf)
         FfiConverterString.write(value.reason, into: &buf)
     }
 }

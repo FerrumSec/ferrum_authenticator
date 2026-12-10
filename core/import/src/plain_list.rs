@@ -10,14 +10,19 @@ use uuid::Uuid;
 
 /// One line that failed to parse, with enough context to show the user
 /// why — not just that it failed.
+///
+/// Deliberately does **not** carry the line's own text: `uri::parse_otpauth`
+/// validates `secret` before `digits`/`algorithm`/`period`/`counter`, so a
+/// line can fail for one of those *later* reasons while its `secret=`
+/// value was already successfully decoded — i.e. a "bad" line can still
+/// contain a live, valid seed. Keeping only the line number and a reason
+/// means that seed can never ride across the FFI boundary (or onto a
+/// result screen) as a side effect of failing to import (invariant I2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BadLine {
     /// 1-based line number in the original text, matching how a shell's
     /// text view would count lines for display.
     pub line_number: usize,
-    /// The line's own text (trimmed), so the result screen can show it
-    /// alongside the reason.
-    pub text: String,
     /// `uri::UriError`'s message for why this line didn't parse.
     pub reason: String,
 }
@@ -83,7 +88,6 @@ pub fn parse_plain_otpauth_list(text: &str, unix_time: i64) -> PlainListBatch {
             Err(e) => {
                 bad_lines.push(BadLine {
                     line_number,
-                    text: line.to_string(),
                     reason: e.to_string(),
                 });
             }
@@ -132,7 +136,7 @@ otpauth://totp/B:bob@example.com?secret=JBSWY3DPEHPK3PXP";
         assert_eq!(batch.entries.len(), 2);
         assert_eq!(batch.bad_lines.len(), 1);
         assert_eq!(batch.bad_lines[0].line_number, 2);
-        assert_eq!(batch.bad_lines[0].text, "not a uri");
+        assert_eq!(batch.bad_lines[0].reason, uri::parse_otpauth("not a uri").unwrap_err().to_string());
     }
 
     #[test]
@@ -156,6 +160,19 @@ otpauth://totp/B:bob@example.com?secret=JBSWY3DPEHPK3PXP";
         let batch = parse_plain_otpauth_list("", 0);
         assert!(batch.entries.is_empty());
         assert!(batch.bad_lines.is_empty());
+    }
+
+    #[test]
+    fn a_bad_line_whose_secret_was_already_valid_never_carries_that_secret_in_its_reason() {
+        // `uri::parse_otpauth` decodes `secret` before validating `digits`,
+        // so this line fails on an out-of-range digit count *after* its
+        // secret was already successfully decoded. `BadLine` must not leak
+        // that secret anywhere — including inside `reason`'s text.
+        let text = "otpauth://totp/A:alice@example.com?secret=JBSWY3DPEHPK3PXP&digits=9";
+        let batch = parse_plain_otpauth_list(text, 0);
+        assert_eq!(batch.entries.len(), 0);
+        assert_eq!(batch.bad_lines.len(), 1);
+        assert!(!batch.bad_lines[0].reason.contains("JBSWY3DPEHPK3PXP"));
     }
 
     #[test]

@@ -108,11 +108,6 @@ struct PlainListImportView: View {
                                 Text(ImportSummaryText.badLineDescription(badLine))
                                     .font(.footnote.weight(.medium))
                                     .foregroundStyle(FerrumTheme.titleText)
-                                Text(badLine.text)
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(FerrumTheme.secondaryText)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
                             }
                             .padding(10)
                             .frame(maxWidth: .infinity, alignment: .leading)

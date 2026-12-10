@@ -56,7 +56,7 @@ final class ImportSummaryTextTests: XCTestCase {
     }
 
     func testBadLineDescriptionIncludesLineNumberAndReason() {
-        let badLine = FfiBadLine(lineNumber: 7, text: "not-a-uri", reason: "missing otpauth:// scheme")
+        let badLine = FfiBadLine(lineNumber: 7, reason: "missing otpauth:// scheme")
         XCTAssertEqual(ImportSummaryText.badLineDescription(badLine), "Line 7: missing otpauth:// scheme")
     }
 

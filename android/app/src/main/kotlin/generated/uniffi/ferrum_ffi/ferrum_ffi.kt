@@ -1837,11 +1837,15 @@ public object FfiConverterTypeVaultHandle: FfiConverter<VaultHandle, Long> {
  * One line from a plain `otpauth://` list (FR-IM-3) that failed to parse,
  * with enough context for a result screen to show *why* — not just that
  * it failed. Mirrors `import::BadLine`.
+ *
+ * Deliberately carries no copy of the line's own text: see `BadLine`'s doc
+ * comment in `import::plain_list` for why a "bad" line can still contain a
+ * live, valid secret, and why that means this type must never surface one
+ * (invariant I2) — not even as an unused field a future screen might
+ * render without realizing what it's showing.
  */
 data class FfiBadLine (
     var `lineNumber`: kotlin.UInt
-    , 
-    var `text`: kotlin.String
     , 
     var `reason`: kotlin.String
     
@@ -1862,19 +1866,16 @@ public object FfiConverterTypeFfiBadLine: FfiConverterRustBuffer<FfiBadLine> {
         return FfiBadLine(
             FfiConverterUInt.read(buf),
             FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
         )
     }
 
     override fun allocationSize(value: FfiBadLine) = (
             FfiConverterUInt.allocationSize(value.`lineNumber`) +
-            FfiConverterString.allocationSize(value.`text`) +
             FfiConverterString.allocationSize(value.`reason`)
     )
 
     override fun write(value: FfiBadLine, buf: ByteBuffer) {
             FfiConverterUInt.write(value.`lineNumber`, buf)
-            FfiConverterString.write(value.`text`, buf)
             FfiConverterString.write(value.`reason`, buf)
     }
 }

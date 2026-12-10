@@ -30,10 +30,15 @@ impl From<vault::MergeReport> for FfiMergeReport {
 /// One line from a plain `otpauth://` list (FR-IM-3) that failed to parse,
 /// with enough context for a result screen to show *why* — not just that
 /// it failed. Mirrors `import::BadLine`.
+///
+/// Deliberately carries no copy of the line's own text: see `BadLine`'s doc
+/// comment in `import::plain_list` for why a "bad" line can still contain a
+/// live, valid secret, and why that means this type must never surface one
+/// (invariant I2) — not even as an unused field a future screen might
+/// render without realizing what it's showing.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiBadLine {
     pub line_number: u32,
-    pub text: String,
     pub reason: String,
 }
 
@@ -41,7 +46,6 @@ impl From<import::BadLine> for FfiBadLine {
     fn from(b: import::BadLine) -> Self {
         FfiBadLine {
             line_number: b.line_number as u32,
-            text: b.text,
             reason: b.reason,
         }
     }
