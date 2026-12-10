@@ -1,7 +1,10 @@
 package com.ferrum.authenticator.ui
 
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
@@ -13,12 +16,15 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.ferrum.authenticator.AppViewModel
+import com.ferrum.authenticator.FfiErrorMessages
 import com.ferrum.authenticator.ui.theme.FerrumColors
 import com.ferrum.authenticator.ui.theme.FerrumTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.ferrum_ffi.FfiParseException
 import uniffi.ferrum_ffi.FfiVaultException
+import uniffi.ferrum_ffi.parseOtpauth
 
 /** Nav destinations — the subset of the PRD's nine screens built so far (S3's five plus S4's Lock/Settings). */
 private object Routes {
@@ -36,6 +42,11 @@ private object Routes {
     const val IMPORT = "import"
     const val IMPORT_GOOGLE_AUTH = "import/googleAuth"
     const val IMPORT_PLAIN_LIST = "import/plainList"
+    const val IMPORT_OTHER_APPS = "import/otherApps"
+    const val PLAINTEXT_EXPORT = "export/plaintext"
+    const val ENTRY_DETAIL = "entryDetail/{entryId}"
+
+    fun entryDetail(entryId: String) = "entryDetail/$entryId"
 }
 
 @Composable
@@ -51,6 +62,25 @@ fun FerrumApp(viewModel: AppViewModel) {
     LaunchedEffect(viewModel.isLocked) {
         if (viewModel.isLocked && viewModel.isOnboardingComplete()) {
             navController.navigate(Routes.LOCK) { popUpTo(0) { inclusive = true } }
+        }
+    }
+
+    // FR-AC-7: a deep link only ever reaches Confirm entry once the vault is actually unlocked
+    // (I8 — never navigate anything on top of the Lock screen before that), and only once per
+    // link (`clearPendingDeepLink`/`reportDeepLinkError` both null `pendingDeepLinkUri` out).
+    // `parseOtpauth` here is the exact same `core/ffi` call [ScanQrScreen] uses on a scanned
+    // string — this is "the same confirmation screen a scan uses," not a parallel path (I3: this
+    // effect never inspects the URI itself beyond handing it to that one call).
+    LaunchedEffect(viewModel.pendingDeepLinkUri, viewModel.isLocked) {
+        val uri = viewModel.pendingDeepLinkUri ?: return@LaunchedEffect
+        if (viewModel.isLocked) return@LaunchedEffect
+        try {
+            val draft = parseOtpauth(uri)
+            viewModel.setPendingDraftFrom(draft)
+            viewModel.clearPendingDeepLink()
+            navController.navigate(Routes.CONFIRM_ENTRY)
+        } catch (e: FfiParseException) {
+            viewModel.reportDeepLinkError(FfiErrorMessages.forParseError(e))
         }
     }
 
@@ -100,6 +130,20 @@ fun FerrumApp(viewModel: AppViewModel) {
                         onAddAccount = { navController.navigate(Routes.ADD_ACCOUNT) },
                         onSettings = { navController.navigate(Routes.SETTINGS) },
                         onExport = { navController.navigate(Routes.EXPORT) },
+                        onOpenEntryDetail = { entryId -> navController.navigate(Routes.entryDetail(entryId)) },
+                    )
+                }
+                composable(
+                    Routes.ENTRY_DETAIL,
+                    arguments = listOf(androidx.navigation.navArgument("entryId") { type = androidx.navigation.NavType.StringType }),
+                ) { backStackEntry ->
+                    val entryId = backStackEntry.arguments?.getString("entryId") ?: ""
+                    EntryDetailScreen(
+                        activity = activity,
+                        vaultRepository = viewModel.vaultRepository,
+                        settingsRepository = viewModel.settingsRepository,
+                        entryId = entryId,
+                        onBack = { navController.popBackStack() },
                     )
                 }
                 composable(Routes.SETTINGS) {
@@ -117,6 +161,15 @@ fun FerrumApp(viewModel: AppViewModel) {
                         settingsRepository = viewModel.settingsRepository,
                         onBack = { navController.popBackStack() },
                         onExported = { navController.popBackStack() },
+                        onPlaintextExport = { navController.navigate(Routes.PLAINTEXT_EXPORT) },
+                    )
+                }
+                composable(Routes.PLAINTEXT_EXPORT) {
+                    PlaintextExportScreen(
+                        activity = activity,
+                        vaultRepository = viewModel.vaultRepository,
+                        onBack = { navController.popBackStack() },
+                        onExported = { navController.popBackStack() },
                     )
                 }
                 composable(Routes.IMPORT) {
@@ -126,6 +179,7 @@ fun FerrumApp(viewModel: AppViewModel) {
                         onBack = { navController.popBackStack() },
                         onGoogleAuth = { navController.navigate(Routes.IMPORT_GOOGLE_AUTH) },
                         onPlainList = { navController.navigate(Routes.IMPORT_PLAIN_LIST) },
+                        onOtherApps = { navController.navigate(Routes.IMPORT_OTHER_APPS) },
                         onImported = { outcome -> viewModel.recordImportOutcome(outcome) },
                     )
                 }
@@ -141,6 +195,16 @@ fun FerrumApp(viewModel: AppViewModel) {
                 }
                 composable(Routes.IMPORT_PLAIN_LIST) {
                     ImportPlainListScreen(
+                        vaultRepository = viewModel.vaultRepository,
+                        onBack = { navController.popBackStack() },
+                        onDone = { outcome ->
+                            viewModel.recordImportOutcome(outcome)
+                            navController.popBackStack()
+                        },
+                    )
+                }
+                composable(Routes.IMPORT_OTHER_APPS) {
+                    ImportOtherAppsScreen(
                         vaultRepository = viewModel.vaultRepository,
                         onBack = { navController.popBackStack() },
                         onDone = { outcome ->
@@ -188,6 +252,18 @@ fun FerrumApp(viewModel: AppViewModel) {
                                 viewModel.clearPendingDraft()
                                 navController.popBackStack(Routes.CODE_LIST, inclusive = false)
                             },
+                            // FR-AC-6 (duplicate detection, "Keep both or Cancel" when a scanned/
+                            // typed/deep-linked entry's secret+issuer+account already match an
+                            // existing one) is NOT implemented here — see this sprint's final
+                            // report. `VaultHandle` has no method that can tell the shell "does
+                            // this draft duplicate an existing entry": `FfiEntry` deliberately
+                            // carries no `secret` (I2), so this screen cannot compare drafts
+                            // against the list itself, and `add_entry` performs no such check on
+                            // its own (unlike `merge_entries`, which the bulk importers use, and
+                            // which only silently counts a duplicate as "skipped" rather than
+                            // offering a choice). A core addition (e.g. a
+                            // `VaultHandle.findDuplicate(draft)` call) is needed before this can be
+                            // built without re-implementing `uri`'s otpauth-URI writing in Kotlin.
                             onSave = {
                                 scope.launch {
                                     try {
@@ -209,6 +285,27 @@ fun FerrumApp(viewModel: AppViewModel) {
                         )
                     }
                 }
+            }
+
+            // FR-AC-7: a deep link that didn't parse (wrong scheme, malformed, unsupported type,
+            // etc.) shows the same specific, fixed-string message a failed scan would
+            // ([FfiErrorMessages.forParseError], never the raw link text — I2) rather than
+            // silently doing nothing or crashing. Floats over whichever screen is currently shown
+            // (there's no scan-screen context to render it inline into, unlike ScanQrScreen's own
+            // in-line error text).
+            val deepLinkError = viewModel.deepLinkError
+            if (deepLinkError != null) {
+                AlertDialog(
+                    onDismissRequest = { viewModel.dismissDeepLinkError() },
+                    containerColor = FerrumColors.Surface,
+                    title = { Text(text = "Couldn't add this account", color = FerrumColors.TextPrimary) },
+                    text = { Text(text = deepLinkError, color = FerrumColors.TextSecondary) },
+                    confirmButton = {
+                        TextButton(onClick = { viewModel.dismissDeepLinkError() }) {
+                            Text(text = "OK", color = FerrumColors.Accent, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+                        }
+                    },
+                )
             }
         }
     }

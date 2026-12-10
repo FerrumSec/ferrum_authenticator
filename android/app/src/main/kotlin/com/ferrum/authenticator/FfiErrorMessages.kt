@@ -97,5 +97,23 @@ object FfiErrorMessages {
             "This QR code's export data isn't valid."
         is FfiVaultException.MigrationInvalidProtobuf ->
             "This QR code's export data couldn't be read."
+
+        // ---- S6: CXF/Aegis/2FAS/Proton import, same non-interpolation discipline ------------
+        is FfiVaultException.CxfMalformed ->
+            "This isn't a valid Credential Exchange (CXF) file."
+        is FfiVaultException.AegisMalformed ->
+            "This isn't a valid Aegis export file."
+        is FfiVaultException.AegisEncrypted ->
+            "This Aegis export is encrypted. In Aegis, export again using its \"export without encryption\" option."
+        is FfiVaultException.TwoFasMalformed ->
+            "This isn't a valid 2FAS backup file."
+        is FfiVaultException.TwoFasEncrypted ->
+            "This 2FAS backup is password-protected. In 2FAS, export again using its \"export without password\" option."
+        is FfiVaultException.ProtonMalformed ->
+            "This isn't a valid Proton Authenticator export file."
+        is FfiVaultException.ProtonUnsupportedVersion ->
+            "This Proton Authenticator export was made by a version this app doesn't understand yet."
+        is FfiVaultException.ProtonPasswordProtected ->
+            "This Proton Authenticator export is password-protected. Export again without a password."
     }
 }

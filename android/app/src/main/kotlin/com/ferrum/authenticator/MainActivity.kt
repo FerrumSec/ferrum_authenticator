@@ -1,5 +1,6 @@
 package com.ferrum.authenticator
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.compose.setContent
@@ -33,9 +34,29 @@ class MainActivity : FragmentActivity() {
             WindowManager.LayoutParams.FLAG_SECURE,
         )
 
+        handleDeepLinkIntent(intent)
+
         setContent {
             FerrumApp(viewModel = viewModel)
         }
+    }
+
+    // FR-AC-7: the manifest's `otpauth://` intent-filter plus `launchMode="singleTask"` means a
+    // link opened while this Activity is already running arrives here, not via a fresh onCreate.
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleDeepLinkIntent(intent)
+    }
+
+    /**
+     * [DeepLinkIntents.otpauthUriOrNull] does the actual Intent reading (unit-tested on its own);
+     * this just forwards a non-null result into [AppViewModel]. Never inspects, parses, or
+     * validates the URI itself (I3; the same string a QR scan decodes gets handed to `core/ffi`'s
+     * `parseOtpauth` exactly the same way, in `FerrumApp`'s own effect, not here).
+     */
+    private fun handleDeepLinkIntent(intent: Intent?) {
+        val uri = DeepLinkIntents.otpauthUriOrNull(intent) ?: return
+        viewModel.handleDeepLinkUri(uri)
     }
 
     override fun onDestroy() {

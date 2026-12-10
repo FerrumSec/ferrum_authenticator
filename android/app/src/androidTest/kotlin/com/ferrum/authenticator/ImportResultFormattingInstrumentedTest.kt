@@ -3,9 +3,11 @@ package com.ferrum.authenticator
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.ferrum_ffi.FfiBadLine
+import uniffi.ferrum_ffi.FfiImportWarning
 
 /**
  * [ImportResultFormatting]'s display-string logic for FR-IM-2's unsupported-account callout and
@@ -67,5 +69,31 @@ class ImportResultFormattingInstrumentedTest {
         // must read "1 of 3" for batchIndex=0, not "0 of 3".
         assertEquals("Code 1 of 3", ImportResultFormatting.batchProgressLabel(0u, 3u))
         assertEquals("Code 3 of 3", ImportResultFormatting.batchProgressLabel(2u, 3u))
+    }
+
+    // ---- S6: skipped-record display (FR-IM-4/FR-IM-5) ---------------------------------------
+
+    @Test
+    fun skippedWarningDescription_namesTheSafeContext_andTheSpecificReason() {
+        val warning = FfiImportWarning(context = "item 3 (\"Carol's HOTP\")", reason = "HOTP is not supported by CXF 1.0")
+        assertEquals(
+            "item 3 (\"Carol's HOTP\"): HOTP is not supported by CXF 1.0",
+            ImportResultFormatting.skippedWarningDescription(warning),
+        )
+    }
+
+    @Test
+    fun skippedWarningDescription_distinctReasons_produceDistinctMessages() {
+        val a = FfiImportWarning("ctx A", "reason A")
+        val b = FfiImportWarning("ctx B", "reason B")
+        assertTrue(
+            ImportResultFormatting.skippedWarningDescription(a) != ImportResultFormatting.skippedWarningDescription(b),
+        )
+    }
+
+    @Test
+    fun skippedCountSummary_singularAndPlural() {
+        assertEquals("1 of 3 records could not be imported:", ImportResultFormatting.skippedCountSummary(1, 3u))
+        assertEquals("2 of 3 records could not be imported:", ImportResultFormatting.skippedCountSummary(2, 3u))
     }
 }

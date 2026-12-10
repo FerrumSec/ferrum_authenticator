@@ -18,6 +18,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -52,12 +54,15 @@ import uniffi.ferrum_ffi.FfiEntry
 import uniffi.ferrum_ffi.FfiOtpType
 
 /**
- * Code list / home screen (FR-CD-1, FR-CD-2), matching the reference design's "3 Code list" frame:
- * title + add button, entries with issuer/account/grouped code/time-left, one-tap copy.
+ * Code list / home screen (FR-CD-1, FR-CD-2, FR-OR-1), matching the reference design's "3 Code
+ * list" frame: title + add button, a search field (`s3_search`), entries with issuer/account/
+ * grouped code/time-left, one-tap copy.
  *
- * S3 scope note: the search field isn't in this sprint's FR set, so it's still omitted. S5 adds
- * the "N accounts not backed up" banner (`s3_banner` in the design file) that was deferred here —
- * see [BackupBanner].
+ * S6 adds the search field (FR-OR-1): [CodeListSearch.filter] does the actual matching (a plain,
+ * unit-tested function, not inline here) over whatever [entries] this screen already holds — no
+ * new core call, since issuer/account are already in every [uniffi.ferrum_ffi.FfiEntry] this
+ * screen lists. S5 added the "N accounts not backed up" banner (`s3_banner` in the design file)
+ * that was deferred here — see [BackupBanner].
  */
 @Composable
 fun CodeListScreen(
@@ -67,6 +72,7 @@ fun CodeListScreen(
     onAddAccount: () -> Unit,
     onSettings: () -> Unit,
     onExport: () -> Unit,
+    onOpenEntryDetail: (String) -> Unit,
 ) {
     val context = LocalContext.current
     var tick by remember { mutableLongStateOf(0L) }
@@ -84,6 +90,15 @@ fun CodeListScreen(
     // controllable from this composable alone.
     val entries = remember(tick) {
         if (vaultRepository.isOpen()) vaultRepository.requireHandle().listEntries() else emptyList()
+    }
+
+    // FR-OR-1: filters as the user types, across issuer and account name. Purely an in-memory
+    // view over `entries` — the backup banner, the "not backed up" count, and every other use of
+    // `entries` below stay keyed off the *unfiltered* list, since search narrows what's shown, not
+    // what the vault actually contains.
+    var searchQuery by remember { mutableStateOf("") }
+    val visibleEntries = remember(entries, searchQuery) {
+        com.ferrum.authenticator.CodeListSearch.filter(entries, searchQuery)
     }
 
     // FR-EX-2: the reminder banner. `hasChangedSinceExport` is the native, I3-respecting
@@ -160,6 +175,15 @@ fun CodeListScreen(
                 }
             }
 
+            if (entries.isNotEmpty()) {
+                SearchField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+
             if (showBackupBanner) {
                 BackupBanner(
                     accountCount = entries.size,
@@ -172,6 +196,8 @@ fun CodeListScreen(
 
             if (entries.isEmpty()) {
                 EmptyCodeList(onAddAccount)
+            } else if (visibleEntries.isEmpty()) {
+                NoSearchResults(searchQuery)
             } else {
                 LazyColumn(
                     modifier = Modifier.weight(1f),
@@ -181,7 +207,7 @@ fun CodeListScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(entries, key = { it.id }) { entry ->
+                    items(visibleEntries, key = { it.id }) { entry ->
                         CodeRow(
                             entry = entry,
                             highlighted = entry.id == highlightedEntryId,
@@ -192,6 +218,7 @@ fun CodeListScreen(
                                     clearAfterMillis = settingsRepository.clipboardClearSeconds * 1_000L,
                                 )
                             },
+                            onOpenDetail = { onOpenEntryDetail(entry.id) },
                             vaultRepository = vaultRepository,
                             tick = tick,
                             hideUntilTapped = settingsRepository.hideCodesUntilTapped,
@@ -259,6 +286,75 @@ private fun BackupBanner(accountCount: Int, onExport: () -> Unit, onDismiss: () 
     Spacer(modifier = Modifier.height(12.dp))
 }
 
+/**
+ * FR-OR-1's search field (`s3_search` in the Quar design file: a `#0e131a`-filled, `#1f2833`-
+ * bordered 44dp-tall rounded rectangle with a magnifying-glass glyph and "Search accounts"
+ * placeholder). The magnifying glass itself isn't one of `assets/`'s exported icons —
+ * `assets/README.md` is explicit that this glyph is "a standard system glyph... not a
+ * brand-specific asset worth round-tripping through Quar" — so [Icons.Filled.Search] (Material)
+ * stands in, matching that guidance rather than hand-drawing or substituting an unrelated asset.
+ */
+@Composable
+private fun SearchField(value: String, onValueChange: (String) -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .height(44.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(FerrumColors.Surface)
+            .border(1.dp, FerrumColors.Border, RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Search,
+            contentDescription = null,
+            tint = FerrumColors.TextTertiary,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(modifier = Modifier.size(10.dp))
+        Box(modifier = Modifier.weight(1f)) {
+            if (value.isEmpty()) {
+                Text(text = "Search accounts", color = FerrumColors.TextTertiary, fontSize = 15.sp)
+            }
+            androidx.compose.foundation.text.BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = androidx.compose.ui.text.TextStyle(color = FerrumColors.TextPrimary, fontSize = 15.sp),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(FerrumColors.Accent),
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Search accounts" },
+            )
+        }
+        if (value.isNotEmpty()) {
+            Text(
+                text = "✕",
+                color = FerrumColors.TextTertiary,
+                fontSize = 13.sp,
+                modifier = Modifier
+                    .clickable { onValueChange("") }
+                    .semantics { contentDescription = "Clear search" },
+            )
+        }
+    }
+}
+
+/** FR-OR-1: "no matches" — distinct from [EmptyCodeList] (no accounts at all vs. none match the query). */
+@Composable
+private fun NoSearchResults(query: String) {
+    Column(
+        modifier = Modifier.fillMaxSize().padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = "No accounts match “$query”",
+            color = FerrumColors.TextSecondary,
+            fontSize = 15.sp,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
+    }
+}
+
 @Composable
 private fun EmptyCodeList(onAddAccount: () -> Unit) {
     Column(
@@ -298,6 +394,7 @@ private fun CodeRow(
     entry: FfiEntry,
     highlighted: Boolean,
     onCopy: (String) -> Unit,
+    onOpenDetail: () -> Unit,
     vaultRepository: VaultRepository,
     tick: Long,
     hideUntilTapped: Boolean,
@@ -353,7 +450,11 @@ private fun CodeRow(
                 if (hideUntilTapped && !revealed) {
                     base.clickable(onClickLabel = "Reveal code") { revealed = true }
                 } else {
-                    base
+                    // FR-OR-3/FR-OR-4/FR-OR-5: once a code is visible (or hiding is off), tapping
+                    // the row opens Entry detail (`s6`) rather than doing nothing — the Copy
+                    // button below has its own `IconButton` click target and isn't affected by
+                    // this row-level one.
+                    base.clickable(onClickLabel = "View account details", onClick = onOpenDetail)
                 }
             }
             .padding(horizontal = 16.dp, vertical = 14.dp),

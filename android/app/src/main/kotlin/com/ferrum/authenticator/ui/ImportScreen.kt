@@ -62,19 +62,19 @@ import kotlinx.coroutines.withContext
 import uniffi.ferrum_ffi.FfiVaultException
 
 /**
- * Import (FR-IM-1/2/3), matching the Quar design file's `s7` artboard ("7 Import"): a source
- * picker plus the "Last import finished" result card. The real artboard has five rows (Ferrum
- * vault file, Google Authenticator, Other authenticator apps, Credential Exchange file, Plain
- * otpauth:// list); this sprint only covers the first, second, and last of those — "Other
- * authenticator apps" (Aegis/2FAS/Ente/Proton) and "Credential Exchange file" (CXF) are S6 scope
- * and are *not* rendered here at all (per the task brief: no dead-end placeholder rows for them),
- * unlike the Settings screen's S4-era pattern of rendering-but-disabling out-of-scope rows.
+ * Import (FR-IM-1 through FR-IM-5), matching the Quar design file's `s7` artboard ("7 Import"): a
+ * source picker plus the "Last import finished" result card. S6 fills in the artboard's remaining
+ * two rows: "Other authenticator apps" (Aegis/2FAS/Ente/Proton — a sub-picker, [onOtherApps]) and
+ * "Credential Exchange file" (CXF — a direct file pick, handled inline below, same treatment as
+ * the `.ferrumvault` row since CXF needs no passphrase prompt).
  *
- * The `.ferrumvault` row's file-pick + passphrase-prompt flow is handled inline, right here (an
- * `ACTION_OPEN_DOCUMENT` launcher plus an [AlertDialog]) rather than a separate nav route, since
- * neither step needs a full screen of its own. Google Authenticator and the plain-list importer
- * are full screens ([ImportGoogleAuthScreen], [ImportPlainListScreen]) reached via [onGoogleAuth]/
- * [onPlainList] — both report back through [onImported] so this screen's result card reflects
+ * The `.ferrumvault` and CXF rows' file-pick flows are handled inline, right here (one shared
+ * `ACTION_OPEN_DOCUMENT` launcher, routed by [pendingKind]) rather than a separate nav route, since
+ * neither needs a full screen of its own — CXF has no extra input to collect, and `.ferrumvault`
+ * only needs the one passphrase [AlertDialog] already built here. Google Authenticator, the
+ * plain-list importer, and the other-apps sub-picker are full screens ([ImportGoogleAuthScreen],
+ * [ImportPlainListScreen], [ImportOtherAppsScreen]) reached via [onGoogleAuth]/[onPlainList]/
+ * [onOtherApps] — all report back through [onImported] so this screen's result card reflects
  * whichever source was used most recently, without this screen needing to know their internals.
  */
 @Composable
@@ -84,23 +84,63 @@ fun ImportScreen(
     onBack: () -> Unit,
     onGoogleAuth: () -> Unit,
     onPlainList: () -> Unit,
+    onOtherApps: () -> Unit,
     onImported: (ImportOutcome) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    // Which row's file this picker launch is for — `.ferrumvault` needs a passphrase prompt
+    // afterwards, CXF doesn't (FR-EX-3/FR-IM-4's plaintext format has no passphrase at all).
+    var pendingKind by remember { mutableStateOf<PendingImportKind?>(null) }
     var pickedFileUri by remember { mutableStateOf<Uri?>(null) }
     var passphrase by remember { mutableStateOf("") }
     var importing by remember { mutableStateOf(false) }
     var dialogError by remember { mutableStateOf<String?>(null) }
+    var cxfError by remember { mutableStateOf<String?>(null) }
 
     val openDocumentLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
-        if (uri != null) {
-            pickedFileUri = uri
-            passphrase = ""
-            dialogError = null
+        if (uri == null) {
+            pendingKind = null
+            return@rememberLauncherForActivityResult
+        }
+        when (pendingKind) {
+            PendingImportKind.FERRUM_VAULT -> {
+                pickedFileUri = uri
+                passphrase = ""
+                dialogError = null
+            }
+            PendingImportKind.CXF -> {
+                cxfError = null
+                importing = true
+                scope.launch {
+                    try {
+                        val text = withContext(Dispatchers.IO) {
+                            context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                                ?: throw java.io.IOException("could not open the picked file")
+                        }
+                        val result = withContext(Dispatchers.IO) { vaultRepository.requireHandle().importCxf(text) }
+                        onImported(
+                            ImportOutcome.ThirdParty(
+                                result.report,
+                                result.total,
+                                result.skipped,
+                                com.ferrum.authenticator.ThirdPartySource.CXF,
+                            ),
+                        )
+                    } catch (e: FfiVaultException) {
+                        cxfError = FfiErrorMessages.forVaultError(e)
+                    } catch (e: Exception) {
+                        cxfError = "This file couldn't be read."
+                    } finally {
+                        importing = false
+                        pendingKind = null
+                    }
+                }
+            }
+            null -> Unit
         }
     }
 
@@ -166,7 +206,10 @@ fun ImportScreen(
                         icon = R.drawable.ic_vault_file,
                         title = "Ferrum vault file",
                         subtitle = ".ferrumvault, encrypted",
-                        onClick = { openDocumentLauncher.launch(arrayOf("*/*")) },
+                        onClick = {
+                            pendingKind = PendingImportKind.FERRUM_VAULT
+                            openDocumentLauncher.launch(arrayOf("*/*"))
+                        },
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                 }
@@ -177,6 +220,41 @@ fun ImportScreen(
                         subtitle = "Scan its export QR codes",
                         onClick = onGoogleAuth,
                     )
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
+                item {
+                    // `s7_apps`: fans out to a sub-picker (Aegis/2FAS/Ente/Proton), rather than
+                    // importing anything directly from this row (FR-IM-5).
+                    ImportSourceRow(
+                        icon = R.drawable.ic_download,
+                        title = "Other authenticator apps",
+                        subtitle = "Aegis, 2FAS, Ente Auth, Proton",
+                        onClick = onOtherApps,
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
+                item {
+                    // `s7_cxf`: CXF 1.0 JSON needs no passphrase prompt (FR-IM-4), so it's a
+                    // direct file pick handled inline by `openDocumentLauncher` above, same as the
+                    // `.ferrumvault` row minus the dialog.
+                    ImportSourceRow(
+                        icon = R.drawable.ic_exchange,
+                        title = "Credential Exchange file",
+                        subtitle = "CXF 1.0 JSON",
+                        onClick = {
+                            cxfError = null
+                            pendingKind = PendingImportKind.CXF
+                            openDocumentLauncher.launch(arrayOf("*/*"))
+                        },
+                    )
+                    if (importing && pendingKind == PendingImportKind.CXF) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = FerrumColors.Accent, strokeWidth = 2.dp)
+                    }
+                    if (cxfError != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(text = cxfError ?: "", color = FerrumColors.Danger, fontSize = 13.sp)
+                    }
                     Spacer(modifier = Modifier.height(12.dp))
                 }
                 item {
@@ -355,10 +433,53 @@ private fun LastImportCard(outcome: ImportOutcome) {
                     }
                 }
             }
+            is ImportOutcome.ThirdParty -> {
+                if (outcome.skipped.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = com.ferrum.authenticator.ImportResultFormatting.skippedCountSummary(outcome.skipped.size, outcome.total),
+                        color = FerrumColors.AmberText,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    outcome.skipped.forEach { warning ->
+                        Text(
+                            text = com.ferrum.authenticator.ImportResultFormatting.skippedWarningDescription(warning),
+                            color = FerrumColors.TextSecondary,
+                            fontSize = 12.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                }
+            }
+            is ImportOutcome.Ente -> {
+                if (outcome.badLines.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "${outcome.badLines.size} entr${if (outcome.badLines.size == 1) "y" else "ies"} could not be imported:",
+                        color = FerrumColors.AmberText,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    outcome.badLines.forEach { line ->
+                        Text(
+                            text = com.ferrum.authenticator.ImportResultFormatting.badLineDescription(line),
+                            color = FerrumColors.TextSecondary,
+                            fontSize = 12.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                }
+            }
             is ImportOutcome.FerrumVault -> Unit
         }
     }
 }
+
+/** Which row's file [ImportScreen]'s shared `ACTION_OPEN_DOCUMENT` launcher is currently for. */
+private enum class PendingImportKind { FERRUM_VAULT, CXF }
 
 @Composable
 private fun ResultStat(count: UInt, label: String) {

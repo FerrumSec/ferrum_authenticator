@@ -1,0 +1,276 @@
+package com.ferrum.authenticator.ui
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.fragment.app.FragmentActivity
+import com.ferrum.authenticator.SensitiveActionAuth
+import com.ferrum.authenticator.VaultRepository
+import com.ferrum.authenticator.ui.theme.FerrumColors
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private enum class PlaintextFormat(val label: String, val detail: String, val mimeType: String, val extension: String) {
+    OTPAUTH_LIST("otpauth:// list", "One line per account, plain text", "text/plain", "txt"),
+    CXF("Credential Exchange file", "CXF 1.0 JSON — HOTP accounts are not included", "application/json", "json"),
+}
+
+/**
+ * Export > Plain-text export (FR-EX-3), reached from the Export screen's `s8` "Plain-text export"
+ * footer link. Offers the two plaintext shapes `core/ffi` can produce
+ * ([uniffi.ferrum_ffi.VaultHandle.exportOtpauthList], [uniffi.ferrum_ffi.VaultHandle.exportCxf]) —
+ * **neither is passphrase-protected**, so this screen (not `core/ffi`) is the only thing standing
+ * between "tap export" and a file with every account's secret in the clear. That's why this screen:
+ *
+ * 1. Re-authenticates the instant it's entered (FR-LK-5), exactly like [ExportScreen] — a failed/
+ *    cancelled prompt bounces back before any format picker is ever shown.
+ * 2. Shows an explicit warning in **danger** red (`FerrumColors.Danger`/a red-tinted card), not the
+ *    encrypted export's amber "can't recover this passphrase" card — distinct wording ("this file
+ *    is NOT encrypted... anyone who gets it can read every account") for a distinct risk: the
+ *    encrypted export's warning is about *losing* a passphrase, this one is about the file itself
+ *    being readable by anyone who gets it, with no passphrase involved at all.
+ * 3. Requires a second, explicit tap in a confirmation dialog ("Export unprotected file" / "Cancel")
+ *    before the file is actually generated and handed to the document-creation picker — a
+ *    hard-to-miss step, not a single button away from an unprotected file.
+ */
+@Composable
+fun PlaintextExportScreen(
+    activity: FragmentActivity,
+    vaultRepository: VaultRepository,
+    onBack: () -> Unit,
+    onExported: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+
+    var authorized by remember { mutableStateOf(false) }
+    var authDenied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        val ok = SensitiveActionAuth.authenticate(
+            activity,
+            title = "Confirm it's you",
+            subtitle = "Required to export your accounts as an unprotected file",
+        )
+        if (ok) authorized = true else authDenied = true
+    }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = FerrumColors.Background) {
+        when {
+            authDenied -> {
+                LaunchedEffect(Unit) { onBack() }
+            }
+            !authorized -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = FerrumColors.Accent)
+                }
+            }
+            else -> {
+                var selectedFormat by remember { mutableStateOf(PlaintextFormat.OTPAUTH_LIST) }
+                var showConfirmDialog by remember { mutableStateOf(false) }
+                var exporting by remember { mutableStateOf(false) }
+                var pendingBytes by remember { mutableStateOf<ByteArray?>(null) }
+
+                val saveLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.CreateDocument("*/*"),
+                ) { uri: Uri? ->
+                    val bytes = pendingBytes
+                    pendingBytes = null
+                    if (uri == null || bytes == null) {
+                        return@rememberLauncherForActivityResult
+                    }
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    }
+                    bytes.fill(0)
+                    onExported()
+                }
+
+                fun runExport() {
+                    showConfirmDialog = false
+                    exporting = true
+                    scope.launch {
+                        val handle = vaultRepository.requireHandle()
+                        val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+                        when (selectedFormat) {
+                            PlaintextFormat.OTPAUTH_LIST -> {
+                                val text = withContext(Dispatchers.IO) { handle.exportOtpauthList() }
+                                pendingBytes = text.toByteArray(Charsets.UTF_8)
+                                saveLauncher.launch("ferrum-export-$stamp.txt")
+                            }
+                            PlaintextFormat.CXF -> {
+                                val result = withContext(Dispatchers.IO) { handle.exportCxf() }
+                                pendingBytes = result.data
+                                saveLauncher.launch("ferrum-export-$stamp.cxf.json")
+                            }
+                        }
+                        exporting = false
+                    }
+                }
+
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = FerrumColors.TextPrimary,
+                            )
+                        }
+                        Text(text = "Plain-text export", color = FerrumColors.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .weight(1f)
+                            .padding(horizontal = 20.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(FerrumColors.Danger.copy(alpha = 0.16f))
+                                .padding(16.dp),
+                        ) {
+                            Text(
+                                text = com.ferrum.authenticator.ExportWarnings.PLAINTEXT_EXPORT_WARNING_TITLE,
+                                color = FerrumColors.Danger,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = com.ferrum.authenticator.ExportWarnings.PLAINTEXT_EXPORT_WARNING_BODY,
+                                color = FerrumColors.TextPrimary,
+                                fontSize = 13.5.sp,
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(24.dp))
+                        Text(text = "FORMAT", color = FerrumColors.TextTertiary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Column(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(FerrumColors.Surface),
+                        ) {
+                            PlaintextFormat.entries.forEachIndexed { index, format ->
+                                if (index > 0) {
+                                    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(FerrumColors.Border))
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = !exporting) { selectedFormat = format }
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    RadioButton(
+                                        selected = format == selectedFormat,
+                                        onClick = { selectedFormat = format },
+                                        colors = RadioButtonDefaults.colors(selectedColor = FerrumColors.Accent),
+                                    )
+                                    Spacer(modifier = Modifier.size(8.dp))
+                                    Column {
+                                        Text(text = format.label, color = FerrumColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(text = format.detail, color = FerrumColors.TextSecondary, fontSize = 12.5.sp)
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(28.dp))
+                        Button(
+                            onClick = { showConfirmDialog = true },
+                            enabled = !exporting,
+                            modifier = Modifier.fillMaxWidth().height(54.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = FerrumColors.Danger, contentColor = FerrumColors.TextPrimary),
+                        ) {
+                            if (exporting) {
+                                CircularProgressIndicator(modifier = Modifier.size(20.dp), color = FerrumColors.TextPrimary, strokeWidth = 2.dp)
+                            } else {
+                                Text(text = "Export unprotected file", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(24.dp))
+                    }
+                }
+
+                if (showConfirmDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showConfirmDialog = false },
+                        containerColor = FerrumColors.Surface,
+                        title = { Text(text = "Export without encryption?", color = FerrumColors.TextPrimary) },
+                        text = {
+                            Text(
+                                text = com.ferrum.authenticator.ExportWarnings.plaintextExportConfirmation(selectedFormat.label),
+                                color = FerrumColors.TextSecondary,
+                                fontSize = 13.5.sp,
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { runExport() }) {
+                                Text(text = "Export anyway", color = FerrumColors.Danger, fontWeight = FontWeight.SemiBold)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showConfirmDialog = false }) {
+                                Text(text = "Cancel", color = FerrumColors.TextSecondary)
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}

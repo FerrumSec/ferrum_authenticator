@@ -69,9 +69,10 @@ import uniffi.ferrum_ffi.passphraseStrength
 /**
  * Export backup (FR-EX-1), matching the Quar design file's `s8` artboard ("8 Export"): a
  * passphrase entered twice with a live strength meter, a can't-recover warning, read-only
- * format/encryption rows, and the big "Export encrypted file" button. Deliberately omits `s8`'s
- * "Plain-text export" footer link — FR-EX-3 (plaintext export) is S6 scope, same inert-but-visible
- * treatment the Settings screen already uses for rows outside their own sprint.
+ * format/encryption rows, the big "Export encrypted file" button, and (S6) `s8`'s "Plain-text
+ * export" footer link, which hands off to [PlaintextExportScreen] (FR-EX-3) — a separate screen,
+ * not a variant of this one, since it needs its own re-authentication, its own distinct
+ * unprotected-file warning, and a format choice this screen's passphrase flow has no use for.
  *
  * FR-LK-5: this screen re-authenticates (a fresh [SensitiveActionAuth.authenticate] call,
  * [SensitiveActionAuth]'s first real caller) the instant it's entered, *before* showing the real
@@ -85,6 +86,7 @@ fun ExportScreen(
     settingsRepository: SettingsRepository,
     onBack: () -> Unit,
     onExported: () -> Unit,
+    onPlaintextExport: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -262,7 +264,7 @@ fun ExportScreen(
                                 .padding(16.dp),
                         ) {
                             Text(
-                                text = "Ferrum cannot recover this passphrase.\nKeep it in your password manager.",
+                                text = com.ferrum.authenticator.ExportWarnings.ENCRYPTED_EXPORT_WARNING,
                                 color = FerrumColors.AmberText,
                                 fontSize = 14.sp,
                             )
@@ -293,7 +295,20 @@ fun ExportScreen(
                                 Text(text = "Export encrypted file", fontWeight = FontWeight.Bold)
                             }
                         }
-                        Spacer(modifier = Modifier.height(24.dp))
+
+                        Spacer(modifier = Modifier.height(20.dp))
+                        Text(
+                            text = "Plain-text export",
+                            color = FerrumColors.TextSecondary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onPlaintextExport)
+                                .padding(vertical = 8.dp),
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
                     }
                 }
             }

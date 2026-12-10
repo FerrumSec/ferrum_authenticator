@@ -56,6 +56,38 @@ class AppViewModel(application: Application) : AndroidViewModel(application), De
     }
 
     /**
+     * S6/FR-AC-7: the raw string from an `otpauth://` link opened from another app, set by
+     * [MainActivity] (`onCreate`/`onNewIntent`) and consumed by `FerrumApp`'s own effect, which
+     * parses it through `core/ffi`'s `parseOtpauth` (the same call [ui.ScanQrScreen] uses) and
+     * routes it into the same Confirm-entry screen a QR scan reaches — never a parallel flow.
+     * `null` once handled (success or failure) so the same link isn't replayed on every
+     * recomposition.
+     */
+    var pendingDeepLinkUri by mutableStateOf<String?>(null)
+        private set
+
+    /** A fixed, non-interpolated message for a deep link that didn't parse — never the raw link text (I2). */
+    var deepLinkError by mutableStateOf<String?>(null)
+        private set
+
+    fun handleDeepLinkUri(uri: String) {
+        pendingDeepLinkUri = uri
+    }
+
+    fun reportDeepLinkError(message: String) {
+        deepLinkError = message
+        pendingDeepLinkUri = null
+    }
+
+    fun clearPendingDeepLink() {
+        pendingDeepLinkUri = null
+    }
+
+    fun dismissDeepLinkError() {
+        deepLinkError = null
+    }
+
+    /**
      * I8/FR-LK-2/FR-LK-3: `true` whenever nothing unlocked should be visible — the vault is closed
      * and the session key is wiped. `FerrumApp` observes this and forces navigation back to the
      * Lock screen the moment it flips `true`, regardless of which screen was on top.
