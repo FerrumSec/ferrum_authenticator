@@ -18,11 +18,17 @@ v1 (D8).
 
 Sprints S0–S6 are done; S7 ("Quality") is in progress. The app currently has, on both platforms:
 onboarding, add account (QR scan or manual entry, with duplicate detection), a code list with
-search and drag-to-reorder, entry detail (edit/favourite/delete/show-as-QR), app lock with
-biometric + passcode fallback, encrypted export/import (`.ferrumvault`), plaintext export, and
-import from Google Authenticator, Aegis, 2FAS, Ente Auth, Proton Authenticator, and CXF 1.0. See
-`docs/SPRINTPLAN.md` for exactly what each sprint covers and what's still ahead (S7's accessibility
-pass and fuzzing, then S8's release hardening).
+search and drag-to-reorder and a labelled next-code preview in a TOTP period's last five seconds,
+entry detail (edit/favourite/delete/show-as-QR), app lock with biometric + passcode fallback,
+encrypted export/import (`.ferrumvault`), plaintext export, import from Google Authenticator,
+Aegis, 2FAS, Ente Auth, Proton Authenticator, and CXF 1.0, a VoiceOver/TalkBack accessibility pass,
+and an About/offline-explanation settings section. A 24-hour fuzz run across every untrusted-input
+parser is part of S7's release gate. See `docs/SPRINTPLAN.md` for exactly what each sprint covers
+and what's still ahead (closing out S7 — including HOTP's counter-advance path, found missing by a
+completeness audit and being fixed now — then S8's release hardening).
+
+The Android app's package is `com.ferrumsec.authenticator`; the iOS bundle identifier is
+`com.funwayhq.FerrumAuthenticator`.
 
 ## Architecture
 
