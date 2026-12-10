@@ -43,6 +43,23 @@
 		56457AF311804CDBB6651A40 /* VaultSessionReauthTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B5161E7C8D0471DB36661C4 /* VaultSessionReauthTests.swift */; };
 		3E7F793533C3469588497CD2 /* VaultKeyStoreEnrollmentChangeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D802DE711AD245859FDA7E2E /* VaultKeyStoreEnrollmentChangeTests.swift */; };
 		E25202A4A9F94115A6DACCCF /* CodeVisibilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A13D5A6AE07E4C838F036666 /* CodeVisibilityTests.swift */; };
+		49DCDBDA0B2A499EA4927777 /* BackupFlowRoute.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0D58B2C00541D4A810F3B5 /* BackupFlowRoute.swift */; };
+		BEA367065C3D4CFF824E1C7B /* VaultFileErrorMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04C10F08506D42C4B306C1E0 /* VaultFileErrorMessage.swift */; };
+		FD06F879BA0E479580B57DA4 /* BackupReminder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91ACE85C055F4A00B7A399AA /* BackupReminder.swift */; };
+		9308F467B34746CA943F50E1 /* ExportPassphraseValidation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88DF64CCCBAD44F99E855B31 /* ExportPassphraseValidation.swift */; };
+		C6177F8B4AC042DF97C14BE3 /* PassphraseStrengthDisplay.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC8E209CA445472F80D3BCC0 /* PassphraseStrengthDisplay.swift */; };
+		616D6898B638459D9B0A2864 /* FerrumVaultDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59F60B84650D4C499F7DA6E8 /* FerrumVaultDocument.swift */; };
+		458005C1290B4A85AF4600C7 /* ExportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5651296AC4A04ABB9ED16C4D /* ExportView.swift */; };
+		0964A2D3F634439E9EA34AD6 /* ImportSummaryText.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4A26BAC56784D9ABB0C70CA /* ImportSummaryText.swift */; };
+		216FAE9330354E8C913F7D8F /* ImportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21E4B06D8CA42A2B43D3D48 /* ImportView.swift */; };
+		E1053A6178EF47C5BEEB0455 /* FerrumVaultImportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 989399776C9E4B139BFCCA2B /* FerrumVaultImportView.swift */; };
+		10F4CCD640A848E9AE99BF88 /* GoogleMigrationImportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEDE2BEE38DB4A6B8811B703 /* GoogleMigrationImportView.swift */; };
+		1C76495909E842EA9F869387 /* PlainListImportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6967751F5A5646219D8E7E22 /* PlainListImportView.swift */; };
+		0C950C63A0D5455784CA9F59 /* ExportPassphraseValidationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA0C4C547B794B68992C7C2A /* ExportPassphraseValidationTests.swift */; };
+		8DDB9A46539C4CF3A8F0A1F8 /* PassphraseStrengthDisplayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FA6F47478AE42B1BB578BDB /* PassphraseStrengthDisplayTests.swift */; };
+		CFE1F09D0ECD4EF0894047D8 /* ImportSummaryTextTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E791DEA9F1EF4F93BA111138 /* ImportSummaryTextTests.swift */; };
+		F738215A967D4B6F9C0C14B4 /* BackupReminderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8C25DDEDD364F418A4EC565 /* BackupReminderTests.swift */; };
+		A5FEFEEFE76149AC9B58E23F /* ExportImportRoundTripTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2282A03071E5434B805A8455 /* ExportImportRoundTripTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -96,6 +113,23 @@
 		5B5161E7C8D0471DB36661C4 /* VaultSessionReauthTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultSessionReauthTests.swift; sourceTree = "<group>"; };
 		D802DE711AD245859FDA7E2E /* VaultKeyStoreEnrollmentChangeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultKeyStoreEnrollmentChangeTests.swift; sourceTree = "<group>"; };
 		A13D5A6AE07E4C838F036666 /* CodeVisibilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeVisibilityTests.swift; sourceTree = "<group>"; };
+		DD0D58B2C00541D4A810F3B5 /* BackupFlowRoute.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupFlowRoute.swift; sourceTree = "<group>"; };
+		04C10F08506D42C4B306C1E0 /* VaultFileErrorMessage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Vault/VaultFileErrorMessage.swift; sourceTree = "<group>"; };
+		91ACE85C055F4A00B7A399AA /* BackupReminder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeList/BackupReminder.swift; sourceTree = "<group>"; };
+		88DF64CCCBAD44F99E855B31 /* ExportPassphraseValidation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Export/ExportPassphraseValidation.swift; sourceTree = "<group>"; };
+		AC8E209CA445472F80D3BCC0 /* PassphraseStrengthDisplay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Export/PassphraseStrengthDisplay.swift; sourceTree = "<group>"; };
+		59F60B84650D4C499F7DA6E8 /* FerrumVaultDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Export/FerrumVaultDocument.swift; sourceTree = "<group>"; };
+		5651296AC4A04ABB9ED16C4D /* ExportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Export/ExportView.swift; sourceTree = "<group>"; };
+		B4A26BAC56784D9ABB0C70CA /* ImportSummaryText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Import/ImportSummaryText.swift; sourceTree = "<group>"; };
+		A21E4B06D8CA42A2B43D3D48 /* ImportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Import/ImportView.swift; sourceTree = "<group>"; };
+		989399776C9E4B139BFCCA2B /* FerrumVaultImportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Import/FerrumVaultImportView.swift; sourceTree = "<group>"; };
+		BEDE2BEE38DB4A6B8811B703 /* GoogleMigrationImportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Import/GoogleMigrationImportView.swift; sourceTree = "<group>"; };
+		6967751F5A5646219D8E7E22 /* PlainListImportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Import/PlainListImportView.swift; sourceTree = "<group>"; };
+		BA0C4C547B794B68992C7C2A /* ExportPassphraseValidationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportPassphraseValidationTests.swift; sourceTree = "<group>"; };
+		2FA6F47478AE42B1BB578BDB /* PassphraseStrengthDisplayTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PassphraseStrengthDisplayTests.swift; sourceTree = "<group>"; };
+		E791DEA9F1EF4F93BA111138 /* ImportSummaryTextTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportSummaryTextTests.swift; sourceTree = "<group>"; };
+		B8C25DDEDD364F418A4EC565 /* BackupReminderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupReminderTests.swift; sourceTree = "<group>"; };
+		2282A03071E5434B805A8455 /* ExportImportRoundTripTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportImportRoundTripTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -162,6 +196,18 @@
 				F513E4E77643403698D241B2 /* LockScreenView.swift */,
 				448A2DF8807345F292164E77 /* AppSettings.swift */,
 				1C83821AEBDA4A6B91AA8957 /* SettingsView.swift */,
+					DD0D58B2C00541D4A810F3B5 /* BackupFlowRoute.swift */,
+					04C10F08506D42C4B306C1E0 /* VaultFileErrorMessage.swift */,
+					91ACE85C055F4A00B7A399AA /* BackupReminder.swift */,
+					88DF64CCCBAD44F99E855B31 /* ExportPassphraseValidation.swift */,
+					AC8E209CA445472F80D3BCC0 /* PassphraseStrengthDisplay.swift */,
+					59F60B84650D4C499F7DA6E8 /* FerrumVaultDocument.swift */,
+					5651296AC4A04ABB9ED16C4D /* ExportView.swift */,
+					B4A26BAC56784D9ABB0C70CA /* ImportSummaryText.swift */,
+					A21E4B06D8CA42A2B43D3D48 /* ImportView.swift */,
+					989399776C9E4B139BFCCA2B /* FerrumVaultImportView.swift */,
+					BEDE2BEE38DB4A6B8811B703 /* GoogleMigrationImportView.swift */,
+					6967751F5A5646219D8E7E22 /* PlainListImportView.swift */,
 			);
 			path = FerrumAuthenticator;
 			sourceTree = "<group>";
@@ -180,6 +226,11 @@
 				5B5161E7C8D0471DB36661C4 /* VaultSessionReauthTests.swift */,
 				D802DE711AD245859FDA7E2E /* VaultKeyStoreEnrollmentChangeTests.swift */,
 				A13D5A6AE07E4C838F036666 /* CodeVisibilityTests.swift */,
+					BA0C4C547B794B68992C7C2A /* ExportPassphraseValidationTests.swift */,
+					2FA6F47478AE42B1BB578BDB /* PassphraseStrengthDisplayTests.swift */,
+					E791DEA9F1EF4F93BA111138 /* ImportSummaryTextTests.swift */,
+					B8C25DDEDD364F418A4EC565 /* BackupReminderTests.swift */,
+					2282A03071E5434B805A8455 /* ExportImportRoundTripTests.swift */,
 			);
 			path = FerrumAuthenticatorTests;
 			sourceTree = "<group>";
@@ -317,6 +368,18 @@
 				251099233295470B965A3968 /* PrivacyOverlayView.swift in Sources */,
 				73B2EC22C5F04B7D9F4F5F6B /* LockScreenView.swift in Sources */,
 				B7FEB96A621545F0B8726845 /* CodeVisibility.swift in Sources */,
+				49DCDBDA0B2A499EA4927777 /* BackupFlowRoute.swift in Sources */,
+				BEA367065C3D4CFF824E1C7B /* VaultFileErrorMessage.swift in Sources */,
+				FD06F879BA0E479580B57DA4 /* BackupReminder.swift in Sources */,
+				9308F467B34746CA943F50E1 /* ExportPassphraseValidation.swift in Sources */,
+				C6177F8B4AC042DF97C14BE3 /* PassphraseStrengthDisplay.swift in Sources */,
+				616D6898B638459D9B0A2864 /* FerrumVaultDocument.swift in Sources */,
+				458005C1290B4A85AF4600C7 /* ExportView.swift in Sources */,
+				0964A2D3F634439E9EA34AD6 /* ImportSummaryText.swift in Sources */,
+				216FAE9330354E8C913F7D8F /* ImportView.swift in Sources */,
+				E1053A6178EF47C5BEEB0455 /* FerrumVaultImportView.swift in Sources */,
+				10F4CCD640A848E9AE99BF88 /* GoogleMigrationImportView.swift in Sources */,
+				1C76495909E842EA9F869387 /* PlainListImportView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -335,6 +398,11 @@
 				56457AF311804CDBB6651A40 /* VaultSessionReauthTests.swift in Sources */,
 				3E7F793533C3469588497CD2 /* VaultKeyStoreEnrollmentChangeTests.swift in Sources */,
 				E25202A4A9F94115A6DACCCF /* CodeVisibilityTests.swift in Sources */,
+				0C950C63A0D5455784CA9F59 /* ExportPassphraseValidationTests.swift in Sources */,
+				8DDB9A46539C4CF3A8F0A1F8 /* PassphraseStrengthDisplayTests.swift in Sources */,
+				CFE1F09D0ECD4EF0894047D8 /* ImportSummaryTextTests.swift in Sources */,
+				F738215A967D4B6F9C0C14B4 /* BackupReminderTests.swift in Sources */,
+				A5FEFEEFE76149AC9B58E23F /* ExportImportRoundTripTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -112,6 +112,8 @@ final class AppSettings: ObservableObject {
         static let hideCodesUntilTapped = "com.funwayhq.FerrumAuthenticator.settings.hideCodesUntilTapped"
         static let clipboardExpiry = "com.funwayhq.FerrumAuthenticator.settings.clipboardExpiry"
         static let appearance = "com.funwayhq.FerrumAuthenticator.settings.appearance"
+        static let lastExportTimestamp = "com.funwayhq.FerrumAuthenticator.settings.lastExportTimestamp"
+        static let lastBackupBannerDismissedAt = "com.funwayhq.FerrumAuthenticator.settings.lastBackupBannerDismissedAt"
     }
 
     private let defaults: UserDefaults
@@ -135,6 +137,35 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(appearance.rawValue, forKey: Keys.appearance) }
     }
 
+    /// Sprint S5, FR-EX-2: when the vault was last exported, so
+    /// `VaultHandle.hasChangedSince` has something to compare entries'
+    /// `updated_at` against. `nil` means "never exported on this device" —
+    /// callers pass `0` as the Unix time in that case, which is older than
+    /// every real entry, so the backup banner shows for anyone with at
+    /// least one account who has never exported.
+    @Published var lastExportTimestamp: Date? {
+        didSet {
+            if let lastExportTimestamp {
+                defaults.set(lastExportTimestamp.timeIntervalSince1970, forKey: Keys.lastExportTimestamp)
+            } else {
+                defaults.removeObject(forKey: Keys.lastExportTimestamp)
+            }
+        }
+    }
+
+    /// Sprint S5, FR-EX-2: when the user last dismissed the backup-reminder
+    /// banner — `BackupReminder.shouldShowBanner` re-shows it 30 days after
+    /// this, even if nothing else changed. `nil` means "never dismissed."
+    @Published var lastBackupBannerDismissedAt: Date? {
+        didSet {
+            if let lastBackupBannerDismissedAt {
+                defaults.set(lastBackupBannerDismissedAt.timeIntervalSince1970, forKey: Keys.lastBackupBannerDismissedAt)
+            } else {
+                defaults.removeObject(forKey: Keys.lastBackupBannerDismissedAt)
+            }
+        }
+    }
+
     /// `defaults` is injectable so tests can point this at an isolated
     /// `UserDefaults(suiteName:)` instead of the app's real one, matching
     /// the pattern `VaultPaths`/`VaultKeyStore` already use for the same
@@ -152,5 +183,17 @@ final class AppSettings: ObservableObject {
 
         self.appearance = (defaults.string(forKey: Keys.appearance))
             .flatMap(AppearanceMode.init(rawValue:)) ?? .system
+
+        if defaults.object(forKey: Keys.lastExportTimestamp) != nil {
+            self.lastExportTimestamp = Date(timeIntervalSince1970: defaults.double(forKey: Keys.lastExportTimestamp))
+        } else {
+            self.lastExportTimestamp = nil
+        }
+
+        if defaults.object(forKey: Keys.lastBackupBannerDismissedAt) != nil {
+            self.lastBackupBannerDismissedAt = Date(timeIntervalSince1970: defaults.double(forKey: Keys.lastBackupBannerDismissedAt))
+        } else {
+            self.lastBackupBannerDismissedAt = nil
+        }
     }
 }

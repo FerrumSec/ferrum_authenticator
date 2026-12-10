@@ -93,4 +93,17 @@ enum FerrumTheme {
     /// ordinary `card` color — distinct enough in the live scene graph to
     /// not just reuse `card` here.
     static let viewfinderBackground = Color(hex: 0x0A0E13)
+
+    /// Sprint S5: the small-caps field labels on `s8` ("PASSPHRASE",
+    /// "REPEAT PASSPHRASE") and the trailing chevrons / "Imported entries
+    /// are checked for duplicates." footer on `s7` all sample as this one
+    /// darker gray, distinct from `secondaryText` (`#93a0b0`) — every one
+    /// of those nodes reads `#5c6877` in the live scene graph.
+    static let labelText = Color(hex: 0x5C6877)
+
+    /// `s8_warn`'s border ("Rectangle ... stroke #5a4515 1px") — the
+    /// passphrase-can't-be-recovered warning card's own border, distinct
+    /// from `cardStroke`; `warningBackground`/`warningText` above are that
+    /// same card's fill and text color.
+    static let warningBorder = Color(hex: 0x5A4515)
 }

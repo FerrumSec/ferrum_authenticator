@@ -34,7 +34,12 @@ struct CodeListView: View {
                 if session.entries.isEmpty {
                     emptyState
                 } else {
-                    entryList
+                    VStack(spacing: 0) {
+                        if showBackupBanner {
+                            backupReminderBanner
+                        }
+                        entryList
+                    }
                 }
             }
             .background(FerrumTheme.background.ignoresSafeArea())
@@ -57,8 +62,17 @@ struct CodeListView: View {
                     ConfirmEntryView(draft: draft, path: $path)
                 }
             }
+            .navigationDestination(for: BackupFlowRoute.self) { route in
+                switch route {
+                case .export:
+                    ExportView()
+                case .importFlow:
+                    ImportView()
+                }
+            }
             .sheet(isPresented: $showSettings) {
                 SettingsView()
+                    .environmentObject(session)
                     .environmentObject(settings)
             }
         }
@@ -96,6 +110,62 @@ struct CodeListView: View {
             }
             .padding()
         }
+    }
+
+    // MARK: Backup reminder banner (FR-EX-2)
+
+    /// `hasChangedSince` reads from the live `VaultHandle`, so this is
+    /// recomputed on every body evaluation rather than cached — cheap (one
+    /// FFI call over already-in-memory entries), and it must notice a
+    /// fresh export immediately (no entries, or `0.0` → export just
+    /// happened) without waiting for the 1s ticker.
+    private var showBackupBanner: Bool {
+        let lastExportUnixTime = Int64(settings.lastExportTimestamp?.timeIntervalSince1970 ?? 0)
+        let hasChanged = session.hasChangedSince(unixTime: lastExportUnixTime)
+        return BackupReminder.shouldShowBanner(
+            hasChangedSinceLastExport: hasChanged,
+            dismissedAt: settings.lastBackupBannerDismissedAt,
+            now: now
+        )
+    }
+
+    private var backupReminderBanner: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Back up your codes")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(FerrumTheme.warningText)
+                Text("Your codes have changed since your last backup. Export an encrypted backup to keep them safe.")
+                    .font(.footnote)
+                    .foregroundStyle(FerrumTheme.warningText)
+            }
+            Spacer(minLength: 0)
+            VStack(spacing: 8) {
+                Button {
+                    path.append(BackupFlowRoute.export)
+                } label: {
+                    Text("Export")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(FerrumTheme.warningText)
+                }
+                .buttonStyle(.plain)
+                Button {
+                    settings.lastBackupBannerDismissedAt = now
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.footnote)
+                        .foregroundStyle(FerrumTheme.warningText)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss backup reminder")
+            }
+        }
+        .foregroundStyle(FerrumTheme.warningText)
+        .padding(12)
+        .background(FerrumTheme.warningBackground, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(FerrumTheme.warningBorder, lineWidth: 1))
+        .padding([.horizontal, .top], 16)
+        .accessibilityElement(children: .combine)
     }
 
     private var emptyState: some View {

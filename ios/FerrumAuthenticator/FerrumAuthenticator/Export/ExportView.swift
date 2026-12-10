@@ -1,0 +1,348 @@
+//
+//  ExportView.swift
+//  FerrumAuthenticator
+//
+//  Sprint S5, FR-EX-1 (`s8` "Export" artboard, read live via the Quar MCP
+//  tools): one encrypted `.ferrumvault` file, passphrase entered twice
+//  with a live strength meter, handed to the system's own file-save UI —
+//  nothing is uploaded anywhere (I1/I2). Matches `s8` layout/copy exactly:
+//  header + subtitle naming the account count, labeled passphrase/repeat
+//  fields with the match/strength feedback `s8_pass`/`s8_repeat` draw,
+//  the "Ferrum cannot recover this passphrase" warning card (`s8_warn`),
+//  the Format/Encryption info rows, and the accent "Export encrypted file"
+//  button. Both info rows' *and* labels' text sample as `secondaryText`
+//  (`#93a0b0`) in the live scene graph — unlike `SettingsInfoRow`'s
+//  convention (label in `titleText`), so this screen gets its own row type
+//  rather than reusing that one.
+//
+//  FR-LK-5: per `ios-platform-security`, this is a fresh,
+//  action-scoped `evaluatePolicy` call, independent of whether the app is
+//  already unlocked — done once, right when this screen appears, via
+//  `VaultSession.withFreshAuthentication`, before any of the screen's own
+//  content (the passphrase fields, the Export button) is reachable at
+//  all. This is that mechanism's first real caller.
+//
+//  `s8`'s "Plain-text export" row (FR-EX-3: `otpauth://`/CXF, unprotected,
+//  re-auth + warning) is explicitly a later sprint (S6, per
+//  `docs/SPRINTPLAN.md`) — rendered here, disabled, for visual fidelity to
+//  the artboard, same precedent as `SettingsView`'s inert BACKUP/ABOUT
+//  rows for destinations earlier sprints hadn't built yet. A live button
+//  that led nowhere would be worse than a visibly inert one.
+//
+
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct ExportView: View {
+    @EnvironmentObject private var session: VaultSession
+    @EnvironmentObject private var settings: AppSettings
+
+    private enum Stage {
+        case authorizing
+        case authorizationFailed(String)
+        case ready
+    }
+
+    @State private var stage: Stage = .authorizing
+
+    @State private var passphrase = ""
+    @State private var repeatPassphrase = ""
+    @State private var exportErrorMessage: String?
+    @State private var isExporting = false
+    @State private var exportedData: Data?
+    @State private var showFileExporter = false
+    @State private var saveConfirmationMessage: String?
+
+    @FocusState private var focusedField: Field?
+    private enum Field { case passphrase, repeatPassphrase }
+
+    var body: some View {
+        Group {
+            switch stage {
+            case .authorizing:
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .authorizationFailed(let message):
+                authorizationFailedState(message)
+            case .ready:
+                formContent
+            }
+        }
+        .background(FerrumTheme.background.ignoresSafeArea())
+        .navigationTitle("Export backup")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await authorize() }
+        .fileExporter(
+            isPresented: $showFileExporter,
+            document: FerrumVaultDocument(data: exportedData ?? Data()),
+            contentType: .data,
+            defaultFilename: "ferrum-backup.ferrumvault",
+            onCompletion: handleSaveCompletion
+        )
+    }
+
+    // MARK: Re-authentication gate (FR-LK-5)
+
+    private func authorize() async {
+        do {
+            try await session.withFreshAuthentication(reason: "Confirm it's you to export your vault") {}
+            stage = .ready
+        } catch {
+            stage = .authorizationFailed(VaultSessionError.from(error).message)
+        }
+    }
+
+    private func authorizationFailedState(_ message: String) -> some View {
+        VStack(spacing: 16) {
+            Image(systemName: "lock.fill")
+                .font(.largeTitle)
+                .foregroundStyle(FerrumTheme.secondaryText)
+            Text(message)
+                .font(.subheadline)
+                .foregroundStyle(FerrumTheme.secondaryText)
+                .multilineTextAlignment(.center)
+            Button("Try again") {
+                stage = .authorizing
+                Task { await authorize() }
+            }
+            .buttonStyle(FerrumPrimaryButtonStyle())
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: Ready state — the real `s8` form
+
+    private var formContent: some View {
+        ScrollView {
+            VStack(spacing: 24) {
+                VStack(spacing: 8) {
+                    Text("One encrypted file with all \(session.entries.count) account\(session.entries.count == 1 ? "" : "s").\nOnly your passphrase can open it.")
+                        .font(.subheadline)
+                        .foregroundStyle(FerrumTheme.secondaryText)
+                        .multilineTextAlignment(.center)
+                }
+
+                passphraseSection
+                repeatPassphraseSection
+                warningCard
+
+                VStack(spacing: 0) {
+                    ExportInfoRow(label: "Format", value: ".ferrumvault")
+                    Divider().overlay(FerrumTheme.cardStroke)
+                    ExportInfoRow(label: "Encryption", value: "Argon2id, XChaCha20-Poly1305")
+                }
+                .background(FerrumTheme.card, in: RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(FerrumTheme.cardStroke, lineWidth: 1))
+
+                if let exportErrorMessage {
+                    Text(exportErrorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(FerrumTheme.warningText)
+                        .padding(10)
+                        .frame(maxWidth: .infinity)
+                        .background(FerrumTheme.warningBackground, in: RoundedRectangle(cornerRadius: 12))
+                        .accessibilityLabel("Export error: \(exportErrorMessage)")
+                }
+
+                if let saveConfirmationMessage {
+                    Text(saveConfirmationMessage)
+                        .font(.footnote)
+                        .foregroundStyle(FerrumTheme.accent)
+                        .frame(maxWidth: .infinity)
+                }
+
+                Button {
+                    exportTapped()
+                } label: {
+                    if isExporting {
+                        ProgressView().tint(FerrumTheme.onAccent)
+                    } else {
+                        Text("Export encrypted file")
+                    }
+                }
+                .buttonStyle(FerrumPrimaryButtonStyle())
+                .disabled(isExporting || session.entries.isEmpty)
+
+                // FR-EX-3 (plain-text export) is S6 scope — see file header.
+                Text("Plain-text export")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(FerrumTheme.secondaryText.opacity(0.5))
+            }
+            .padding()
+        }
+    }
+
+    private var passphraseSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("PASSPHRASE")
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(FerrumTheme.labelText)
+
+            SecureField("At least 12 characters", text: $passphrase)
+                .textContentType(.newPassword)
+                .focused($focusedField, equals: .passphrase)
+                .padding(16)
+                .background(FerrumTheme.card, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(
+                            focusedField == .passphrase ? FerrumTheme.accent : FerrumTheme.cardStroke,
+                            lineWidth: focusedField == .passphrase ? 1.5 : 1
+                        )
+                )
+                .accessibilityLabel("Passphrase")
+
+            let strength = passphraseStrength(passphrase: passphrase)
+            let display = PassphraseStrengthDisplay.display(for: strength, passphraseLength: passphrase.count)
+            if !passphrase.isEmpty {
+                HStack(spacing: 10) {
+                    ForEach(0..<display.totalSegments, id: \.self) { index in
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(index < display.filledSegments ? FerrumTheme.accent : FerrumTheme.cardStroke)
+                            .frame(height: 4)
+                    }
+                }
+                Text(display.caption)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(display.captionColor)
+                    .accessibilityLabel("Passphrase strength: \(display.caption)")
+            }
+
+            if passphrase.count < ExportPassphraseValidation.minimumLength {
+                Text(ExportPassphraseValidation.tooShort(min: ExportPassphraseValidation.minimumLength, got: passphrase.count).message ?? "")
+                    .font(.footnote)
+                    .foregroundStyle(FerrumTheme.secondaryText)
+            }
+        }
+    }
+
+    private var repeatPassphraseSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("REPEAT PASSPHRASE")
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(FerrumTheme.labelText)
+
+            SecureField("Enter it again", text: $repeatPassphrase)
+                .textContentType(.newPassword)
+                .focused($focusedField, equals: .repeatPassphrase)
+                .padding(16)
+                .background(FerrumTheme.card, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(
+                            focusedField == .repeatPassphrase ? FerrumTheme.accent : FerrumTheme.cardStroke,
+                            lineWidth: focusedField == .repeatPassphrase ? 1.5 : 1
+                        )
+                )
+                .accessibilityLabel("Repeat passphrase")
+
+            if !repeatPassphrase.isEmpty {
+                if passphrase == repeatPassphrase {
+                    HStack(spacing: 6) {
+                        Image("CheckmarkIcon")
+                            .renderingMode(.template)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 12, height: 10)
+                            .foregroundStyle(FerrumTheme.accent)
+                        Text("Passphrases match")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(FerrumTheme.accent)
+                    }
+                    .accessibilityElement(children: .combine)
+                } else {
+                    Text("Passphrases don't match")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(FerrumTheme.warningText)
+                }
+            }
+        }
+    }
+
+    private var warningCard: some View {
+        Text("Ferrum cannot recover this passphrase.\nKeep it in your password manager.")
+            .font(.subheadline)
+            .foregroundStyle(FerrumTheme.warningText)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(16)
+            .background(FerrumTheme.warningBackground, in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(FerrumTheme.warningBorder, lineWidth: 1))
+    }
+
+    // MARK: Actions
+
+    private func exportTapped() {
+        let validation = ExportPassphraseValidation.validate(passphrase: passphrase, repeated: repeatPassphrase)
+        guard validation == .ok else {
+            exportErrorMessage = validation.message
+            return
+        }
+
+        isExporting = true
+        exportErrorMessage = nil
+        saveConfirmationMessage = nil
+        do {
+            // FR-EX-1 / invariant I3: the passphrase is handed straight to
+            // the core; nothing in this shell derives a key or encrypts
+            // anything itself.
+            let data = try session.exportToPassphrase(passphrase: passphrase)
+            exportedData = data
+            showFileExporter = true
+        } catch let error as FfiVaultError {
+            exportErrorMessage = VaultFileErrorMessage.message(for: error)
+        } catch {
+            exportErrorMessage = error.localizedDescription
+        }
+        isExporting = false
+    }
+
+    private func handleSaveCompletion(_ result: Result<URL, Error>) {
+        switch result {
+        case .success:
+            // FR-EX-2: only a file the user actually saved counts as a
+            // backup — cancelling the save sheet must not mark the vault
+            // as freshly backed up.
+            settings.lastExportTimestamp = Date()
+            saveConfirmationMessage = "Backup saved."
+        case .failure(let error):
+            // The system save sheet reports the user tapping Cancel as a
+            // failure too (`NSUserCancelledError`) — that's not a real
+            // error and must not be shown as one.
+            let nsError = error as NSError
+            if nsError.domain == NSCocoaErrorDomain, nsError.code == NSUserCancelledError {
+                break
+            }
+            exportErrorMessage = "Couldn't save the file (\(error.localizedDescription))."
+        }
+        exportedData = nil
+    }
+}
+
+private struct ExportInfoRow: View {
+    let label: String
+    let value: String
+
+    var body: some View {
+        HStack {
+            Text(label)
+                .font(.subheadline)
+                .foregroundStyle(FerrumTheme.secondaryText)
+            Spacer()
+            Text(value)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(FerrumTheme.secondaryText)
+        }
+        .padding(16)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+#Preview {
+    NavigationStack {
+        ExportView()
+            .environmentObject(VaultSession())
+            .environmentObject(AppSettings())
+    }
+}

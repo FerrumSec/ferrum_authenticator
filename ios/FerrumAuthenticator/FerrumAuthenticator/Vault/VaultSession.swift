@@ -188,6 +188,66 @@ final class VaultSession: ObservableObject {
         return try handle.currentCode(entryId: entryId)
     }
 
+    // MARK: Sprint S5 — export/import (FR-EX-1, FR-EX-2, FR-IM-1/2/3)
+    //
+    // Every call below is a thin forward to `VaultHandle`, matching
+    // `addEntry`/`currentCode` above — `VaultSession` stays the one place
+    // in the shell holding the handle, and every screen goes through it
+    // rather than reaching for a handle of its own. The three importers
+    // mutate the vault, so each refreshes `entries` on success, same as
+    // `addEntry`; `exportToPassphrase` and `hasChangedSince` are read-only
+    // and don't.
+
+    /// FR-EX-1: exports the vault's current in-memory entries, encrypted
+    /// under `passphrase`. The caller (`ExportView`) is responsible for the
+    /// FR-LK-5 re-authentication gate *before* calling this — this method
+    /// itself does not re-authenticate, matching `addEntry`/`currentCode`
+    /// above (this session's `isUnlocked` gate is a separate, coarser check
+    /// than FR-LK-5's per-action one; see `withFreshAuthentication`).
+    func exportToPassphrase(passphrase: String) throws -> Data {
+        guard let handle else { throw VaultSessionError.notUnlocked }
+        return try handle.exportToPassphrase(passphrase: passphrase)
+    }
+
+    /// FR-EX-2's backup-banner convenience, forwarded as-is.
+    func hasChangedSince(unixTime: Int64) -> Bool {
+        guard let handle else { return false }
+        return handle.hasChangedSince(unixTime: unixTime)
+    }
+
+    /// FR-IM-1: imports a `.ferrumvault` file's bytes under `passphrase`,
+    /// merging into this session's vault. A wrong passphrase (or a
+    /// corrupted file) throws before any state here changes — `entries` is
+    /// only refreshed after a successful merge.
+    @discardableResult
+    func importFerrumvault(bytes: Data, passphrase: String) throws -> FfiMergeReport {
+        guard let handle else { throw VaultSessionError.notUnlocked }
+        let report = try handle.importFerrumvault(bytes: bytes, passphrase: passphrase)
+        refreshEntries()
+        return report
+    }
+
+    /// FR-IM-2: imports one scanned Google Authenticator migration QR code.
+    /// Called once per scanned code — the caller (`GoogleMigrationImportView`)
+    /// owns accumulating `n of m` progress across several calls.
+    @discardableResult
+    func importGoogleMigration(migrationUri: String) throws -> FfiGoogleMigrationImportResult {
+        guard let handle else { throw VaultSessionError.notUnlocked }
+        let result = try handle.importGoogleMigration(migrationUri: migrationUri)
+        refreshEntries()
+        return result
+    }
+
+    /// FR-IM-3: imports a plain `otpauth://` list, one URI per line. Bad
+    /// lines never fail the whole batch (see `FfiPlainListImportResult`).
+    @discardableResult
+    func importPlainOtpauthList(text: String) throws -> FfiPlainListImportResult {
+        guard let handle else { throw VaultSessionError.notUnlocked }
+        let result = try handle.importPlainOtpauthList(text: text)
+        refreshEntries()
+        return result
+    }
+
     /// FR-LK-5: export, show-QR, and delete must each re-authenticate even
     /// when the app is already unlocked — a separate gate from
     /// `isUnlocked`, deliberately not short-circuited by it. `action` only

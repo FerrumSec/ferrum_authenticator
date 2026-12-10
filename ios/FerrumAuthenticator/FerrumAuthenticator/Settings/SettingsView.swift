@@ -14,13 +14,16 @@
 //  shell can make do something: Auto-lock (FR-LK-2), Hide codes until
 //  tapped (FR-CD-3), Clear clipboard (FR-CD-2's expiry), and Appearance.
 //  "App lock" is a read-only status row (FR-LK-1/FR-LK-6 make some device
-//  authentication mandatory — there is nothing to toggle). BACKUP and
-//  ABOUT are reproduced for visual fidelity to the artboard (their rows —
-//  Export, Import, licences, "Why this app is offline," source code — are
-//  later sprints' screens, explicitly out of scope here per this sprint's
-//  own instruction not to build Export/Import), so they're rendered
-//  inert: a chevron for the ones the artboard draws one on, but no
-//  navigation destination yet.
+//  authentication mandatory — there is nothing to toggle). ABOUT is
+//  reproduced for visual fidelity to the artboard (its rows — licences,
+//  "Why this app is offline," source code — are later sprints' screens),
+//  so it's rendered inert: a chevron for the ones the artboard draws one
+//  on, but no navigation destination yet.
+//
+//  Sprint S5 wires up BACKUP's two rows for real: Export backup
+//  (FR-EX-1) and Import (FR-IM-1/2/3), both pushed via the shared
+//  `BackupFlowRoute` (see that file's own doc comment for why it's not
+//  tied to one specific `NavigationPath`).
 //
 
 import LocalAuthentication
@@ -54,6 +57,14 @@ struct SettingsView: View {
                     Button("Done") { dismiss() }
                         .foregroundStyle(FerrumTheme.accent)
                         .fontWeight(.semibold)
+                }
+            }
+            .navigationDestination(for: BackupFlowRoute.self) { route in
+                switch route {
+                case .export:
+                    ExportView()
+                case .importFlow:
+                    ImportView()
                 }
             }
         }
@@ -114,14 +125,32 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: BACKUP (Export/Import are later sprints — inert rows)
+    // MARK: BACKUP
 
     private var backupSection: some View {
         SettingsSection(title: "BACKUP") {
-            SettingsInertRow(label: "Export backup", value: "Not yet backed up", showsChevron: false)
+            NavigationLink(value: BackupFlowRoute.export) {
+                SettingsNavigationRow(label: "Export backup", value: exportStatusText)
+            }
             SettingsDivider()
-            SettingsInertRow(label: "Import", value: nil, showsChevron: true)
+            NavigationLink(value: BackupFlowRoute.importFlow) {
+                SettingsNavigationRow(label: "Import", value: nil, showsChevron: true)
+            }
         }
+    }
+
+    /// `s9`'s own row shows no chevron on "Export backup" (only "Import"
+    /// draws one in the live scene graph) — kept even though the row is
+    /// now tappable, same precedent as the "App lock" status row having no
+    /// chevron while still being informative.
+    private var exportStatusText: String {
+        guard let lastExportTimestamp = settings.lastExportTimestamp else {
+            return "Not yet backed up"
+        }
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .none
+        return "Backed up \(formatter.string(from: lastExportTimestamp))"
     }
 
     // MARK: ABOUT (licences/offline explanation/source code are later content — inert rows)
@@ -243,10 +272,45 @@ private struct SettingsMenuRow<MenuItems: View>: View {
     }
 }
 
+/// Sprint S5: `s9`'s own row look, now wired to a real `NavigationLink`
+/// (Export backup, Import) — visually identical to `SettingsInertRow`
+/// below, but that type's doc comment is specifically about rows with
+/// nowhere to go, which no longer describes these two.
+private struct SettingsNavigationRow: View {
+    let label: String
+    let value: String?
+    /// Matches `s9`'s own split: "Import" draws a chevron, "Export backup"
+    /// doesn't (it shows the backup-status value text instead) — same
+    /// visual rule `SettingsInertRow.showsChevron` encoded before this
+    /// sprint wired either row to a real destination.
+    var showsChevron: Bool = false
+
+    var body: some View {
+        HStack {
+            Text(label)
+                .font(.body)
+                .foregroundStyle(FerrumTheme.titleText)
+            Spacer()
+            if let value {
+                Text(value)
+                    .font(.subheadline)
+                    .foregroundStyle(FerrumTheme.secondaryText)
+            }
+            if showsChevron {
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundStyle(FerrumTheme.secondaryText.opacity(0.6))
+            }
+        }
+        .padding(16)
+        .contentShape(Rectangle())
+    }
+}
+
 /// A row matching the artboard's look for destinations this sprint doesn't
-/// build (Export/Import/licences/offline explanation/source code) — shown
-/// for visual fidelity to `s9`, but deliberately not wired to a
-/// `NavigationLink`: there's nowhere for it to go yet.
+/// build (licences/offline explanation/source code) — shown for visual
+/// fidelity to `s9`, but deliberately not wired to a `NavigationLink`:
+/// there's nowhere for it to go yet.
 private struct SettingsInertRow: View {
     let label: String
     let value: String?

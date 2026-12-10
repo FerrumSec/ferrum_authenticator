@@ -1,0 +1,143 @@
+//
+//  FerrumVaultImportView.swift
+//  FerrumAuthenticator
+//
+//  Sprint S5, FR-IM-1: pick a `.ferrumvault` file, enter its passphrase,
+//  merge it into this vault. Not a separate artboard in the Quar file (the
+//  live `s7` scene graph is the source picker only) — styled with a plain
+//  `Form`, the same precedent `ManualEntryView` set for Add account's own
+//  secondary, undesigned screens, rather than inventing card styling that
+//  belongs to a designer, not this sprint.
+//
+//  A wrong passphrase (`FfiVaultError.WrongPassphrase`, via
+//  `VaultFileErrorMessage`) is worded specifically so the user doesn't
+//  read it as corruption — the vault underneath is untouched, matching
+//  `VaultHandle.importFerrumvault`'s own doc comment that a failed import
+//  never mutates state at all.
+//
+
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct FerrumVaultImportView: View {
+    @Binding var path: NavigationPath
+    @EnvironmentObject private var session: VaultSession
+
+    let onImported: (FfiMergeReport) -> Void
+
+    @State private var pickedFileURL: URL?
+    @State private var showFileImporter = false
+    @State private var passphrase = ""
+    @State private var errorMessage: String?
+    @State private var isImporting = false
+
+    private var ferrumVaultContentType: UTType {
+        UTType(filenameExtension: "ferrumvault") ?? .data
+    }
+
+    var body: some View {
+        Form {
+            Section("File") {
+                Button {
+                    showFileImporter = true
+                } label: {
+                    HStack {
+                        Text(pickedFileURL?.lastPathComponent ?? "Choose .ferrumvault file")
+                            .foregroundStyle(pickedFileURL == nil ? FerrumTheme.accent : FerrumTheme.titleText)
+                        Spacer()
+                        if pickedFileURL != nil {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(FerrumTheme.accent)
+                        }
+                    }
+                }
+            }
+
+            if pickedFileURL != nil {
+                Section("Passphrase") {
+                    SecureField("The passphrase this file was exported with", text: $passphrase)
+                        .textContentType(.password)
+                        .accessibilityLabel("Passphrase")
+                }
+
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .foregroundStyle(FerrumTheme.warningText)
+                            .accessibilityLabel("Import error: \(errorMessage)")
+                    }
+                    .listRowBackground(FerrumTheme.warningBackground)
+                }
+
+                Section {
+                    Button {
+                        importTapped()
+                    } label: {
+                        if isImporting {
+                            ProgressView().tint(FerrumTheme.onAccent)
+                        } else {
+                            Text("Import")
+                        }
+                    }
+                    .buttonStyle(FerrumPrimaryButtonStyle())
+                    .disabled(passphrase.isEmpty || isImporting)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                }
+            }
+        }
+        .navigationTitle("Ferrum vault file")
+        .navigationBarTitleDisplayMode(.inline)
+        .fileImporter(
+            isPresented: $showFileImporter,
+            allowedContentTypes: [ferrumVaultContentType, .data],
+            allowsMultipleSelection: false,
+            onCompletion: handleFilePicked
+        )
+    }
+
+    private func handleFilePicked(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            pickedFileURL = urls.first
+            errorMessage = nil
+        case .failure(let error):
+            errorMessage = "Couldn't open that file (\(error.localizedDescription))."
+        }
+    }
+
+    private func importTapped() {
+        guard let pickedFileURL else { return }
+        isImporting = true
+        errorMessage = nil
+
+        let didStartAccessing = pickedFileURL.startAccessingSecurityScopedResource()
+        defer {
+            if didStartAccessing { pickedFileURL.stopAccessingSecurityScopedResource() }
+        }
+
+        do {
+            // I3: this shell only reads raw bytes off disk here — parsing
+            // and decrypting the `.ferrumvault` payload happens entirely
+            // inside `importFerrumvault`, in Rust.
+            let data = try Data(contentsOf: pickedFileURL)
+            let report = try session.importFerrumvault(bytes: data, passphrase: passphrase)
+            isImporting = false
+            onImported(report)
+            path = NavigationPath()
+        } catch let error as FfiVaultError {
+            isImporting = false
+            errorMessage = VaultFileErrorMessage.message(for: error)
+        } catch {
+            isImporting = false
+            errorMessage = "Couldn't read that file (\(error.localizedDescription))."
+        }
+    }
+}
+
+#Preview {
+    NavigationStack {
+        FerrumVaultImportView(path: .constant(NavigationPath()), onImported: { _ in })
+            .environmentObject(VaultSession())
+    }
+}

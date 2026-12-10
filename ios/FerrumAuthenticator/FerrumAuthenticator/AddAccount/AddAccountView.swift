@@ -8,9 +8,13 @@
 //  entry (FR-AC-5), which is the only place `VaultSession.addEntry` is
 //  called.
 //
-//  Scope note: the reference design's "Import from another app" row is
-//  deliberately omitted here — the Import screen is out of scope for this
-//  sprint (S5) and a row that led nowhere would be worse than no row.
+//  Sprint S5: the reference design's "Import from another app" row, left
+//  out through S4 because the Import screen didn't exist yet, is added
+//  back here now that it does — this matches the PRD's own "Export and
+//  restore on a new phone" flow literally ("On the new phone: install,
+//  finish onboarding, then Add, Import and choose the file"). Pushed via
+//  the shared `BackupFlowRoute` (see that file's doc comment), same
+//  destination Settings' BACKUP section links to.
 //
 //  Sprint S4 design cross-check (`s4`, read live via Quar MCP): fixed two
 //  real deviations from S3's no-design-access build — the "Point the
@@ -63,6 +67,14 @@ struct AddAccountView: View {
                         systemImage: "square.and.pencil",
                         title: "Enter setup key",
                         subtitle: "Type the secret by hand"
+                    )
+                }
+
+                NavigationLink(value: BackupFlowRoute.importFlow) {
+                    AddAccountRow(
+                        systemImage: "tray.and.arrow.down.fill",
+                        title: "Import",
+                        subtitle: "From a Ferrum backup or another app"
                     )
                 }
 
