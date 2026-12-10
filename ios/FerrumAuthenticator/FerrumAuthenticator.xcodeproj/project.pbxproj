@@ -689,7 +689,7 @@
 					"-Xcc",
 					"-fmodule-map-file=$(PROJECT_DIR)/../Generated/ferrum_ffiFFI.modulemap",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.funwayhq.FerrumAuthenticator;
+				PRODUCT_BUNDLE_IDENTIFIER = com.ferrumsec.authenticator;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_INCLUDE_PATHS = "$(PROJECT_DIR)/../Generated";
@@ -726,7 +726,7 @@
 					"-Xcc",
 					"-fmodule-map-file=$(PROJECT_DIR)/../Generated/ferrum_ffiFFI.modulemap",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.funwayhq.FerrumAuthenticator;
+				PRODUCT_BUNDLE_IDENTIFIER = com.ferrumsec.authenticator;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_INCLUDE_PATHS = "$(PROJECT_DIR)/../Generated";
@@ -757,7 +757,7 @@
 					"-Xcc",
 					"-fmodule-map-file=$(PROJECT_DIR)/../Generated/ferrum_ffiFFI.modulemap",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.funwayhq.FerrumAuthenticatorTests;
+				PRODUCT_BUNDLE_IDENTIFIER = com.ferrumsec.authenticatorTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_INCLUDE_PATHS = "$(PROJECT_DIR)/../Generated";
@@ -789,7 +789,7 @@
 					"-Xcc",
 					"-fmodule-map-file=$(PROJECT_DIR)/../Generated/ferrum_ffiFFI.modulemap",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.funwayhq.FerrumAuthenticatorTests;
+				PRODUCT_BUNDLE_IDENTIFIER = com.ferrumsec.authenticatorTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_INCLUDE_PATHS = "$(PROJECT_DIR)/../Generated";

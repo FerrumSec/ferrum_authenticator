@@ -108,12 +108,12 @@ enum AppearanceMode: String, CaseIterable, Identifiable, Codable {
 @MainActor
 final class AppSettings: ObservableObject {
     private enum Keys {
-        static let autoLockTiming = "com.funwayhq.FerrumAuthenticator.settings.autoLockTiming"
-        static let hideCodesUntilTapped = "com.funwayhq.FerrumAuthenticator.settings.hideCodesUntilTapped"
-        static let clipboardExpiry = "com.funwayhq.FerrumAuthenticator.settings.clipboardExpiry"
-        static let appearance = "com.funwayhq.FerrumAuthenticator.settings.appearance"
-        static let lastExportTimestamp = "com.funwayhq.FerrumAuthenticator.settings.lastExportTimestamp"
-        static let lastBackupBannerDismissedAt = "com.funwayhq.FerrumAuthenticator.settings.lastBackupBannerDismissedAt"
+        static let autoLockTiming = "com.ferrumsec.authenticator.settings.autoLockTiming"
+        static let hideCodesUntilTapped = "com.ferrumsec.authenticator.settings.hideCodesUntilTapped"
+        static let clipboardExpiry = "com.ferrumsec.authenticator.settings.clipboardExpiry"
+        static let appearance = "com.ferrumsec.authenticator.settings.appearance"
+        static let lastExportTimestamp = "com.ferrumsec.authenticator.settings.lastExportTimestamp"
+        static let lastBackupBannerDismissedAt = "com.ferrumsec.authenticator.settings.lastBackupBannerDismissedAt"
     }
 
     private let defaults: UserDefaults

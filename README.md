@@ -27,8 +27,7 @@ parser is part of S7's release gate. See `docs/SPRINTPLAN.md` for exactly what e
 and what's still ahead (closing out S7 — including HOTP's counter-advance path, found missing by a
 completeness audit and being fixed now — then S8's release hardening).
 
-The Android app's package is `com.ferrumsec.authenticator`; the iOS bundle identifier is
-`com.funwayhq.FerrumAuthenticator`.
+Both apps use `com.ferrumsec.authenticator` as their package/bundle identifier.
 
 ## Architecture
 

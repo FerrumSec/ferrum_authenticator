@@ -24,7 +24,7 @@ struct RootView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var lockCoordinator: AppLockCoordinator
 
-    @AppStorage("com.funwayhq.FerrumAuthenticator.onboardingComplete")
+    @AppStorage("com.ferrumsec.authenticator.onboardingComplete")
     private var onboardingComplete = false
 
     var body: some View {

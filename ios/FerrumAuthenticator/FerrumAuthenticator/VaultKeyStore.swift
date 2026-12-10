@@ -208,12 +208,12 @@ final class VaultKeyStore: @unchecked Sendable {
 
     init(
         keyTagSuffix: String = "vaultWrappingKey",
-        service: String = "com.funwayhq.FerrumAuthenticator.vaultKey",
+        service: String = "com.ferrumsec.authenticator.vaultKey",
         authenticationAvailability: DeviceAuthenticationAvailability = SystemDeviceAuthenticationAvailability(),
         biometryEnrollmentState: BiometryEnrollmentState = SystemBiometryEnrollmentState(),
         defaults: UserDefaults = .standard
     ) {
-        let bundleID = Bundle.main.bundleIdentifier ?? "com.funwayhq.FerrumAuthenticator"
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.ferrumsec.authenticator"
         self.wrappingKeyTag = Data("\(bundleID).\(keyTagSuffix)".utf8)
         self.wrappedVaultKeyService = "\(service).\(keyTagSuffix)"
         self.authenticationAvailability = authenticationAvailability

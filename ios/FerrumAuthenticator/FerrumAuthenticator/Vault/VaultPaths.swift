@@ -50,7 +50,7 @@ enum VaultPaths {
             )
         }
 
-        let bundleID = Bundle.main.bundleIdentifier ?? "com.funwayhq.FerrumAuthenticator"
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.ferrumsec.authenticator"
         let vaultDirectory = baseDirectory.appendingPathComponent(bundleID, isDirectory: true)
 
         if !fileManager.fileExists(atPath: vaultDirectory.path) {
