@@ -41,6 +41,7 @@
 		90B73D9974114072B30E76F1 /* AutoLockControllerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02BA2586DB5649F3BA568ED9 /* AutoLockControllerTests.swift */; };
 		5C03A04C399E4F6CBF37DD90 /* AppSettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9836DB3F3394D4689BA0605 /* AppSettingsTests.swift */; };
 		56457AF311804CDBB6651A40 /* VaultSessionReauthTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B5161E7C8D0471DB36661C4 /* VaultSessionReauthTests.swift */; };
+		EF7043A463FA82C605A9D896 /* VaultSessionErrorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC15A5A04C433B2575BED2A8 /* VaultSessionErrorTests.swift */; };
 		3E7F793533C3469588497CD2 /* VaultKeyStoreEnrollmentChangeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D802DE711AD245859FDA7E2E /* VaultKeyStoreEnrollmentChangeTests.swift */; };
 		E25202A4A9F94115A6DACCCF /* CodeVisibilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A13D5A6AE07E4C838F036666 /* CodeVisibilityTests.swift */; };
 		49DCDBDA0B2A499EA4927777 /* BackupFlowRoute.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0D58B2C00541D4A810F3B5 /* BackupFlowRoute.swift */; };
@@ -111,6 +112,7 @@
 		02BA2586DB5649F3BA568ED9 /* AutoLockControllerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoLockControllerTests.swift; sourceTree = "<group>"; };
 		E9836DB3F3394D4689BA0605 /* AppSettingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettingsTests.swift; sourceTree = "<group>"; };
 		5B5161E7C8D0471DB36661C4 /* VaultSessionReauthTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultSessionReauthTests.swift; sourceTree = "<group>"; };
+		AC15A5A04C433B2575BED2A8 /* VaultSessionErrorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultSessionErrorTests.swift; sourceTree = "<group>"; };
 		D802DE711AD245859FDA7E2E /* VaultKeyStoreEnrollmentChangeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultKeyStoreEnrollmentChangeTests.swift; sourceTree = "<group>"; };
 		A13D5A6AE07E4C838F036666 /* CodeVisibilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeVisibilityTests.swift; sourceTree = "<group>"; };
 		DD0D58B2C00541D4A810F3B5 /* BackupFlowRoute.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupFlowRoute.swift; sourceTree = "<group>"; };
@@ -224,6 +226,7 @@
 				02BA2586DB5649F3BA568ED9 /* AutoLockControllerTests.swift */,
 				E9836DB3F3394D4689BA0605 /* AppSettingsTests.swift */,
 				5B5161E7C8D0471DB36661C4 /* VaultSessionReauthTests.swift */,
+				AC15A5A04C433B2575BED2A8 /* VaultSessionErrorTests.swift */,
 				D802DE711AD245859FDA7E2E /* VaultKeyStoreEnrollmentChangeTests.swift */,
 				A13D5A6AE07E4C838F036666 /* CodeVisibilityTests.swift */,
 					BA0C4C547B794B68992C7C2A /* ExportPassphraseValidationTests.swift */,
@@ -396,6 +399,7 @@
 				90B73D9974114072B30E76F1 /* AutoLockControllerTests.swift in Sources */,
 				5C03A04C399E4F6CBF37DD90 /* AppSettingsTests.swift in Sources */,
 				56457AF311804CDBB6651A40 /* VaultSessionReauthTests.swift in Sources */,
+				EF7043A463FA82C605A9D896 /* VaultSessionErrorTests.swift in Sources */,
 				3E7F793533C3469588497CD2 /* VaultKeyStoreEnrollmentChangeTests.swift in Sources */,
 				E25202A4A9F94115A6DACCCF /* CodeVisibilityTests.swift in Sources */,
 				0C950C63A0D5455784CA9F59 /* ExportPassphraseValidationTests.swift in Sources */,

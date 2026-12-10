@@ -39,6 +39,7 @@ enum VaultSessionError: Error, Equatable {
     case authenticationFailed
     case biometryEnrollmentChanged
     case vaultUnavailable(String)
+    case vaultFileError(String)
     case notUnlocked
 
     var message: String {
@@ -52,6 +53,14 @@ enum VaultSessionError: Error, Equatable {
             return "Your enrolled Face ID or Touch ID changed. Enter your device passcode once to keep using Ferrum."
         case .vaultUnavailable(let detail):
             return "Ferrum couldn't open your vault (\(detail))."
+        case .vaultFileError(let message):
+            // Already rendered by `VaultFileErrorMessage.message(for:)` in
+            // `from(_:)` below - the same fixed-string mapper Import/Export
+            // use (invariant I2). Stored pre-rendered, not as the raw
+            // `FfiVaultError`, because that type isn't `Equatable` and this
+            // enum needs to stay so (`LockScreenView`'s `== .biometry...`
+            // checks).
+            return message
         case .notUnlocked:
             return "Unlock Ferrum before doing that."
         }
@@ -72,7 +81,7 @@ enum VaultSessionError: Error, Equatable {
             }
         }
         if let vaultError = error as? FfiVaultError {
-            return .vaultUnavailable(vaultError.errorDescription ?? String(describing: vaultError))
+            return .vaultFileError(VaultFileErrorMessage.message(for: vaultError))
         }
         if let pathError = error as? VaultPathsError {
             return .vaultUnavailable(String(describing: pathError))
