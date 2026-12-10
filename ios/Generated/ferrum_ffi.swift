@@ -645,6 +645,36 @@ public protocol VaultHandleProtocol: AnyObject, Sendable {
     func currentCode(entryId: String) throws  -> FfiCode
     
     /**
+     * Tombstones an entry (FR-OR-4): sets `deleted_at` rather than
+     * physically removing the record, matching `FORMAT.md`'s
+     * tombstone-based deletion/merge semantics (kept so a future sync
+     * phase, or a `.ferrumvault` re-import, can reconcile the delete
+     * instead of silently resurrecting the entry). After this call
+     * succeeds, [`Self::list_entries`] never returns this entry again,
+     * although the tombstone itself survives a reopen-from-disk and an
+     * export/import round trip, exactly like any other entry field.
+     */
+    func deleteEntry(id: String) throws 
+    
+    /**
+     * Returns the one `otpauth://` URI for a single live entry (FR-OR-5,
+     * "show as QR"). **This is the fourth and only other sanctioned path a
+     * raw seed is allowed to cross the shell/core boundary on, alongside
+     * add, import, and export (invariant I2)** — it exists solely for an
+     * explicit, user-initiated "show this account as a QR code" action,
+     * never for anything a shell would call incidentally (there is no
+     * listing call, no code-generation call, nothing else in this crate
+     * that reaches for an entry's secret this way).
+     *
+     * Matching every other sensitive export in this crate
+     * (`export_to_passphrase`, `export_otpauth_list`, `export_cxf`), this
+     * method itself does not check who is calling it or require
+     * re-authentication first — FR-OR-5's "re-authenticated" requirement
+     * is enforced by the shell, before it calls this, not by this crate.
+     */
+    func entryOtpauthUri(id: String) throws  -> String
+    
+    /**
      * Exports this handle's current in-memory entries as a plaintext CXF
      * 1.0 JSON file (FR-EX-3). HOTP entries are excluded (CXF 1.0 has no
      * HOTP credential type) and counted in the result's `skipped_hotp`,
@@ -688,6 +718,21 @@ public protocol VaultHandleProtocol: AnyObject, Sendable {
      * is this method's job.
      */
     func exportToPassphrase(passphrase: String) throws  -> Data
+    
+    /**
+     * Checks whether `draft` — a not-yet-saved entry fresh out of
+     * [`crate::parse_otpauth`] or [`crate::validate_manual_entry`] — is the
+     * same account as one already in this vault (FR-AC-6), per
+     * `FORMAT.md` merge rule 2 (same `secret` + `issuer` + `account`).
+     *
+     * The comparison happens entirely inside Rust (`vault::find_duplicate`,
+     * the exact comparator `vault::merge_entries` already uses for bulk
+     * import, not a second one written here); only a match/no-match and
+     * the matched *existing* entry's non-secret fields — [`FfiEntry`] has
+     * no `secret` field at all — ever cross back out. The shell never sees
+     * any existing entry's secret through this call, even on a match.
+     */
+    func findDuplicate(draft: FfiEntryDraft)  -> FfiEntry?
     
     /**
      * FR-EX-2's backup-reminder banner needs "has anything changed since
@@ -776,11 +821,54 @@ public protocol VaultHandleProtocol: AnyObject, Sendable {
     
     /**
      * Every live (non-tombstoned) entry, for the Code list screen
-     * (FR-CD-1). S3 has no delete flow, so a tombstone should never
-     * actually appear here yet — the filter is defensive, matching what
-     * every other reader of this vault format is expected to do.
+     * (FR-CD-1), ordered for direct display: **favorites first**, then
+     * ascending by [`FfiEntry::sort`] within each of those two groups, with
+     * ties (equal `sort`, e.g. the default `0` before anything has been
+     * explicitly reordered) broken by ascending `created_at` so the order
+     * is still stable and predictable. This ordering is this method's job,
+     * not the shell's — a shell should render what this returns as-is
+     * rather than re-sorting it, so both platforms show the same order for
+     * the same vault. [`Self::set_favorite`] and [`Self::reorder`] are how
+     * a shell changes what this produces.
      */
     func listEntries()  -> [FfiEntry]
+    
+    /**
+     * Persists a new display order for the live entries named in
+     * `ordered_ids` (FR-OR-2): the entry with id `ordered_ids[0]` gets
+     * `sort = 0`, `ordered_ids[1]` gets `sort = 1`, and so on, bumping each
+     * one's `updated_at`. A live entry **not** named in `ordered_ids` keeps
+     * its existing `sort` untouched — a shell reordering only the
+     * favorites section, say, doesn't have to also re-send every other
+     * entry's id just to leave it alone.
+     *
+     * Rejects the whole call with [`FfiVaultError::EntryNotFound`], without
+     * writing anything, if `ordered_ids` contains an id that isn't a
+     * malformed UUID or doesn't name a live entry — the same fail-closed,
+     * validate-before-mutate discipline every other mutating method here
+     * follows.
+     */
+    func reorder(orderedIds: [String]) throws 
+    
+    /**
+     * Toggles `favorite` on an existing entry and bumps `updated_at`
+     * (FR-OR-2). See [`Self::list_entries`] for how `favorite` affects
+     * display order.
+     */
+    func setFavorite(id: String, favorite: Bool) throws  -> FfiEntry
+    
+    /**
+     * Updates `issuer`/`account`/`note` on an existing entry and bumps
+     * `updated_at` (FR-OR-3). Every other field — `secret`, `algorithm`,
+     * `digits`, `period`/`counter`, `favorite`, `sort`, and `id` itself —
+     * is untouched, and this method's own signature makes that a
+     * structural guarantee rather than a convention: there is simply no
+     * parameter here a caller could use to pass a new secret or algorithm
+     * through. Changing the secret an entry was created with is not a
+     * supported operation at all (`FORMAT.md`: "never editable after
+     * creation").
+     */
+    func updateEntry(id: String, issuer: String?, account: String, note: String?) throws  -> FfiEntry
     
 }
 /**
@@ -888,6 +976,51 @@ open func currentCode(entryId: String)throws  -> FfiCode  {
 }
     
     /**
+     * Tombstones an entry (FR-OR-4): sets `deleted_at` rather than
+     * physically removing the record, matching `FORMAT.md`'s
+     * tombstone-based deletion/merge semantics (kept so a future sync
+     * phase, or a `.ferrumvault` re-import, can reconcile the delete
+     * instead of silently resurrecting the entry). After this call
+     * succeeds, [`Self::list_entries`] never returns this entry again,
+     * although the tombstone itself survives a reopen-from-disk and an
+     * export/import round trip, exactly like any other entry field.
+     */
+open func deleteEntry(id: String)throws   {try rustCallWithError(FfiConverterTypeFfiVaultError_lift) {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_method_vaulthandle_delete_entry(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Returns the one `otpauth://` URI for a single live entry (FR-OR-5,
+     * "show as QR"). **This is the fourth and only other sanctioned path a
+     * raw seed is allowed to cross the shell/core boundary on, alongside
+     * add, import, and export (invariant I2)** — it exists solely for an
+     * explicit, user-initiated "show this account as a QR code" action,
+     * never for anything a shell would call incidentally (there is no
+     * listing call, no code-generation call, nothing else in this crate
+     * that reaches for an entry's secret this way).
+     *
+     * Matching every other sensitive export in this crate
+     * (`export_to_passphrase`, `export_otpauth_list`, `export_cxf`), this
+     * method itself does not check who is calling it or require
+     * re-authentication first — FR-OR-5's "re-authenticated" requirement
+     * is enforced by the shell, before it calls this, not by this crate.
+     */
+open func entryOtpauthUri(id: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeFfiVaultError_lift) {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_method_vaulthandle_entry_otpauth_uri(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Exports this handle's current in-memory entries as a plaintext CXF
      * 1.0 JSON file (FR-EX-3). HOTP entries are excluded (CXF 1.0 has no
      * HOTP credential type) and counted in the result's `skipped_hotp`,
@@ -950,6 +1083,29 @@ open func exportToPassphrase(passphrase: String)throws  -> Data  {
     uniffi_ferrum_ffi_fn_method_vaulthandle_export_to_passphrase(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(passphrase),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Checks whether `draft` — a not-yet-saved entry fresh out of
+     * [`crate::parse_otpauth`] or [`crate::validate_manual_entry`] — is the
+     * same account as one already in this vault (FR-AC-6), per
+     * `FORMAT.md` merge rule 2 (same `secret` + `issuer` + `account`).
+     *
+     * The comparison happens entirely inside Rust (`vault::find_duplicate`,
+     * the exact comparator `vault::merge_entries` already uses for bulk
+     * import, not a second one written here); only a match/no-match and
+     * the matched *existing* entry's non-secret fields — [`FfiEntry`] has
+     * no `secret` field at all — ever cross back out. The shell never sees
+     * any existing entry's secret through this call, even on a match.
+     */
+open func findDuplicate(draft: FfiEntryDraft) -> FfiEntry?  {
+    return try!  FfiConverterOptionTypeFfiEntry.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_method_vaulthandle_find_duplicate(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeFfiEntryDraft_lower(draft),uniffiCallStatus
     )
 })
 }
@@ -1114,15 +1270,85 @@ open func importTwofas(text: String)throws  -> FfiThirdPartyImportResult  {
     
     /**
      * Every live (non-tombstoned) entry, for the Code list screen
-     * (FR-CD-1). S3 has no delete flow, so a tombstone should never
-     * actually appear here yet — the filter is defensive, matching what
-     * every other reader of this vault format is expected to do.
+     * (FR-CD-1), ordered for direct display: **favorites first**, then
+     * ascending by [`FfiEntry::sort`] within each of those two groups, with
+     * ties (equal `sort`, e.g. the default `0` before anything has been
+     * explicitly reordered) broken by ascending `created_at` so the order
+     * is still stable and predictable. This ordering is this method's job,
+     * not the shell's — a shell should render what this returns as-is
+     * rather than re-sorting it, so both platforms show the same order for
+     * the same vault. [`Self::set_favorite`] and [`Self::reorder`] are how
+     * a shell changes what this produces.
      */
 open func listEntries() -> [FfiEntry]  {
     return try!  FfiConverterSequenceTypeFfiEntry.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_ferrum_ffi_fn_method_vaulthandle_list_entries(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Persists a new display order for the live entries named in
+     * `ordered_ids` (FR-OR-2): the entry with id `ordered_ids[0]` gets
+     * `sort = 0`, `ordered_ids[1]` gets `sort = 1`, and so on, bumping each
+     * one's `updated_at`. A live entry **not** named in `ordered_ids` keeps
+     * its existing `sort` untouched — a shell reordering only the
+     * favorites section, say, doesn't have to also re-send every other
+     * entry's id just to leave it alone.
+     *
+     * Rejects the whole call with [`FfiVaultError::EntryNotFound`], without
+     * writing anything, if `ordered_ids` contains an id that isn't a
+     * malformed UUID or doesn't name a live entry — the same fail-closed,
+     * validate-before-mutate discipline every other mutating method here
+     * follows.
+     */
+open func reorder(orderedIds: [String])throws   {try rustCallWithError(FfiConverterTypeFfiVaultError_lift) {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_method_vaulthandle_reorder(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(orderedIds),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Toggles `favorite` on an existing entry and bumps `updated_at`
+     * (FR-OR-2). See [`Self::list_entries`] for how `favorite` affects
+     * display order.
+     */
+open func setFavorite(id: String, favorite: Bool)throws  -> FfiEntry  {
+    return try  FfiConverterTypeFfiEntry_lift(try rustCallWithError(FfiConverterTypeFfiVaultError_lift) {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_method_vaulthandle_set_favorite(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),
+        FfiConverterBool.lower(favorite),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Updates `issuer`/`account`/`note` on an existing entry and bumps
+     * `updated_at` (FR-OR-3). Every other field — `secret`, `algorithm`,
+     * `digits`, `period`/`counter`, `favorite`, `sort`, and `id` itself —
+     * is untouched, and this method's own signature makes that a
+     * structural guarantee rather than a convention: there is simply no
+     * parameter here a caller could use to pass a new secret or algorithm
+     * through. Changing the secret an entry was created with is not a
+     * supported operation at all (`FORMAT.md`: "never editable after
+     * creation").
+     */
+open func updateEntry(id: String, issuer: String?, account: String, note: String?)throws  -> FfiEntry  {
+    return try  FfiConverterTypeFfiEntry_lift(try rustCallWithError(FfiConverterTypeFfiVaultError_lift) {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_method_vaulthandle_update_entry(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),
+        FfiConverterOptionString.lower(issuer),
+        FfiConverterString.lower(account),
+        FfiConverterOptionString.lower(note),uniffiCallStatus
     )
 })
 }
@@ -2948,6 +3174,55 @@ fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeFfiEntry: FfiConverterRustBuffer {
+    typealias SwiftType = FfiEntry?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeFfiEntry.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeFfiEntry.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
+    typealias SwiftType = [String]
+
+    public static func write(_ value: [String], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterString.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [String] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [String]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterString.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeFfiBadLine: FfiConverterRustBuffer {
     typealias SwiftType = [FfiBadLine]
 
@@ -3144,6 +3419,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_ferrum_ffi_checksum_method_vaulthandle_current_code() != 25139) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_ferrum_ffi_checksum_method_vaulthandle_delete_entry() != 4537) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ferrum_ffi_checksum_method_vaulthandle_entry_otpauth_uri() != 4223) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_ferrum_ffi_checksum_method_vaulthandle_export_cxf() != 38002) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -3151,6 +3432,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ferrum_ffi_checksum_method_vaulthandle_export_to_passphrase() != 63577) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ferrum_ffi_checksum_method_vaulthandle_find_duplicate() != 5638) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ferrum_ffi_checksum_method_vaulthandle_has_changed_since() != 24608) {
@@ -3180,7 +3464,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_ferrum_ffi_checksum_method_vaulthandle_import_twofas() != 29147) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_ferrum_ffi_checksum_method_vaulthandle_list_entries() != 57273) {
+    if (uniffi_ferrum_ffi_checksum_method_vaulthandle_list_entries() != 54395) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ferrum_ffi_checksum_method_vaulthandle_reorder() != 60383) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ferrum_ffi_checksum_method_vaulthandle_set_favorite() != 32257) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ferrum_ffi_checksum_method_vaulthandle_update_entry() != 59343) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ferrum_ffi_checksum_constructor_vaulthandle_new() != 64588) {

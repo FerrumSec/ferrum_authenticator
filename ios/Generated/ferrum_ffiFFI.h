@@ -268,6 +268,16 @@ RustBuffer uniffi_ferrum_ffi_fn_method_vaulthandle_add_entry(uint64_t ptr, RustB
 RustBuffer uniffi_ferrum_ffi_fn_method_vaulthandle_current_code(uint64_t ptr, RustBuffer entry_id, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_DELETE_ENTRY
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_DELETE_ENTRY
+void uniffi_ferrum_ffi_fn_method_vaulthandle_delete_entry(uint64_t ptr, RustBuffer id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_ENTRY_OTPAUTH_URI
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_ENTRY_OTPAUTH_URI
+RustBuffer uniffi_ferrum_ffi_fn_method_vaulthandle_entry_otpauth_uri(uint64_t ptr, RustBuffer id, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_EXPORT_CXF
 #define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_EXPORT_CXF
 RustBuffer uniffi_ferrum_ffi_fn_method_vaulthandle_export_cxf(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -281,6 +291,11 @@ RustBuffer uniffi_ferrum_ffi_fn_method_vaulthandle_export_otpauth_list(uint64_t 
 #ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_EXPORT_TO_PASSPHRASE
 #define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_EXPORT_TO_PASSPHRASE
 RustBuffer uniffi_ferrum_ffi_fn_method_vaulthandle_export_to_passphrase(uint64_t ptr, RustBuffer passphrase, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_FIND_DUPLICATE
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_FIND_DUPLICATE
+RustBuffer uniffi_ferrum_ffi_fn_method_vaulthandle_find_duplicate(uint64_t ptr, RustBuffer draft, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_HAS_CHANGED_SINCE
@@ -331,6 +346,21 @@ RustBuffer uniffi_ferrum_ffi_fn_method_vaulthandle_import_twofas(uint64_t ptr, R
 #ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_LIST_ENTRIES
 #define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_LIST_ENTRIES
 RustBuffer uniffi_ferrum_ffi_fn_method_vaulthandle_list_entries(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_REORDER
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_REORDER
+void uniffi_ferrum_ffi_fn_method_vaulthandle_reorder(uint64_t ptr, RustBuffer ordered_ids, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_SET_FAVORITE
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_SET_FAVORITE
+RustBuffer uniffi_ferrum_ffi_fn_method_vaulthandle_set_favorite(uint64_t ptr, RustBuffer id, int8_t favorite, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_UPDATE_ENTRY
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_UPDATE_ENTRY
+RustBuffer uniffi_ferrum_ffi_fn_method_vaulthandle_update_entry(uint64_t ptr, RustBuffer id, RustBuffer issuer, RustBuffer account, RustBuffer note, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_FUNC_FERRUM_VERSION
@@ -661,6 +691,18 @@ uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_current_code(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_DELETE_ENTRY
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_DELETE_ENTRY
+uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_delete_entry(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_ENTRY_OTPAUTH_URI
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_ENTRY_OTPAUTH_URI
+uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_entry_otpauth_uri(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_EXPORT_CXF
 #define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_EXPORT_CXF
 uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_export_cxf(void
@@ -676,6 +718,12 @@ uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_export_otpauth_list(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_EXPORT_TO_PASSPHRASE
 #define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_EXPORT_TO_PASSPHRASE
 uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_export_to_passphrase(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_FIND_DUPLICATE
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_FIND_DUPLICATE
+uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_find_duplicate(void
     
 );
 #endif
@@ -736,6 +784,24 @@ uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_import_twofas(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_LIST_ENTRIES
 #define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_LIST_ENTRIES
 uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_list_entries(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_REORDER
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_REORDER
+uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_reorder(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_SET_FAVORITE
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_SET_FAVORITE
+uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_set_favorite(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_UPDATE_ENTRY
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_UPDATE_ENTRY
+uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_update_entry(void
     
 );
 #endif

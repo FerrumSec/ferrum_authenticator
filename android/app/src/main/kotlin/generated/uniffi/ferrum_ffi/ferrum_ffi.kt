@@ -747,11 +747,17 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_current_code(
     ): Int
+    external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_delete_entry(
+    ): Int
+    external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_entry_otpauth_uri(
+    ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_export_cxf(
     ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_export_otpauth_list(
     ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_export_to_passphrase(
+    ): Int
+    external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_find_duplicate(
     ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_has_changed_since(
     ): Int
@@ -772,6 +778,12 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_import_twofas(
     ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_list_entries(
+    ): Int
+    external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_reorder(
+    ): Int
+    external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_set_favorite(
+    ): Int
+    external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_update_entry(
     ): Int
     external fun uniffi_ferrum_ffi_checksum_constructor_vaulthandle_new(
     ): Int
@@ -806,11 +818,17 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_current_code(`ptr`: Long,`entryId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_ferrum_ffi_fn_method_vaulthandle_delete_entry(`ptr`: Long,`id`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_ferrum_ffi_fn_method_vaulthandle_entry_otpauth_uri(`ptr`: Long,`id`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_export_cxf(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_export_otpauth_list(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_export_to_passphrase(`ptr`: Long,`passphrase`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ferrum_ffi_fn_method_vaulthandle_find_duplicate(`ptr`: Long,`draft`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_has_changed_since(`ptr`: Long,`unixTime`: Long,uniffi_out_err: Pointer, 
     ): Byte
@@ -831,6 +849,12 @@ internal object UniffiLib {
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_import_twofas(`ptr`: Long,`text`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_list_entries(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ferrum_ffi_fn_method_vaulthandle_reorder(`ptr`: Long,`orderedIds`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_ferrum_ffi_fn_method_vaulthandle_set_favorite(`ptr`: Long,`id`: RustBuffer.ByValue,`favorite`: Byte,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ferrum_ffi_fn_method_vaulthandle_update_entry(`ptr`: Long,`id`: RustBuffer.ByValue,`issuer`: RustBuffer.ByValue,`account`: RustBuffer.ByValue,`note`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_func_ferrum_version(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -982,6 +1006,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_current_code() and 0xFFFF) != 25139) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_delete_entry() and 0xFFFF) != 4537) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_entry_otpauth_uri() and 0xFFFF) != 4223) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_export_cxf() and 0xFFFF) != 38002) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -989,6 +1019,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_export_to_passphrase() and 0xFFFF) != 63577) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_find_duplicate() and 0xFFFF) != 5638) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_has_changed_since() and 0xFFFF) != 24608) {
@@ -1018,7 +1051,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_twofas() and 0xFFFF) != 29147) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_list_entries() and 0xFFFF) != 57273) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_list_entries() and 0xFFFF) != 54395) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_reorder() and 0xFFFF) != 60383) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_set_favorite() and 0xFFFF) != 32257) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_update_entry() and 0xFFFF) != 59343) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_constructor_vaulthandle_new() and 0xFFFF) != 64588) {
@@ -1467,6 +1509,36 @@ public interface VaultHandleInterface {
     fun `currentCode`(`entryId`: kotlin.String): FfiCode
     
     /**
+     * Tombstones an entry (FR-OR-4): sets `deleted_at` rather than
+     * physically removing the record, matching `FORMAT.md`'s
+     * tombstone-based deletion/merge semantics (kept so a future sync
+     * phase, or a `.ferrumvault` re-import, can reconcile the delete
+     * instead of silently resurrecting the entry). After this call
+     * succeeds, [`Self::list_entries`] never returns this entry again,
+     * although the tombstone itself survives a reopen-from-disk and an
+     * export/import round trip, exactly like any other entry field.
+     */
+    fun `deleteEntry`(`id`: kotlin.String)
+    
+    /**
+     * Returns the one `otpauth://` URI for a single live entry (FR-OR-5,
+     * "show as QR"). **This is the fourth and only other sanctioned path a
+     * raw seed is allowed to cross the shell/core boundary on, alongside
+     * add, import, and export (invariant I2)** — it exists solely for an
+     * explicit, user-initiated "show this account as a QR code" action,
+     * never for anything a shell would call incidentally (there is no
+     * listing call, no code-generation call, nothing else in this crate
+     * that reaches for an entry's secret this way).
+     *
+     * Matching every other sensitive export in this crate
+     * (`export_to_passphrase`, `export_otpauth_list`, `export_cxf`), this
+     * method itself does not check who is calling it or require
+     * re-authentication first — FR-OR-5's "re-authenticated" requirement
+     * is enforced by the shell, before it calls this, not by this crate.
+     */
+    fun `entryOtpauthUri`(`id`: kotlin.String): kotlin.String
+    
+    /**
      * Exports this handle's current in-memory entries as a plaintext CXF
      * 1.0 JSON file (FR-EX-3). HOTP entries are excluded (CXF 1.0 has no
      * HOTP credential type) and counted in the result's `skipped_hotp`,
@@ -1510,6 +1582,21 @@ public interface VaultHandleInterface {
      * is this method's job.
      */
     fun `exportToPassphrase`(`passphrase`: kotlin.String): kotlin.ByteArray
+    
+    /**
+     * Checks whether `draft` — a not-yet-saved entry fresh out of
+     * [`crate::parse_otpauth`] or [`crate::validate_manual_entry`] — is the
+     * same account as one already in this vault (FR-AC-6), per
+     * `FORMAT.md` merge rule 2 (same `secret` + `issuer` + `account`).
+     *
+     * The comparison happens entirely inside Rust (`vault::find_duplicate`,
+     * the exact comparator `vault::merge_entries` already uses for bulk
+     * import, not a second one written here); only a match/no-match and
+     * the matched *existing* entry's non-secret fields — [`FfiEntry`] has
+     * no `secret` field at all — ever cross back out. The shell never sees
+     * any existing entry's secret through this call, even on a match.
+     */
+    fun `findDuplicate`(`draft`: FfiEntryDraft): FfiEntry?
     
     /**
      * FR-EX-2's backup-reminder banner needs "has anything changed since
@@ -1598,11 +1685,54 @@ public interface VaultHandleInterface {
     
     /**
      * Every live (non-tombstoned) entry, for the Code list screen
-     * (FR-CD-1). S3 has no delete flow, so a tombstone should never
-     * actually appear here yet — the filter is defensive, matching what
-     * every other reader of this vault format is expected to do.
+     * (FR-CD-1), ordered for direct display: **favorites first**, then
+     * ascending by [`FfiEntry::sort`] within each of those two groups, with
+     * ties (equal `sort`, e.g. the default `0` before anything has been
+     * explicitly reordered) broken by ascending `created_at` so the order
+     * is still stable and predictable. This ordering is this method's job,
+     * not the shell's — a shell should render what this returns as-is
+     * rather than re-sorting it, so both platforms show the same order for
+     * the same vault. [`Self::set_favorite`] and [`Self::reorder`] are how
+     * a shell changes what this produces.
      */
     fun `listEntries`(): List<FfiEntry>
+    
+    /**
+     * Persists a new display order for the live entries named in
+     * `ordered_ids` (FR-OR-2): the entry with id `ordered_ids[0]` gets
+     * `sort = 0`, `ordered_ids[1]` gets `sort = 1`, and so on, bumping each
+     * one's `updated_at`. A live entry **not** named in `ordered_ids` keeps
+     * its existing `sort` untouched — a shell reordering only the
+     * favorites section, say, doesn't have to also re-send every other
+     * entry's id just to leave it alone.
+     *
+     * Rejects the whole call with [`FfiVaultError::EntryNotFound`], without
+     * writing anything, if `ordered_ids` contains an id that isn't a
+     * malformed UUID or doesn't name a live entry — the same fail-closed,
+     * validate-before-mutate discipline every other mutating method here
+     * follows.
+     */
+    fun `reorder`(`orderedIds`: List<kotlin.String>)
+    
+    /**
+     * Toggles `favorite` on an existing entry and bumps `updated_at`
+     * (FR-OR-2). See [`Self::list_entries`] for how `favorite` affects
+     * display order.
+     */
+    fun `setFavorite`(`id`: kotlin.String, `favorite`: kotlin.Boolean): FfiEntry
+    
+    /**
+     * Updates `issuer`/`account`/`note` on an existing entry and bumps
+     * `updated_at` (FR-OR-3). Every other field — `secret`, `algorithm`,
+     * `digits`, `period`/`counter`, `favorite`, `sort`, and `id` itself —
+     * is untouched, and this method's own signature makes that a
+     * structural guarantee rather than a convention: there is simply no
+     * parameter here a caller could use to pass a new secret or algorithm
+     * through. Changing the secret an entry was created with is not a
+     * supported operation at all (`FORMAT.md`: "never editable after
+     * creation").
+     */
+    fun `updateEntry`(`id`: kotlin.String, `issuer`: kotlin.String?, `account`: kotlin.String, `note`: kotlin.String?): FfiEntry
     
     companion object
 }
@@ -1776,6 +1906,61 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
 
     
     /**
+     * Tombstones an entry (FR-OR-4): sets `deleted_at` rather than
+     * physically removing the record, matching `FORMAT.md`'s
+     * tombstone-based deletion/merge semantics (kept so a future sync
+     * phase, or a `.ferrumvault` re-import, can reconcile the delete
+     * instead of silently resurrecting the entry). After this call
+     * succeeds, [`Self::list_entries`] never returns this entry again,
+     * although the tombstone itself survives a reopen-from-disk and an
+     * export/import round trip, exactly like any other entry field.
+     */
+    @Throws(FfiVaultException::class)override fun `deleteEntry`(`id`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(FfiVaultException) { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_delete_entry(
+        it,
+        
+        FfiConverterString.lower(`id`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Returns the one `otpauth://` URI for a single live entry (FR-OR-5,
+     * "show as QR"). **This is the fourth and only other sanctioned path a
+     * raw seed is allowed to cross the shell/core boundary on, alongside
+     * add, import, and export (invariant I2)** — it exists solely for an
+     * explicit, user-initiated "show this account as a QR code" action,
+     * never for anything a shell would call incidentally (there is no
+     * listing call, no code-generation call, nothing else in this crate
+     * that reaches for an entry's secret this way).
+     *
+     * Matching every other sensitive export in this crate
+     * (`export_to_passphrase`, `export_otpauth_list`, `export_cxf`), this
+     * method itself does not check who is calling it or require
+     * re-authentication first — FR-OR-5's "re-authenticated" requirement
+     * is enforced by the shell, before it calls this, not by this crate.
+     */
+    @Throws(FfiVaultException::class)override fun `entryOtpauthUri`(`id`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiVaultException) { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_entry_otpauth_uri(
+        it,
+        
+        FfiConverterString.lower(`id`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Exports this handle's current in-memory entries as a plaintext CXF
      * 1.0 JSON file (FR-EX-3). HOTP entries are excluded (CXF 1.0 has no
      * HOTP credential type) and counted in the result's `skipped_hotp`,
@@ -1848,6 +2033,33 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
         it,
         
         FfiConverterString.lower(`passphrase`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Checks whether `draft` — a not-yet-saved entry fresh out of
+     * [`crate::parse_otpauth`] or [`crate::validate_manual_entry`] — is the
+     * same account as one already in this vault (FR-AC-6), per
+     * `FORMAT.md` merge rule 2 (same `secret` + `issuer` + `account`).
+     *
+     * The comparison happens entirely inside Rust (`vault::find_duplicate`,
+     * the exact comparator `vault::merge_entries` already uses for bulk
+     * import, not a second one written here); only a match/no-match and
+     * the matched *existing* entry's non-secret fields — [`FfiEntry`] has
+     * no `secret` field at all — ever cross back out. The shell never sees
+     * any existing entry's secret through this call, even on a match.
+     */override fun `findDuplicate`(`draft`: FfiEntryDraft): FfiEntry? {
+            return FfiConverterOptionalTypeFfiEntry.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_find_duplicate(
+        it,
+        
+        FfiConverterTypeFfiEntryDraft.lower(`draft`),_status)
 }
     }
     )
@@ -2059,9 +2271,15 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
     
     /**
      * Every live (non-tombstoned) entry, for the Code list screen
-     * (FR-CD-1). S3 has no delete flow, so a tombstone should never
-     * actually appear here yet — the filter is defensive, matching what
-     * every other reader of this vault format is expected to do.
+     * (FR-CD-1), ordered for direct display: **favorites first**, then
+     * ascending by [`FfiEntry::sort`] within each of those two groups, with
+     * ties (equal `sort`, e.g. the default `0` before anything has been
+     * explicitly reordered) broken by ascending `created_at` so the order
+     * is still stable and predictable. This ordering is this method's job,
+     * not the shell's — a shell should render what this returns as-is
+     * rather than re-sorting it, so both platforms show the same order for
+     * the same vault. [`Self::set_favorite`] and [`Self::reorder`] are how
+     * a shell changes what this produces.
      */override fun `listEntries`(): List<FfiEntry> {
             return FfiConverterSequenceTypeFfiEntry.lift(
     callWithHandle {
@@ -2069,6 +2287,85 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
     UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_list_entries(
         it,
         _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Persists a new display order for the live entries named in
+     * `ordered_ids` (FR-OR-2): the entry with id `ordered_ids[0]` gets
+     * `sort = 0`, `ordered_ids[1]` gets `sort = 1`, and so on, bumping each
+     * one's `updated_at`. A live entry **not** named in `ordered_ids` keeps
+     * its existing `sort` untouched — a shell reordering only the
+     * favorites section, say, doesn't have to also re-send every other
+     * entry's id just to leave it alone.
+     *
+     * Rejects the whole call with [`FfiVaultError::EntryNotFound`], without
+     * writing anything, if `ordered_ids` contains an id that isn't a
+     * malformed UUID or doesn't name a live entry — the same fail-closed,
+     * validate-before-mutate discipline every other mutating method here
+     * follows.
+     */
+    @Throws(FfiVaultException::class)override fun `reorder`(`orderedIds`: List<kotlin.String>)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(FfiVaultException) { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_reorder(
+        it,
+        
+        FfiConverterSequenceString.lower(`orderedIds`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Toggles `favorite` on an existing entry and bumps `updated_at`
+     * (FR-OR-2). See [`Self::list_entries`] for how `favorite` affects
+     * display order.
+     */
+    @Throws(FfiVaultException::class)override fun `setFavorite`(`id`: kotlin.String, `favorite`: kotlin.Boolean): FfiEntry {
+            return FfiConverterTypeFfiEntry.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiVaultException) { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_set_favorite(
+        it,
+        
+        FfiConverterString.lower(`id`),
+        FfiConverterBoolean.lower(`favorite`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Updates `issuer`/`account`/`note` on an existing entry and bumps
+     * `updated_at` (FR-OR-3). Every other field — `secret`, `algorithm`,
+     * `digits`, `period`/`counter`, `favorite`, `sort`, and `id` itself —
+     * is untouched, and this method's own signature makes that a
+     * structural guarantee rather than a convention: there is simply no
+     * parameter here a caller could use to pass a new secret or algorithm
+     * through. Changing the secret an entry was created with is not a
+     * supported operation at all (`FORMAT.md`: "never editable after
+     * creation").
+     */
+    @Throws(FfiVaultException::class)override fun `updateEntry`(`id`: kotlin.String, `issuer`: kotlin.String?, `account`: kotlin.String, `note`: kotlin.String?): FfiEntry {
+            return FfiConverterTypeFfiEntry.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiVaultException) { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_update_entry(
+        it,
+        
+        FfiConverterString.lower(`id`),
+        FfiConverterOptionalString.lower(`issuer`),
+        FfiConverterString.lower(`account`),
+        FfiConverterOptionalString.lower(`note`),_status)
 }
     }
     )
@@ -4004,6 +4301,66 @@ public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?>
         } else {
             buf.put(1)
             FfiConverterString.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeFfiEntry: FfiConverterRustBuffer<FfiEntry?> {
+    override fun read(buf: ByteBuffer): FfiEntry? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeFfiEntry.read(buf)
+    }
+
+    override fun allocationSize(value: FfiEntry?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeFfiEntry.allocationSize(value)
+        }
+    }
+
+    override fun write(value: FfiEntry?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeFfiEntry.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.String>> {
+    override fun read(buf: ByteBuffer): List<kotlin.String> {
+        val len = buf.getInt()
+        return List<kotlin.String>(len) {
+            FfiConverterString.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<kotlin.String>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterString.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<kotlin.String>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterString.write(it, buf)
         }
     }
 }

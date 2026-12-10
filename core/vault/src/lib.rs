@@ -430,6 +430,40 @@ pub struct MergeReport {
     pub skipped: usize,
 }
 
+/// The comparator behind `FORMAT.md` merge rule 2 ("no `id` match, but the
+/// same `secret` + `issuer` + `account` is the same account"). Shared by
+/// [`merge_entries`] (bulk import) and [`find_duplicate`] (a single
+/// not-yet-saved draft, e.g. FR-AC-6's scan-time duplicate check) so the
+/// definition of "same account" exists in exactly one place.
+fn matches_secret_issuer_account(entry: &Entry, secret: &str, issuer: Option<&str>, account: &str) -> bool {
+    entry.secret == secret && entry.issuer.as_deref() == issuer && entry.account == account
+}
+
+/// Finds the first entry in `existing` that is the "same account" as
+/// `secret`/`issuer`/`account`, per `FORMAT.md` merge rule 2 — the exact
+/// comparator [`merge_entries`] uses internally for its own duplicate
+/// detection, exposed here for a caller (ultimately `ffi`'s
+/// `VaultHandle::find_duplicate`, FR-AC-6) that wants to check a
+/// not-yet-saved draft against the vault *before* calling [`merge_entries`]
+/// or `VaultHandle::add_entry`, e.g. to warn "you already have this
+/// account" right after a QR scan or hand-typed entry.
+///
+/// Deliberately takes the draft's fields as plain `&str`/`Option<&str>`
+/// rather than a whole `Entry` — a not-yet-saved draft has no `id`,
+/// `created_at`, etc. yet, and this function has no business requiring a
+/// caller to invent placeholder values for them just to ask "does this
+/// secret/issuer/account combination already exist?".
+pub fn find_duplicate<'e>(
+    existing: &'e [Entry],
+    secret: &str,
+    issuer: Option<&str>,
+    account: &str,
+) -> Option<&'e Entry> {
+    existing
+        .iter()
+        .find(|e| matches_secret_issuer_account(e, secret, issuer, account))
+}
+
 /// Merges `incoming` into `existing`, per `FORMAT.md`'s merge rules:
 ///
 /// 1. Match by `id`. The entry with the newer `updated_at` wins.
@@ -470,9 +504,9 @@ pub fn merge_entries(existing: &[Entry], incoming: &[Entry]) -> (Vec<Entry>, Mer
         }
 
         // Rule 2: no id match — same secret/issuer/account is a duplicate.
-        let duplicate = result
-            .iter()
-            .any(|e| e.secret == inc.secret && e.issuer == inc.issuer && e.account == inc.account);
+        // Shares its comparator with `find_duplicate` rather than redefining
+        // "same account" a second time.
+        let duplicate = find_duplicate(&result, &inc.secret, inc.issuer.as_deref(), &inc.account).is_some();
         if duplicate {
             report.skipped += 1;
             continue;
@@ -895,6 +929,29 @@ mod tests {
         assert_eq!(merged.len(), 2);
         assert!(merged.contains(&new_entry));
         assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: 0 });
+    }
+
+    // ---- find_duplicate (FR-AC-6), independent of merge_entries ---------
+
+    #[test]
+    fn find_duplicate_true_positive_same_secret_issuer_account() {
+        let existing = vec![entry(Uuid::new_v4(), "Example", "alice@example.com", "SECRETAAAA", 100)];
+        let found = find_duplicate(&existing, "SECRETAAAA", Some("Example"), "alice@example.com");
+        assert_eq!(found, Some(&existing[0]));
+    }
+
+    #[test]
+    fn find_duplicate_near_miss_same_issuer_account_different_secret_is_not_a_duplicate() {
+        let existing = vec![entry(Uuid::new_v4(), "Example", "alice@example.com", "SECRETAAAA", 100)];
+        let found = find_duplicate(&existing, "SECRETDIFFERENT", Some("Example"), "alice@example.com");
+        assert_eq!(found, None, "a different secret must never count as the same account");
+    }
+
+    #[test]
+    fn find_duplicate_no_match_at_all() {
+        let existing = vec![entry(Uuid::new_v4(), "Example", "alice@example.com", "SECRETAAAA", 100)];
+        let found = find_duplicate(&existing, "SECRETBBBB", Some("Other"), "bob@example.com");
+        assert_eq!(found, None);
     }
 
     #[test]
