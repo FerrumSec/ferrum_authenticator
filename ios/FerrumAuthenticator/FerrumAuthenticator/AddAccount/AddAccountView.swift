@@ -28,6 +28,13 @@
 //  google-auth, plain-list, add-plus, and checkmark were ever exported —
 //  see `assets/README.md`), so the SF Symbol substitute S3 chose stays.
 //
+//  Design-fidelity pass (`s4_import` re-checked live via Quar MCP): the
+//  Import row's copy and icon had drifted — title/subtitle are
+//  "Import from another app" / "Google, Aegis, 2FAS, Ente, Proton" (not
+//  "Import" / "From a Ferrum backup or another app"), and the icon is the
+//  exported `download.svg` ("Download icon" group inside `s4_import`,
+//  `DownloadIcon` imageset), not the SF Symbol `tray.and.arrow.down.fill`.
+//
 
 import AVFoundation
 import SwiftUI
@@ -72,9 +79,9 @@ struct AddAccountView: View {
 
                 NavigationLink(value: BackupFlowRoute.importFlow) {
                     AddAccountRow(
-                        systemImage: "tray.and.arrow.down.fill",
-                        title: "Import",
-                        subtitle: "From a Ferrum backup or another app"
+                        imageAsset: "DownloadIcon",
+                        title: "Import from another app",
+                        subtitle: "Google, Aegis, 2FAS, Ente, Proton"
                     )
                 }
 
@@ -232,9 +239,29 @@ struct AddAccountView: View {
 }
 
 private struct AddAccountRow: View {
-    let systemImage: String
+    /// Either an SF Symbol (for rows with no exported Quar asset, e.g.
+    /// "Enter setup key"'s pencil glyph — see the file header) or the name
+    /// of an imageset exported from Quar (`s4_import`'s "Download icon"
+    /// group, `DownloadIcon`, the same asset `ios-platform-security`'s
+    /// `ViewfinderCorners` usage follows).
+    let systemImage: String?
+    let imageAsset: String?
     let title: String
     let subtitle: String
+
+    init(systemImage: String, title: String, subtitle: String) {
+        self.systemImage = systemImage
+        self.imageAsset = nil
+        self.title = title
+        self.subtitle = subtitle
+    }
+
+    init(imageAsset: String, title: String, subtitle: String) {
+        self.systemImage = nil
+        self.imageAsset = imageAsset
+        self.title = title
+        self.subtitle = subtitle
+    }
 
     var body: some View {
         HStack(spacing: 16) {
@@ -244,9 +271,19 @@ private struct AddAccountRow: View {
                 .fill(FerrumTheme.iconBadgeBackground)
                 .frame(width: 36, height: 36)
                 .overlay(
-                    Image(systemName: systemImage)
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(FerrumTheme.accent)
+                    Group {
+                        if let imageAsset {
+                            Image(imageAsset)
+                                .renderingMode(.template)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 16, height: 16)
+                        } else if let systemImage {
+                            Image(systemName: systemImage)
+                                .font(.footnote.weight(.semibold))
+                        }
+                    }
+                    .foregroundStyle(FerrumTheme.accent)
                 )
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)

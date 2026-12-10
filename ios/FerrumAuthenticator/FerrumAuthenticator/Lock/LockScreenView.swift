@@ -91,6 +91,21 @@ struct LockScreenView: View {
                 .foregroundStyle(FerrumTheme.secondaryText.opacity(0.8))
                 .padding(.bottom, 36)
         }
+        // The real bug behind the white left/right margins found on both a
+        // real device and the Simulator: `ignoresSafeArea()` only waives
+        // safe-area insets, it does not make a view fill the screen's
+        // width. With no `ScrollView`/`NavigationStack` ancestor to impose
+        // full width (unlike every other screen, each hosted in one or the
+        // other), this VStack's own width came from its widest child --
+        // `HeroMarkView`'s fixed 330pt halo -- so `.background()` only
+        // painted that narrower, centered column, leaving the window's
+        // plain white background showing on both sides. Invisible in dark
+        // mode (the window's default background and this app's dark
+        // `FerrumTheme.background` are both near-black); glaring in light
+        // mode (pure white next to `#f4f6f8`). Confirmed by exact pixel
+        // sampling on a real iPhone 13 Pro screenshot and reproduced the
+        // same way on the Simulator, not just eyeballed.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(FerrumTheme.background.ignoresSafeArea())
         .task {
             // Most launches should only need one Face ID glance, not an

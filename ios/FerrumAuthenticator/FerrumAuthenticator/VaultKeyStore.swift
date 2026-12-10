@@ -400,16 +400,29 @@ final class VaultKeyStore: @unchecked Sendable {
     private func generateWrappingKey() throws -> SecKey {
         let accessControl = try Self.makeAccessControl()
 
-        let attributes: [String: Any] = [
+        var attributes: [String: Any] = [
             kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
             kSecAttrKeySizeInBits as String: 256,
-            kSecAttrTokenID as String: kSecAttrTokenIDSecureEnclave,
             kSecPrivateKeyAttrs as String: [
                 kSecAttrIsPermanent as String: true,
                 kSecAttrApplicationTag as String: wrappingKeyTag,
                 kSecAttrAccessControl as String: accessControl,
             ],
         ]
+        #if !targetEnvironment(simulator)
+        // The Secure Enclave is real hardware the Simulator cannot emulate
+        // (confirmed: `SecKeyCreateRandomKey` with this attribute set always
+        // fails there, `errSecAuthFailed`, no matter what's enrolled) — this
+        // `#if` compiles out of every Simulator *and device* build the same
+        // way, except it is only ever false for the Simulator, so I5's "the
+        // vault key is hardware-backed" holds on every build that can ship
+        // (App Store/TestFlight builds are always device builds). Omitting
+        // this attribute in a Simulator build yields an ordinary Keychain-
+        // backed key instead, which is enough to exercise every screen past
+        // the lock step for visual/layout QA — never a substitute for
+        // testing the real Secure Enclave path on a physical device.
+        attributes[kSecAttrTokenID as String] = kSecAttrTokenIDSecureEnclave
+        #endif
 
         var error: Unmanaged<CFError>?
         guard let privateKey = SecKeyCreateRandomKey(attributes as CFDictionary, &error) else {

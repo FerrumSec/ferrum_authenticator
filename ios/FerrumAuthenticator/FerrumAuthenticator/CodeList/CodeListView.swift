@@ -51,13 +51,6 @@ struct CodeListView: View {
     @State private var path = NavigationPath()
     @State private var showSettings = false
     @State private var codesByEntryID: [String: FfiCode] = [:]
-    /// FR-CD-4: the upcoming period's code, populated only for entries
-    /// currently inside `CodeRowView`'s last-five-seconds window (see
-    /// `NextCodePreview.shouldFetch`, checked in `refreshCodes()` below) —
-    /// rebuilt from scratch every tick, same as `codesByEntryID`, so an
-    /// entry that falls out of the window (or gets masked) drops out of
-    /// this dictionary rather than lingering with a stale value.
-    @State private var nextCodesByEntryID: [String: FfiCode] = [:]
     @State private var now = Date()
     @State private var searchQuery = ""
     @State private var deepLinkErrorMessage: String?
@@ -97,11 +90,27 @@ struct CodeListView: View {
             .background(FerrumTheme.background.ignoresSafeArea())
             .navigationTitle("Codes")
             .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    settingsButton
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    addButton
+                // Real bug a direct user report (with a real-device screenshot) found: on the
+                // real iPhone (iOS 27.2.1 — newer than the Simulator's 26.5, where this looked
+                // fine), `.buttonStyle(.plain)` alone wasn't enough — two separate
+                // `ToolbarItem`s still got wrapped in one shared "Liquid Glass" background
+                // container by the system, which still washed out this button's own dark
+                // circle. Grouping them under one `ToolbarItemGroup` with
+                // `sharedBackgroundVisibility(.hidden)` opts both out of that shared glass
+                // container entirely, leaving only each button's own drawn content.
+                if #available(iOS 26.0, *) {
+                    ToolbarItemGroup(placement: .navigationBarTrailing) {
+                        settingsButton
+                        addButton
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                } else {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        settingsButton
+                    }
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        addButton
+                    }
                 }
             }
             .navigationDestination(for: AddAccountRoute.self) { route in
@@ -119,7 +128,7 @@ struct CodeListView: View {
                 case .export:
                     ExportView()
                 case .importFlow:
-                    ImportView()
+                    ImportView(path: $path)
                 }
             }
             .navigationDestination(for: EntryDetailRoute.self) { route in
@@ -291,7 +300,6 @@ struct CodeListView: View {
                         secondsRemaining: secondsRemaining(for: entry, code: code),
                         periodSecs: entry.periodSecs,
                         hideUntilTapped: settings.hideCodesUntilTapped,
-                        nextCode: nextCodesByEntryID[entry.id],
                         onCopy: {
                             if let code {
                                 ClipboardCopier.copy(code: code.code, expiryInterval: settings.clipboardExpiry.seconds)
@@ -413,11 +421,10 @@ struct CodeListView: View {
     private var emptyState: some View {
         VStack(spacing: 20) {
             Spacer()
-            Image("HeroMarkPlaceholder")
-                .resizable()
-                .scaledToFit()
-                .frame(width: 96, height: 96)
-                .opacity(0.6)
+            // The real animated mark (same `HeroMarkView` Onboarding/Lock use), not the retired
+            // `HeroMarkPlaceholder` static asset (the square app-icon PNG with its dark background
+            // baked in) this screen was still using — flagged by the user directly.
+            HeroMarkView()
             Text("No accounts yet")
                 .font(.title2.weight(.semibold))
                 .foregroundStyle(FerrumTheme.titleText)
@@ -458,6 +465,16 @@ struct CodeListView: View {
                     .foregroundStyle(FerrumTheme.secondaryText)
             }
         }
+        // Real bug a direct user report (with screenshot) found: without an
+        // explicit button style, iOS 26's toolbar gives a plain `Button`
+        // its own automatic "Liquid Glass" background, which blends with
+        // this button's own dark `ZStack` circle and washes it out into a
+        // low-contrast gray — the real fill/stroke/icon colors underneath
+        // are correct (confirmed by exact pixel sampling against the
+        // screenshot), they're just being tinted by that unwanted system
+        // chrome. `.plain` suppresses it so only this view's own drawing
+        // shows.
+        .buttonStyle(.plain)
         .accessibilityLabel("Settings")
     }
 
@@ -477,34 +494,22 @@ struct CodeListView: View {
                     .foregroundStyle(FerrumTheme.onAccent)
             }
         }
+        // Same fix as settingsButton above, applied here too for
+        // consistency even though the accent green's saturation mostly
+        // masked the same underlying system-chrome blending.
+        .buttonStyle(.plain)
         .accessibilityLabel("Add account")
     }
 
-    /// FR-CD-4: alongside each entry's current code, fetches the *next*
-    /// code only for entries `NextCodePreview.shouldFetch` currently
-    /// allows — inside the last-five-seconds window and not masked by the
-    /// "hide codes until tapped" setting (see that function's own doc
-    /// comment on why this passes the global setting rather than any
-    /// one row's local reveal state). No wasted FFI calls for rows
-    /// outside that window on every 1-second tick.
+    // FR-CD-4's next-code preview was removed per direct user request (the
+    // Code list row no longer fetches or shows it) — this just refreshes
+    // each entry's current code now.
     private func refreshCodes() {
         var updatedCurrent: [String: FfiCode] = [:]
-        var updatedNext: [String: FfiCode] = [:]
         for entry in session.entries {
-            let code = try? session.currentCode(entryId: entry.id)
-            updatedCurrent[entry.id] = code
-            let remaining = secondsRemaining(for: entry, code: code)
-            if NextCodePreview.shouldFetch(
-                secondsRemaining: remaining,
-                periodSecs: entry.periodSecs,
-                otpType: entry.otpType,
-                hideUntilTapped: settings.hideCodesUntilTapped
-            ) {
-                updatedNext[entry.id] = try? session.nextCode(entryId: entry.id)
-            }
+            updatedCurrent[entry.id] = try? session.currentCode(entryId: entry.id)
         }
         codesByEntryID = updatedCurrent
-        nextCodesByEntryID = updatedNext
     }
 
     /// FR-AC-4: `CodeRowView`'s "generate new code" action for an HOTP

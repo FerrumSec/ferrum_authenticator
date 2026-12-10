@@ -156,7 +156,12 @@ struct ThirdPartySourceImportView: View {
                             unsupportedCount: UInt32(result.skipped.count)
                         )
                     )
-                    path = NavigationPath()
+                    // Pop exactly two levels — Import -> "Other
+                    // authenticator apps" -> this source -- back to
+                    // Import's own root list, not past it (this path is
+                    // now shared with whichever ancestor stack pushed
+                    // Import itself).
+                    path.removeLast(2)
                 }
             } else {
                 pickerView
@@ -345,7 +350,11 @@ struct EnteImportView: View {
                     onImported(
                         ImportOutcome(sourceTitle: "Ente Auth", report: result.report, badLineCount: result.badLines.count)
                     )
-                    path = NavigationPath()
+                    // Pop exactly two levels — Import -> "Other
+                    // authenticator apps" -> Ente Auth -- back to Import's
+                    // own root list, not past it (this path is now shared
+                    // with whichever ancestor stack pushed Import itself).
+                    path.removeLast(2)
                 }
                 .buttonStyle(FerrumPrimaryButtonStyle())
             }

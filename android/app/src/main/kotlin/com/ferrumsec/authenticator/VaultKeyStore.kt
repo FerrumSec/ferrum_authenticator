@@ -276,6 +276,25 @@ class VaultKeyStore(private val context: Context) {
         BiometricManager.from(context).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
             BiometricManager.BIOMETRIC_SUCCESS
 
+    /**
+     * Real bug a direct user report found: the Lock screen's copy and icon were hardcoded to
+     * "Face ID" — copied straight from the Quar design file's own artboard text, which is only
+     * correct for iOS's actual API name. Android has no single biometric API name to echo back;
+     * which modality is actually enrolled varies by device (this Samsung reports fingerprint, not
+     * face), so the label has to be derived from [android.content.pm.PackageManager]'s hardware
+     * feature flags instead of assumed. Fingerprint is checked first since it's by far the most
+     * common Android biometric; face and iris are rarer but real on some devices.
+     */
+    fun biometricLabel(): String {
+        val pm = context.packageManager
+        return when {
+            pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_FINGERPRINT) -> "Fingerprint"
+            pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_FACE) -> "Face unlock"
+            pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_IRIS) -> "Iris unlock"
+            else -> "Biometric unlock"
+        }
+    }
+
     /** True if the detector key currently exists under [DETECTION_KEY_ALIAS]. */
     fun hasDetectionKey(): Boolean = keyStore.containsAlias(DETECTION_KEY_ALIAS)
 

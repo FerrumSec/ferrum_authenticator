@@ -71,8 +71,15 @@ fun SettingsScreen(
     var showClipboardPicker by remember { mutableStateOf(false) }
     var showAppearancePicker by remember { mutableStateOf(false) }
 
+    // Real bug a direct user report found: hardcoded "Face ID" here too, copied from the Quar
+    // design file's iOS-only copy — wrong on this Samsung device (fingerprint, not Face ID). See
+    // VaultKeyStore.biometricLabel's own doc comment for how the real modality is derived.
     val appLockLabel = remember(viewModel) {
-        if (viewModel.vaultKeyStore.biometricStrongAvailable()) "Face ID" else "Device passcode"
+        if (viewModel.vaultKeyStore.biometricStrongAvailable()) {
+            viewModel.vaultKeyStore.biometricLabel()
+        } else {
+            "Device passcode"
+        }
     }
 
     Surface(modifier = Modifier.fillMaxSize(), color = FerrumColors.Background) {
@@ -302,10 +309,7 @@ private fun SettingsToggleRow(label: String, checked: Boolean, onCheckedChange: 
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = FerrumColors.AccentOnDark,
-                checkedTrackColor = FerrumColors.Accent,
-            ),
+            colors = com.ferrumsec.authenticator.ui.theme.ferrumSwitchColors,
         )
     }
 }

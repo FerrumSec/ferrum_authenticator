@@ -53,51 +53,63 @@ struct EntryDetailView: View {
     @State private var qrUri: String?
     @State private var showQrSheet = false
 
-    private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
-
     private var entry: FfiEntry? {
         session.entries.first { $0.id == entryID }
     }
 
     var body: some View {
-        Group {
-            if let entry {
-                content(for: entry)
-            } else {
-                // Reached once `listEntries()` stops returning this id —
-                // either this screen's own successful delete (see
-                // `confirmDelete()` below, which doesn't pop manually and
-                // relies on exactly this branch firing instead) or some
-                // other way the entry vanished from under this screen
-                // (e.g. a fresh import's merge rules touching the same
-                // id). Either way, pop rather than show a blank detail
-                // screen for an id that no longer resolves.
-                ProgressView()
-                    .onAppear { if !path.isEmpty { path.removeLast() } }
-            }
-        }
-        .background(FerrumTheme.background.ignoresSafeArea())
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                Text(entry.map(displayTitle) ?? "")
-                    .font(.headline)
-                    .foregroundStyle(FerrumTheme.titleText)
-            }
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button("Edit") {
-                    showEditSheet = true
+        // Real bug this session's live testing found: a `Timer.publish(...)
+        // .autoconnect()` stored as a plain `let` (the previous `ticker`)
+        // only fires reliably if the view struct instance holding it
+        // survives long enough to actually receive a tick — but a screen
+        // reached via `.navigationDestination`, like this one, can get
+        // reconstructed by its parent before that first tick lands
+        // (`CodeListView`'s own per-second re-render is a plausible
+        // trigger), silently discarding the timer each time and making the
+        // countdown and progress bar look frozen. `TimelineView` has no
+        // such lifetime dependency — it's driven by SwiftUI's own
+        // scheduler, immune to the hosting view being rebuilt — so `now`
+        // below is now kept in sync with it via `onChange` instead of a
+        // stored Combine timer.
+        TimelineView(.periodic(from: .now, by: 1)) { timeline in
+            Group {
+                if let entry {
+                    content(for: entry)
+                } else {
+                    // Reached once `listEntries()` stops returning this id —
+                    // either this screen's own successful delete (see
+                    // `confirmDelete()` below, which doesn't pop manually and
+                    // relies on exactly this branch firing instead) or some
+                    // other way the entry vanished from under this screen
+                    // (e.g. a fresh import's merge rules touching the same
+                    // id). Either way, pop rather than show a blank detail
+                    // screen for an id that no longer resolves.
+                    ProgressView()
+                        .onAppear { if !path.isEmpty { path.removeLast() } }
                 }
-                .foregroundStyle(FerrumTheme.accent)
-                .disabled(entry == nil)
             }
-        }
-        .onAppear(perform: refreshCode)
-        .onReceive(ticker) { date in
-            now = date
-            refreshCode()
-        }
-        .sheet(isPresented: $showEditSheet) {
+            .background(FerrumTheme.background.ignoresSafeArea())
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Text(entry.map(displayTitle) ?? "")
+                        .font(.headline)
+                        .foregroundStyle(FerrumTheme.titleText)
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Edit") {
+                        showEditSheet = true
+                    }
+                    .foregroundStyle(FerrumTheme.accent)
+                    .disabled(entry == nil)
+                }
+            }
+            .onAppear(perform: refreshCode)
+            .onChange(of: timeline.date) { _, newDate in
+                now = newDate
+                refreshCode()
+            }
+            .sheet(isPresented: $showEditSheet) {
             if let entry {
                 EntryEditSheet(entry: entry)
                     .environmentObject(session)
@@ -116,6 +128,7 @@ struct EntryDetailView: View {
             Button("Delete", role: .destructive) { confirmDelete() }
         } message: {
             Text("Deleting \(entry.map(displayTitle) ?? "this account") can lock you out of it permanently if you haven't saved its setup key or a backup elsewhere. This can't be undone.")
+        }
         }
     }
 

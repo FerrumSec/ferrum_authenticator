@@ -140,7 +140,10 @@ struct FerrumVaultImportView: View {
             let report = try session.importFerrumvault(bytes: data, passphrase: passphrase)
             isImporting = false
             onImported(report)
-            path = NavigationPath()
+            // Pop exactly one level — back to Import's own root list, not
+            // past it (see `ImportView`'s header comment: this path is now
+            // shared with whichever ancestor stack pushed Import itself).
+            path.removeLast()
         } catch let error as FfiVaultError {
             isImporting = false
             errorMessage = VaultFileErrorMessage.message(for: error)

@@ -33,11 +33,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.ferrumsec.authenticator.AppViewModel
 import com.ferrumsec.authenticator.R
 import com.ferrumsec.authenticator.VaultKeyStore
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
+import kotlin.coroutines.resume
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
  * The PRD's dedicated Lock screen (Quar design file artboard `s2`, "2 Lock"), read via
@@ -62,6 +66,11 @@ fun LockScreen(
     var isLoading by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("Locked") }
     var noCredential by remember { mutableStateOf(false) }
+    // Real bug a direct user report found: "Unlock with Face ID" was hardcoded, copied straight
+    // from the Quar design file's iOS-only copy — wrong on this Samsung device (fingerprint, not
+    // Face ID). See VaultKeyStore.biometricLabel's own doc comment for how the real modality is
+    // derived from PackageManager's hardware feature flags.
+    val biometricLabel = remember(viewModel) { viewModel.vaultKeyStore.biometricLabel() }
 
     fun attempt(userRequestedPasscodeOnly: Boolean = false) {
         if (isLoading) return
@@ -89,11 +98,20 @@ fun LockScreen(
         }
     }
 
-    // Convenience: try the default (biometric-or-passcode) unlock as soon as the screen appears,
-    // same as S3's placeholder did — the explicit buttons below remain the retry/fallback path if
-    // this is dismissed or fails; isLoading only disables them while it's in flight, it never
-    // hides them.
-    LaunchedEffect(Unit) { attempt() }
+    // Real bug a direct user report found (reproduced on a real Samsung One UI device, not just
+    // read from the code): this used to fire `attempt()` the instant the screen composed, with no
+    // regard for whether this Activity's window had actually regained focus yet. Returning from
+    // the background races Compose's recomposition against the Activity's own lifecycle — on some
+    // devices/launchers the biometric prompt request lands *before* ON_RESUME, and the system
+    // silently drops it: no success, error, or "failed" callback ever fires, so the suspended
+    // coroutine in `authenticate()` (VaultKeyStore.kt) never completes, `isLoading` stays stuck
+    // `true` forever, and every button on this screen stays permanently disabled — the user is
+    // locked out with no way back in except force-stopping the app. Waiting for a real ON_RESUME
+    // here, not just first composition, closes that race.
+    LaunchedEffect(Unit) {
+        awaitResumed(activity)
+        attempt()
+    }
 
     Surface(modifier = Modifier.fillMaxSize(), color = FerrumColors.Background) {
         Column(
@@ -131,7 +149,7 @@ fun LockScreen(
                             .background(FerrumColors.Surface)
                             .border(width = 2.dp, color = FerrumColors.Accent, shape = CircleShape)
                             .clickable(enabled = !isLoading && !noCredential) { attempt() }
-                            .semantics { contentDescription = "Unlock with Face ID" },
+                            .semantics { contentDescription = "Unlock with $biometricLabel" },
                         contentAlignment = Alignment.Center,
                     ) {
                         if (isLoading) {
@@ -149,7 +167,7 @@ fun LockScreen(
                     }
                     Spacer(modifier = Modifier.height(20.dp))
                     Text(
-                        text = "Unlock with Face ID",
+                        text = "Unlock with $biometricLabel",
                         color = FerrumColors.TextPrimary,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -174,5 +192,28 @@ fun LockScreen(
                 textAlign = TextAlign.Center,
             )
         }
+    }
+}
+
+/**
+ * Suspends until [activity]'s own lifecycle actually reaches `RESUMED` — a plain
+ * `LifecycleEventObserver`, not `androidx.lifecycle:lifecycle-runtime-ktx`'s `withResumed` (not a
+ * dependency of this module), so as not to add one just for this.  A no-op if already resumed
+ * (the common case: the very first time the Lock screen appears, well after `onCreate`), and only
+ * actually waits on the return-from-background race this fixes.
+ */
+private suspend fun awaitResumed(activity: FragmentActivity) {
+    if (activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+    suspendCancellableCoroutine { continuation ->
+        val observer = object : LifecycleEventObserver {
+            override fun onStateChanged(source: androidx.lifecycle.LifecycleOwner, event: Lifecycle.Event) {
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    activity.lifecycle.removeObserver(this)
+                    continuation.resume(Unit)
+                }
+            }
+        }
+        activity.lifecycle.addObserver(observer)
+        continuation.invokeOnCancellation { activity.lifecycle.removeObserver(observer) }
     }
 }

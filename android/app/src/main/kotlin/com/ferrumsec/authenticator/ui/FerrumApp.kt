@@ -239,6 +239,7 @@ fun FerrumApp(viewModel: AppViewModel) {
                         onBack = { navController.popBackStack() },
                         onScanQr = { navController.navigate(Routes.SCAN_QR) },
                         onManualEntry = { navController.navigate(Routes.MANUAL_ENTRY) },
+                        onImport = { navController.navigate(Routes.IMPORT) },
                     )
                 }
                 composable(Routes.SCAN_QR) {
@@ -320,12 +321,17 @@ fun FerrumApp(viewModel: AppViewModel) {
                             AlertDialog(
                                 onDismissRequest = { duplicateMatch = null },
                                 containerColor = FerrumColors.Surface,
-                                title = { Text(text = "This account may already exist", color = FerrumColors.TextPrimary) },
+                                // Design-fidelity pass: aligned with iOS's exact copy
+                                // (`ConfirmEntryView.swift`'s duplicate-confirmation alert) —
+                                // Android's detection was already wired (this dialog, calling
+                                // `findDuplicate` below), just with its own independently-worded
+                                // text; only the copy changed here.
+                                title = { Text(text = "You may already have this account", color = FerrumColors.TextPrimary) },
                                 text = {
                                     Text(
-                                        text = "An account for ${duplicate.issuer ?: duplicate.account} " +
-                                            "(${duplicate.account}) with the same setup key is already in your " +
-                                            "vault. Add it again anyway?",
+                                        text = "An account that looks the same — " +
+                                            "${duplicate.issuer ?: duplicate.account} — is already in your " +
+                                            "vault. Add this one as well?",
                                         color = FerrumColors.TextSecondary,
                                     )
                                 },

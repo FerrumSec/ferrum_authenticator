@@ -39,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -52,6 +53,7 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -60,7 +62,6 @@ import com.ferrumsec.authenticator.CodeAccessibility
 import com.ferrumsec.authenticator.EntryReorder
 import com.ferrumsec.authenticator.FfiErrorMessages
 import com.ferrumsec.authenticator.HotpGenerateGate
-import com.ferrumsec.authenticator.NextCodePreview
 import com.ferrumsec.authenticator.R
 import com.ferrumsec.authenticator.SettingsRepository
 import com.ferrumsec.authenticator.VaultRepository
@@ -161,7 +162,8 @@ fun CodeListScreen(
                 Text(
                     text = "Codes",
                     color = FerrumColors.TextPrimary,
-                    fontSize = 30.sp,
+                    // Design-fidelity pass: Quar's `s3` title samples as "Exo 2 32 700" — was 30sp.
+                    fontSize = 32.sp,
                     fontWeight = FontWeight.Bold,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -518,6 +520,10 @@ private fun EmptyCodeList(onAddAccount: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
+        // The same animated mark Onboarding/Lock use (`HeroMark`, `assets/lottie/hero-mark.json`)
+        // -- this screen never had one at all, flagged by the user directly.
+        HeroMark()
+        Spacer(modifier = Modifier.height(24.dp))
         Text(
             text = "No accounts yet",
             color = FerrumColors.TextPrimary,
@@ -621,28 +627,7 @@ private fun CodeRow(
         }
     }
 
-    // FR-CD-4: "show the next code, labelled, during the last five seconds of a TOTP period."
-    // [NextCodePreview.shouldFetchNextCode] folds in FR-CD-3's hide-until-tapped mask too -- a
-    // row whose current code isn't revealed yet must not fetch or show the next one either.
-    // `nextCode` is only called inside that window (gated below), never every tick for every row.
-    val shouldFetchNext = secondsLeft != null &&
-        NextCodePreview.shouldFetchNextCode(
-            secondsLeft = secondsLeft,
-            otpType = entry.otpType,
-            hideUntilTapped = hideUntilTapped,
-            revealed = revealed,
-        )
-    val nextCode = if (shouldFetchNext) {
-        remember(entry.id, tick) {
-            runCatching { vaultRepository.requireHandle().nextCode(entry.id) }.getOrNull()
-        }
-    } else {
-        null
-    }
-    val nextGrouped = nextCode?.code?.chunked(3)?.joinToString(" ")
-    val nextA11y = nextCode?.code?.let { CodeAccessibility.digitsContentDescription(it) }
-
-    Row(
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
@@ -659,69 +644,82 @@ private fun CodeRow(
                 }
             }
             .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = entry.issuer ?: entry.account,
-                color = FerrumColors.TextPrimary,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                text = entry.account,
-                color = FerrumColors.TextSecondary,
-                fontSize = 13.sp,
-            )
-        }
+        // Direct user request: issuer and account each get their own full-width line now,
+        // instead of sharing a column squeezed beside the code block -- a long issuer/account
+        // name used to truncate with an ellipsis well before it ran out of the row's actual
+        // width. Avatar, code, and the trailing controls move to the row below this text.
+        Text(
+            text = entry.issuer ?: entry.account,
+            color = FerrumColors.TextPrimary,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = entry.account,
+            color = FerrumColors.TextSecondary,
+            fontSize = 13.sp,
+        )
+        Spacer(modifier = Modifier.height(10.dp))
 
-        Column(horizontalAlignment = Alignment.End) {
-            Text(
-                text = displayedText,
-                color = FerrumColors.Accent,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-                // Design file (`s3`/`s5`): the code itself is set in "JetBrains Mono" — the
-                // bundled font isn't vendored into this app yet, so the platform monospace
-                // family stands in (same fixed-digit-width intent, not a brand-exact match).
-                fontFamily = FontFamily.Monospace,
-                modifier = Modifier.semantics { contentDescription = displayedA11y },
-            )
-            Text(
-                text = timeLeftText,
-                color = FerrumColors.TextSecondary,
-                fontSize = 11.sp,
-                modifier = Modifier.semantics { contentDescription = timeLeftA11y },
-            )
-            // FR-CD-4: real upcoming digits, only inside the last-5-seconds window and only once
-            // the row's own current code is actually visible (never a way around FR-CD-3's
-            // hide-until-tapped mask) -- labelled "Next" so it's never confused with the code
-            // above it. TalkBack gets the same digit-by-digit formatting the current code uses.
-            if (nextGrouped != null) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            // Design-fidelity pass: Quar's `s3_row1`..`row5` each start with a 40x40 colored
+            // circle holding the issuer's first letter. See [AvatarPalette] (ported from iOS's
+            // `CodeRowView.AvatarPalette`) for the per-issuer color.
+            val avatarLabel = entry.issuer?.takeIf { it.isNotEmpty() } ?: entry.account
+            Box(
+                modifier = Modifier.size(40.dp).clip(CircleShape).background(AvatarPalette.color(avatarLabel)),
+                contentAlignment = Alignment.Center,
+            ) {
                 Text(
-                    text = "Next $nextGrouped",
+                    text = (avatarLabel.firstOrNull() ?: '?').uppercaseChar().toString(),
+                    color = Color.White,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Spacer(modifier = Modifier.size(14.dp))
+
+            Column {
+                Text(
+                    text = displayedText,
+                    // Design-fidelity pass: Quar's `s3` rows sample the code text as `#e9eef4`
+                    // (TextPrimary, white) — accent green is only correct on the Confirm-entry
+                    // preview (`s5`), which this row is not. Was `FerrumColors.Accent`.
+                    color = FerrumColors.TextPrimary,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    // Design file (`s3`/`s5`): the code itself is set in "JetBrains Mono" — the
+                    // bundled font isn't vendored into this app yet, so the platform monospace
+                    // family stands in (same fixed-digit-width intent, not a brand-exact match).
+                    fontFamily = FontFamily.Monospace,
+                    softWrap = false,
+                    overflow = TextOverflow.Clip,
+                    modifier = Modifier.semantics { contentDescription = displayedA11y },
+                )
+                Text(
+                    text = timeLeftText,
                     color = FerrumColors.TextSecondary,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.semantics {
-                        contentDescription = "Next code $nextA11y"
-                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { contentDescription = timeLeftA11y },
                 )
+                // FR-AC-4: a transient, user-visible failure from the "generate new code" tap
+                // below -- not auto-dismissed, same as EntryDetailScreen's `actionMessage`, since
+                // a brief inline sentence next to the row it's about is clearer than timing its
+                // disappearance.
+                if (entry.otpType == FfiOtpType.HOTP && generateError != null) {
+                    Text(
+                        text = generateError ?: "",
+                        color = FerrumColors.Danger,
+                        fontSize = 10.sp,
+                        modifier = Modifier.semantics { contentDescription = generateError ?: "" },
+                    )
+                }
             }
-            // FR-AC-4: a transient, user-visible failure from the "generate new code" tap below
-            // -- not auto-dismissed, same as EntryDetailScreen's `actionMessage`, since a brief
-            // inline sentence next to the row it's about is clearer than timing its disappearance.
-            if (entry.otpType == FfiOtpType.HOTP && generateError != null) {
-                Text(
-                    text = generateError ?: "",
-                    color = FerrumColors.Danger,
-                    fontSize = 10.sp,
-                    modifier = Modifier.semantics { contentDescription = generateError ?: "" },
-                )
-            }
-        }
+
+            Spacer(modifier = Modifier.weight(1f))
 
         // PRD "Interaction rules": "Time left is shown as a number as well as a ring" — the
         // design file's row (`s3_row1`) draws this as a small dashed-arc ellipse next to the
@@ -733,7 +731,12 @@ private fun CodeRow(
             val periodSecs = (entry.periodSecs ?: 30uL).toLong().coerceAtLeast(1)
             val ringSecondsLeft = (secondsLeft ?: 0L).coerceIn(0, periodSecs)
             val fraction = ringSecondsLeft.toFloat() / periodSecs.toFloat()
-            TimeLeftRing(fraction = fraction, modifier = Modifier.size(22.dp).padding(start = 8.dp))
+            // `padding` before `size` (not after): applied after a fixed `size`, padding insets
+            // *into* that already-fixed box on the padded side only (here, width -8dp, height
+            // unchanged), turning the circle into a 14x22dp oval -- confirmed live on-device, not
+            // just read from the code. Padding first, then size last, keeps the ring a true square
+            // regardless of which sides are padded.
+            TimeLeftRing(fraction = fraction, modifier = Modifier.padding(start = 8.dp).size(22.dp))
         } else if (entry.otpType == FfiOtpType.HOTP) {
             // FR-AC-4: the counter-advance fix's user-facing trigger -- until now an HOTP entry's
             // code was frozen forever since nothing ever called `generateHotpCode`. Hidden
@@ -782,6 +785,7 @@ private fun CodeRow(
                 contentDescription = null,
             )
         }
+        }
     }
 }
 
@@ -795,16 +799,21 @@ private fun CodeRow(
 @Composable
 private fun TimeLeftRing(fraction: Float, modifier: Modifier = Modifier) {
     val stroke = Stroke(width = with(androidx.compose.ui.platform.LocalDensity.current) { 2.5.dp.toPx() })
+    // Design-fidelity pass: resolved outside the `Canvas` draw lambda (a plain `DrawScope`, not
+    // `@Composable`) now that [FerrumColors] reads a CompositionLocal under the hood — it used to
+    // be a fixed `val`, callable from anywhere, but a `@Composable` getter isn't.
+    val trackColor = FerrumColors.Border
+    val progressColor = FerrumColors.Accent
     Canvas(modifier = modifier) {
         drawArc(
-            color = FerrumColors.Border,
+            color = trackColor,
             startAngle = -90f,
             sweepAngle = 360f,
             useCenter = false,
             style = stroke,
         )
         drawArc(
-            color = FerrumColors.Accent,
+            color = progressColor,
             startAngle = -90f,
             sweepAngle = 360f * fraction.coerceIn(0f, 1f),
             useCenter = false,

@@ -11,6 +11,7 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -140,6 +141,17 @@ fun ScanQrScreen(onBack: () -> Unit, onParsed: (FfiEntryDraft) -> Unit) {
                 }
             } else {
                 Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                    // Design-fidelity pass: Quar's `s4_view` ("Viewfinder") group has its own dark
+                    // card fill/border (`#0a0e13`/`#1f2833`) as the base layer behind the live
+                    // camera preview — missing here before, so the preview briefly started on a
+                    // plain background instead of this card while the camera was warming up.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(FerrumColors.ViewfinderBackground)
+                            .border(1.dp, FerrumColors.Border, RoundedCornerShape(20.dp)),
+                    )
                     CameraPreviewWithAnalysis(
                         onDecoded = { raw ->
                             try {
@@ -165,7 +177,9 @@ fun ScanQrScreen(onBack: () -> Unit, onParsed: (FfiEntryDraft) -> Unit) {
                 ) {
                     Text(
                         text = errorText ?: "Point the camera at the QR code",
-                        color = if (errorText != null) FerrumColors.Warning else FerrumColors.TextSecondary,
+                        // Design-fidelity pass: Quar's `s4` idle caption samples as `#e9eef4`
+                        // (TextPrimary), not secondary gray — was `FerrumColors.TextSecondary`.
+                        color = if (errorText != null) FerrumColors.Warning else FerrumColors.TextPrimary,
                         fontSize = 14.sp,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     )

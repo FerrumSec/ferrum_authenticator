@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Adaptive-icon background color, matching the app icon artboard's own fill in the Quar design
+  file ("Ferrum Authenticator mark", ab_auth) — the radial-gradient backdrop fades to 0% alpha at
+  the edges, so this flat color is exactly what was always showing through at the corners anyway.
+-->
+<resources>
+    <color name="ic_launcher_background">#03050a</color>
+</resources>

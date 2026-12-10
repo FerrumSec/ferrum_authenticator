@@ -237,7 +237,10 @@ struct GoogleMigrationImportView: View {
                 )
             )
         }
-        path = NavigationPath()
+        // Pop exactly one level — back to Import's own root list, not past
+        // it (see `ImportView`'s header comment: this path is now shared
+        // with whichever ancestor stack pushed Import itself).
+        path.removeLast()
     }
 }
 

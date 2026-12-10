@@ -54,12 +54,27 @@ private enum ImportRoute: Hashable {
 }
 
 struct ImportView: View {
-    @State private var path = NavigationPath()
+    // Real bug this session's live testing found and root-caused: this used
+    // to be `@State private var path = NavigationPath()` wrapped in its own
+    // `NavigationStack(path: $path)` — but `ImportView` is never a navigation
+    // *root*, it's always pushed as a destination of an ancestor
+    // `NavigationStack` (`CodeListView`'s or `SettingsView`'s, both via
+    // `BackupFlowRoute`). Nesting a `NavigationStack` inside another one's
+    // destination content is an explicitly unsupported SwiftUI pattern —
+    // confirmed live: navigating here (e.g. from Add account's "Import from
+    // another app" row) corrupted the whole app's Core Animation layer tree
+    // into a process-wide "invalid layer" warning-triangle placeholder that
+    // persisted across every screen afterward, not just this one. The fix
+    // is to share the ancestor's own path instead of owning a second one —
+    // every call site below that used to reset this local path to pop back
+    // to Import's own root now needs `path.removeLast(n)` instead (resetting
+    // the *shared* path to empty would also pop past Import, back to
+    // whatever screen was behind it).
+    @Binding var path: NavigationPath
     @State private var lastOutcome: ImportOutcome?
 
     var body: some View {
-        NavigationStack(path: $path) {
-            ScrollView {
+        ScrollView {
                 VStack(spacing: 20) {
                     Text("Bring your accounts from a backup\nor from another authenticator.")
                         .font(.subheadline)
@@ -144,7 +159,6 @@ struct ImportView: View {
                     }
                 }
             }
-        }
     }
 }
 
@@ -258,7 +272,9 @@ private struct ImportResultCard: View {
 }
 
 #Preview {
-    ImportView()
-        .environmentObject(VaultSession())
-        .environmentObject(AppSettings())
+    NavigationStack {
+        ImportView(path: .constant(NavigationPath()))
+            .environmentObject(VaultSession())
+            .environmentObject(AppSettings())
+    }
 }

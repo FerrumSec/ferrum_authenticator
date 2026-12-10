@@ -52,13 +52,6 @@ struct CodeRowView: View {
     let secondsRemaining: Int?
     let periodSecs: UInt64?
     let hideUntilTapped: Bool
-    /// FR-CD-4: the next period's code, fetched by `CodeListView` only
-    /// while `NextCodePreview.shouldFetch` is true for this entry — `nil`
-    /// outside the last-five-seconds window, while masked (FR-CD-3), or
-    /// while the fetch is still in flight (a brief lag is fine; see
-    /// `CodeListView`'s own note). Never read here unless `!isMasked`, so
-    /// a stray non-`nil` value passed in while masked still can't surface.
-    var nextCode: FfiCode? = nil
     let onCopy: () -> Void
     var onShowDetail: (() -> Void)? = nil
     /// FR-AC-4: `CodeListView`'s "generate new code" action for an HOTP
@@ -72,7 +65,11 @@ struct CodeRowView: View {
     /// whether the move is requested by a drag or by this action.
     var onMove: ((RowMoveDirection) -> Void)? = nil
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    // Direct user request: the code digits 20% bigger than the base `.body`
+    // size (17pt -> ~20.4pt). `@ScaledMetric` rather than a plain fixed
+    // `.system(size:)` so this still grows with the user's Dynamic Type
+    // setting instead of freezing at one physical size regardless of it.
+    @ScaledMetric(relativeTo: .body) private var codeFontSize: CGFloat = 20.4
 
     @State private var justCopied = false
     @State private var isRevealed = false
@@ -136,57 +133,38 @@ struct CodeRowView: View {
         .accessibilityMoveActions(onMove)
     }
 
-    /// Sprint S7, FR-AX-2: at the system's largest ("accessibility") text
-    /// sizes, the designed single-row `HStack` (avatar, issuer/account,
-    /// code, ring, copy, chevron all side by side) has nowhere near enough
-    /// width — the issuer/account `Text`s below were clipped to one line
-    /// each specifically so the row wouldn't grow unreadably wide, which
-    /// at those sizes means real account names getting cut off instead
-    /// (exactly the "no clipped text... at the largest accessibility size"
-    /// failure the PRD's own acceptance test names). Below that threshold,
-    /// this renders exactly the designed `HStack`, `lineLimit(1)` and all,
-    /// matching the `s3` artboard pixel-for-pixel; at or above it, the
-    /// same content stacks into two full-width rows instead, with no line
-    /// limit, so nothing is ever truncated — full detail is one tap away
-    /// in Entry detail either way (`onShowDetail`), so stacking here never
-    /// hides information permanently.
+    /// Direct user request: issuer and account each get their own
+    /// full-width line now, instead of sharing a column squeezed beside
+    /// the avatar and code block — a long issuer/account name used to
+    /// truncate with an ellipsis well before it ran out of the row's
+    /// actual width. No line limit at all now that each has the full row
+    /// width to itself, so nothing is ever truncated regardless of
+    /// Dynamic Type size (this also made the old accessibility-size-only
+    /// stacked layout unnecessary — it's unconditional now). Avatar, the
+    /// code block, and the trailing controls (ring/copy/chevron) sit
+    /// together in the row below this text.
     @ViewBuilder
     private var rowContent: some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 14) {
-                    avatar
-                    identityBlock(lineLimited: false)
-                    Spacer(minLength: 0)
-                }
-                HStack(spacing: 14) {
-                    codeBlock
-                    Spacer(minLength: 8)
-                    trailingControls
-                }
-            }
-        } else {
+        VStack(alignment: .leading, spacing: 10) {
+            identityBlock
             HStack(spacing: 14) {
                 avatar
-                identityBlock(lineLimited: true)
-                Spacer(minLength: 8)
                 codeBlock
+                Spacer(minLength: 8)
                 trailingControls
             }
         }
     }
 
-    private func identityBlock(lineLimited: Bool) -> some View {
+    private var identityBlock: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(entry.issuer?.isEmpty == false ? entry.issuer! : entry.account)
                 .font(.body.weight(.semibold))
                 .foregroundStyle(FerrumTheme.titleText)
-                .lineLimit(lineLimited ? 1 : nil)
             if entry.issuer?.isEmpty == false {
                 Text(entry.account)
                     .font(.footnote)
                     .foregroundStyle(FerrumTheme.secondaryText)
-                    .lineLimit(lineLimited ? 1 : nil)
             }
         }
     }
@@ -194,37 +172,21 @@ struct CodeRowView: View {
     private var codeBlock: some View {
         VStack(alignment: .trailing, spacing: 2) {
             Text(displayCodeText)
-                .font(.body.monospaced().weight(.semibold))
+                .font(.system(size: codeFontSize, weight: .semibold, design: .monospaced))
                 .foregroundStyle(FerrumTheme.titleText)
             if isMasked {
                 Text("Tap to reveal")
                     .font(.caption2)
                     .foregroundStyle(FerrumTheme.secondaryText)
             } else if let secondsRemaining {
-                // FR-CD-4: during the last five seconds of a TOTP period,
-                // label this more explicitly than the plain "18s" countdown
-                // below it, and — now that `VaultHandle.nextCode(entryId:)`
-                // exists — show that upcoming code's real digits too, not
-                // just the countdown label. `nextCode` is `nil` until
-                // `CodeListView`'s fetch lands (or while masked, in which
-                // case this whole branch is unreached anyway), so the
-                // second line only appears once there's a real value.
-                if NextCodePreview.shouldShow(secondsRemaining: secondsRemaining, periodSecs: periodSecs, otpType: entry.otpType) {
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text("New code in \(secondsRemaining)s")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(FerrumTheme.accent)
-                        if let nextCode {
-                            Text("Next: \(CodeFormatting.grouped(nextCode.code))")
-                                .font(.caption2.monospaced().weight(.semibold))
-                                .foregroundStyle(FerrumTheme.secondaryText)
-                        }
-                    }
-                } else {
-                    Text("\(secondsRemaining)s")
-                        .font(.caption2)
-                        .foregroundStyle(FerrumTheme.secondaryText)
-                }
+                // FR-CD-4's "New code in Ns" label plus the next code's real
+                // digits (below the last-5-seconds threshold) were removed
+                // per direct user request — just the plain countdown now,
+                // at every point in the period, matching the Code list's
+                // own request to drop the extra text and next-code preview.
+                Text("\(secondsRemaining)s")
+                    .font(.caption2)
+                    .foregroundStyle(FerrumTheme.secondaryText)
             }
         }
     }
@@ -333,19 +295,6 @@ struct CodeRowView: View {
         }
         if let secondsRemaining {
             parts.append(Text(CodeFormatting.timeRemainingAccessibilityText(secondsRemaining: secondsRemaining)))
-            if NextCodePreview.shouldShow(secondsRemaining: secondsRemaining, periodSecs: periodSecs, otpType: entry.otpType) {
-                // FR-AX-1: the next code's digits must be read digit by
-                // digit too, exactly like the current code above — not
-                // just an announcement that one is coming. Falls back to
-                // the plain announcement while `nextCode` hasn't arrived
-                // yet (the same brief, tolerated fetch lag `codeBlock`'s
-                // sighted rendering allows).
-                if let nextCode {
-                    parts.append(Text("Next code: ") + Text(CodeFormatting.spelledOutAttributed(nextCode.code)))
-                } else {
-                    parts.append(Text("A new code is about to replace this one."))
-                }
-            }
         } else {
             parts.append(Text("counter-based code"))
         }

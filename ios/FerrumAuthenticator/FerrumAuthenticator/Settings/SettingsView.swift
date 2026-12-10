@@ -38,9 +38,14 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject private var settings: AppSettings
     @Environment(\.dismiss) private var dismiss
+    // Needed so `ImportView` (pushed below via `BackupFlowRoute`) can share
+    // this stack's own path instead of nesting a second `NavigationStack`
+    // inside it — see `ImportView`'s own header comment for the bug that
+    // caused and the fix.
+    @State private var path = NavigationPath()
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             ScrollView {
                 VStack(spacing: 24) {
                     securitySection
@@ -71,7 +76,7 @@ struct SettingsView: View {
                 case .export:
                     ExportView()
                 case .importFlow:
-                    ImportView()
+                    ImportView(path: $path)
                 }
             }
             .navigationDestination(for: SettingsInfoRoute.self) { route in

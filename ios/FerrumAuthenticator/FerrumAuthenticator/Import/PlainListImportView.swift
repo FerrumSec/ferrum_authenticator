@@ -124,7 +124,10 @@ struct PlainListImportView: View {
                             badLineCount: result.badLines.count
                         )
                     )
-                    path = NavigationPath()
+                    // Pop exactly one level — back to Import's own root
+                    // list, not past it (this path is now shared with
+                    // whichever ancestor stack pushed Import itself).
+                    path.removeLast()
                 }
                 .buttonStyle(FerrumPrimaryButtonStyle())
             }

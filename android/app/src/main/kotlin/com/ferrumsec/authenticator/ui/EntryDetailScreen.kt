@@ -1,6 +1,7 @@
 package com.ferrumsec.authenticator.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,7 +55,6 @@ import com.ferrumsec.authenticator.CodeAccessibility
 import com.ferrumsec.authenticator.EntryDetailActions
 import com.ferrumsec.authenticator.FfiErrorMessages
 import com.ferrumsec.authenticator.HotpGenerateGate
-import com.ferrumsec.authenticator.NextCodePreview
 import com.ferrumsec.authenticator.QrCodeGenerator
 import com.ferrumsec.authenticator.SensitiveActionAuth
 import com.ferrumsec.authenticator.SettingsRepository
@@ -141,33 +141,22 @@ fun EntryDetailScreen(
             runCatching { vaultRepository.requireHandle().currentCode(entry.id) }.getOrNull()
         }
 
-        // FR-CD-4, same gate CodeListScreen's CodeRow uses -- Entry detail has no hide-until-
-        // tapped mask to respect (unlike the list row), so `shouldShowNextCode` alone decides
-        // whether `nextCode` is worth calling at all.
-        val secondsLeft = remember(code, entry.otpType) {
-            if (code == null || entry.otpType != FfiOtpType.TOTP) {
-                null
-            } else {
-                val now = System.currentTimeMillis() / 1000L
-                (code.validUntil.toLong() - now).coerceAtLeast(0)
-            }
-        }
-        val nextCode = if (secondsLeft != null &&
-            NextCodePreview.shouldShowNextCode(secondsLeft, entry.otpType)
-        ) {
-            remember(entry.id, tick) {
-                runCatching { vaultRepository.requireHandle().nextCode(entry.id) }.getOrNull()
-            }
-        } else {
-            null
-        }
-
         Column(modifier = Modifier.fillMaxSize()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onBack) {
+            // Design-fidelity pass: Quar's `s6` (and iOS) center this title between the back
+            // button and "Edit" — a plain `Modifier.weight(1f)` with default start alignment left
+            // it sitting immediately after the back button instead. A `Box` overlay keeps the
+            // title truly centered on the row regardless of how wide "Edit"/the back icon are,
+            // rather than approximating it with matched-width spacers.
+            Box(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+                Text(
+                    text = title,
+                    color = FerrumColors.TextPrimary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().align(Alignment.Center),
+                )
+                IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart)) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Back",
@@ -175,20 +164,14 @@ fun EntryDetailScreen(
                     )
                 }
                 Text(
-                    text = title,
-                    color = FerrumColors.TextPrimary,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
                     text = "Edit",
                     color = FerrumColors.Accent,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
+                        .align(Alignment.CenterEnd)
                         .clickable { showEditSheet = true }
-                        .padding(horizontal = 8.dp),
+                        .padding(horizontal = 16.dp),
                 )
             }
 
@@ -198,7 +181,7 @@ fun EntryDetailScreen(
                 CodeCard(
                     entry = entry,
                     code = code,
-                    nextCode = nextCode,
+                    tick = tick,
                     onGenerateHotpCode = {
                         scope.launch {
                             try {
@@ -405,7 +388,13 @@ fun EntryDetailScreen(
 private fun CodeCard(
     entry: FfiEntry,
     code: uniffi.ferrum_ffi.FfiCode?,
-    nextCode: uniffi.ferrum_ffi.FfiCode? = null,
+    // Real bug this session's live testing found: with no parameter of this composable changing
+    // every second, Compose's smart recomposition skip saw the same (structurally equal) `code`
+    // value for the whole period and never re-ran this body -- the progress bar and "New code in
+    // Ns" text looked completely frozen even though the screen around them was ticking. `tick`
+    // changes every second by construction, so passing it in as an explicit parameter guarantees
+    // this composable itself is never skipped.
+    tick: Long = 0L,
     onGenerateHotpCode: () -> Unit = {},
 ) {
     Column(
@@ -456,21 +445,6 @@ private fun CodeCard(
                     contentDescription = CodeAccessibility.secondsRemainingContentDescription(secondsLeft)
                 },
             )
-            // FR-CD-4: labelled real next-code digits during the last 5 seconds of the period,
-            // same grouping/TalkBack formatting as the current code above.
-            if (nextCode != null) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Next ${nextCode.code.chunked(3).joinToString(" ")}",
-                    color = FerrumColors.TextTertiary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.semantics {
-                        contentDescription = "Next code ${CodeAccessibility.digitsContentDescription(nextCode.code)}"
-                    },
-                )
-            }
         } else {
             Text(
                 text = "Counter ${entry.counter ?: 0}",
@@ -520,7 +494,10 @@ private fun CopyButton(enabled: Boolean, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(androidx.compose.ui.graphics.Color(0xFF0B2212))
+            .background(FerrumColors.SuccessBackground)
+            // Design-fidelity pass: Quar's copy button has a `#1c5a2a` 1px stroke around the
+            // `#0b2212` fill — missing here before (iOS's equivalent button already has it).
+            .border(1.dp, FerrumColors.SuccessBorder, RoundedCornerShape(14.dp))
             .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 14.dp),
         horizontalArrangement = Arrangement.Center,
@@ -560,7 +537,7 @@ private fun DetailsCard(entry: FfiEntry, onToggleFavorite: () -> Unit) {
             Switch(
                 checked = entry.favorite,
                 onCheckedChange = { onToggleFavorite() },
-                colors = SwitchDefaults.colors(checkedThumbColor = FerrumColors.AccentOnDark, checkedTrackColor = FerrumColors.Accent),
+                colors = com.ferrumsec.authenticator.ui.theme.ferrumSwitchColors,
             )
         }
     }

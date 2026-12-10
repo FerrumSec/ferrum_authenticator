@@ -73,11 +73,11 @@ enum VaultFileErrorMessage {
         case .CodeGeneration:
             return "Ferrum couldn't generate a code."
         case .NotApplicableForHotp:
-            // FR-CD-4: `VaultHandle.nextCode(entryId:)` throws this for an
-            // HOTP entry. `NextCodePreview.shouldShow`/`shouldFetch` keep
-            // the shell from ever calling `nextCode` on one, so this case
-            // isn't expected to surface in the UI — it's handled here only
-            // to keep this switch exhaustive over `FfiVaultError`.
+            // `VaultHandle.nextCode(entryId:)` throws this for an HOTP
+            // entry. The shell (iOS and Android) no longer calls
+            // `nextCode` at all, since FR-CD-4's next-code preview was
+            // removed per direct user request — handled here only to keep
+            // this switch exhaustive over `FfiVaultError`.
             return "That account doesn't have a time-based next code to show."
         case .NotApplicableForTotp:
             // `VaultHandle.generateHotpCode(entryId:)` throws this for a

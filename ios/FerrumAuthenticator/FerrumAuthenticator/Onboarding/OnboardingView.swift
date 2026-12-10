@@ -62,6 +62,13 @@ struct OnboardingView: View {
                 .padding(.horizontal, 28)
                 .padding(.bottom, 24)
         }
+        // Same root cause and fix as `LockScreenView` (see its own comment
+        // here): no `ScrollView`/`NavigationStack` ancestor forces this
+        // VStack to full width, so it hugged `HeroMarkView`'s 330pt halo
+        // instead of the screen's actual width, leaving the window's white
+        // background visible as margins on both sides (invisible in dark
+        // mode, glaring in light mode).
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(FerrumTheme.background.ignoresSafeArea())
     }
 
@@ -70,7 +77,7 @@ struct OnboardingView: View {
             ForEach(0..<stepCount, id: \.self) { index in
                 Capsule()
                     .fill(index == step ? FerrumTheme.accent : FerrumTheme.secondaryText.opacity(0.3))
-                    .frame(width: index == step ? 18 : 6, height: 6)
+                    .frame(width: index == step ? 22 : 6, height: 6)
             }
         }
     }
@@ -91,14 +98,20 @@ struct OnboardingView: View {
                 .foregroundStyle(FerrumTheme.secondaryText)
                 .multilineTextAlignment(.center)
 
-            Label("Network permission: none", systemImage: "circle.fill")
-                .labelStyle(.titleOnly)
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(FerrumTheme.accent)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(FerrumTheme.successBackground, in: Capsule())
-                .overlay(Capsule().strokeBorder(FerrumTheme.successBorder, lineWidth: 1))
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(FerrumTheme.accent)
+                    .frame(width: 8, height: 8)
+                Text("Network permission: none")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(FerrumTheme.accent)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(FerrumTheme.successBackground, in: Capsule())
+            .overlay(Capsule().strokeBorder(FerrumTheme.successBorder, lineWidth: 1))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Network permission: none")
         }
         .accessibilityElement(children: .combine)
     }
@@ -176,6 +189,23 @@ struct OnboardingView: View {
             }
             .buttonStyle(FerrumPrimaryButtonStyle())
             .disabled(isAuthenticating)
+
+            // `s1`'s "Import from another app" secondary link — step 1
+            // only. The app lock step (FR-LK-1) still can't be skipped
+            // (FR-ON-1), so this advances the same as Continue; the PRD's
+            // restore flow ("finish onboarding, then Add, Import") puts
+            // the actual file picker after onboarding, not before the
+            // vault key exists.
+            if step == 0 {
+                Button {
+                    primaryAction()
+                } label: {
+                    Text("Import from another app")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(FerrumTheme.secondaryText)
+                }
+                .disabled(isAuthenticating)
+            }
         }
     }
 

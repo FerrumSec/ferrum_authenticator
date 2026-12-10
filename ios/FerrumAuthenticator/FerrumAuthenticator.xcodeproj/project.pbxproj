@@ -43,12 +43,10 @@
 		616D6898B638459D9B0A2864 /* Export/FerrumVaultDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59F60B84650D4C499F7DA6E8 /* Export/FerrumVaultDocument.swift */; };
 		6244CFBF701BDFD9C3C90A3A /* ThirdPartyImportRoundTripTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D502C38D9ED2B52ED4ADA8B8 /* ThirdPartyImportRoundTripTests.swift */; };
 		6D4E5F60718293A4B5C6D7E8 /* VaultKeyStoreSecureEnclaveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3D4E5F60718293A4B5C6D7 /* VaultKeyStoreSecureEnclaveTests.swift */; };
-		739C317F3D020F04A52FA7E5 /* NextCodePreviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 182B8FD5E86FD141905FA80B /* NextCodePreviewTests.swift */; };
 		73B2EC22C5F04B7D9F4F5F6B /* Lock/LockScreenView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F513E4E77643403698D241B2 /* Lock/LockScreenView.swift */; };
 		77B2DF320F8940F8AF9CE2C2 /* HotpGenerateControlTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83D5EDF8634D4C8BB49A3699 /* HotpGenerateControlTests.swift */; };
 		78032391B2C10EF35BA7E4F4 /* AddAccount/QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D177610A2FE40E169064843 /* AddAccount/QRScannerView.swift */; };
 		7859BA36D18250F81CDECF2A /* VaultRoundTripTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DE870F2DD09F4C86CF8EAB4 /* VaultRoundTripTests.swift */; };
-		826C66FD4B6C4687FECF22B2 /* CodeList/NextCodePreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6502A046F07E9BCCEBAB236A /* CodeList/NextCodePreview.swift */; };
 		8DDB9A46539C4CF3A8F0A1F8 /* PassphraseStrengthDisplayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FA6F47478AE42B1BB578BDB /* PassphraseStrengthDisplayTests.swift */; };
 		8F60718293A4B5C6D7E8F9A0 /* VaultKeyStoreNoPasscodeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5F60718293A4B5C6D7E8F9 /* VaultKeyStoreNoPasscodeTests.swift */; };
 		90B73D9974114072B30E76F1 /* AutoLockControllerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02BA2586DB5649F3BA568ED9 /* AutoLockControllerTests.swift */; };

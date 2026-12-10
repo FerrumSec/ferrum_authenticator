@@ -61,9 +61,7 @@ struct ConfirmEntryView: View {
                         .padding(.bottom, 16)
                     Divider().overlay(FerrumTheme.cardStroke)
                     detailRow(label: "Type", value: otpTypeDisplay)
-                    Divider().overlay(FerrumTheme.cardStroke)
                     detailRow(label: "Algorithm", value: algorithmDisplay)
-                    Divider().overlay(FerrumTheme.cardStroke)
                     detailRow(label: draft.otpType == .totp ? "Digits and period" : "Digits and counter", value: digitsAndPeriodDisplay)
                     if let previewCode {
                         Divider().overlay(FerrumTheme.cardStroke)

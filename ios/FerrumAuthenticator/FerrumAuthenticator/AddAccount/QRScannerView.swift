@@ -43,11 +43,31 @@ struct QRScannerView: UIViewControllerRepresentable {
 
         private let session = AVCaptureSession()
         private var previewLayer: AVCaptureVideoPreviewLayer?
+        private var isConfigured = false
+
+        // A real, confirmed bug this session's live testing turned up: the
+        // previous code dispatched `startRunning()` asynchronously (in
+        // `viewWillAppear`) but called `stopRunning()` *synchronously on
+        // the main thread* (in `viewWillDisappear`). Navigating away
+        // quickly -- e.g. Add account's scanner, straight to "Import from
+        // another app" -- could run `stopRunning()` before the queued
+        // `startRunning()` had even begun, racing the two against each
+        // other. That corrupted the capture pipeline's Core Animation
+        // layer tree badly enough to show as a process-wide "invalid
+        // layer" warning-triangle placeholder that persisted across every
+        // screen afterward (Import *and*, going back, Add account too) --
+        // not a per-screen glitch, a one-time pipeline corruption. Apple's
+        // own AVCam sample's fix is the fix here too: every session
+        // lifecycle call -- configure, start, stop -- serialized onto one
+        // dedicated queue, never racing the main thread or each other.
+        private let sessionQueue = DispatchQueue(label: "com.ferrumsec.authenticator.qrscanner.session")
 
         override func viewDidLoad() {
             super.viewDidLoad()
             view.backgroundColor = .black
-            configureSession()
+            sessionQueue.async { [weak self] in
+                self?.configureSessionIfNeeded()
+            }
         }
 
         override func viewDidLayoutSubviews() {
@@ -57,8 +77,8 @@ struct QRScannerView: UIViewControllerRepresentable {
 
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
-            if !session.isRunning {
-                DispatchQueue.global(qos: .userInitiated).async { [session] in
+            sessionQueue.async { [session] in
+                if !session.isRunning {
                     session.startRunning()
                 }
             }
@@ -66,12 +86,15 @@ struct QRScannerView: UIViewControllerRepresentable {
 
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
-            if session.isRunning {
-                session.stopRunning()
+            sessionQueue.async { [session] in
+                if session.isRunning {
+                    session.stopRunning()
+                }
             }
         }
 
-        private func configureSession() {
+        private func configureSessionIfNeeded() {
+            guard !isConfigured else { return }
             guard let device = AVCaptureDevice.default(for: .video),
                   let input = try? AVCaptureDeviceInput(device: device),
                   session.canAddInput(input)
@@ -88,12 +111,21 @@ struct QRScannerView: UIViewControllerRepresentable {
             // symbology, and limiting the type list avoids spurious
             // detections of unrelated codes.
             metadataOutput.metadataObjectTypes = [.qr]
+            isConfigured = true
 
-            let layer = AVCaptureVideoPreviewLayer(session: session)
-            layer.videoGravity = .resizeAspectFill
-            layer.frame = view.bounds
-            view.layer.addSublayer(layer)
-            previewLayer = layer
+            // `AVCaptureVideoPreviewLayer` creation/insertion touches
+            // `view.layer`/`view.bounds` — UIKit, so back on the main
+            // thread, same as the rest of this file always did; only the
+            // session's own start/stop/configure calls move to
+            // `sessionQueue`.
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let layer = AVCaptureVideoPreviewLayer(session: self.session)
+                layer.videoGravity = .resizeAspectFill
+                layer.frame = self.view.bounds
+                self.view.layer.addSublayer(layer)
+                self.previewLayer = layer
+            }
         }
 
         func metadataOutput(

@@ -27,6 +27,39 @@ only those drop-shadows are missing. Compare the rendered animation against `ren
 design file if the flattened look is a concern; a native drop-shadow added in SwiftUI/Compose around
 the rendered Lottie view is the likely fix if one is wanted, rather than fighting the exporter.
 
+A second exporter quirk, found live (opaque black square behind the mark on Android, only once the
+Code list's empty state and a light theme existed to expose it against a light page): the export
+included a `"Background"` shape layer whose fill color Quar wrote as a 4-component `[r,g,b,a]`
+array (`[0,0,0,0]`, i.e. transparent) rather than Lottie's standard 3-component `[r,g,b]` plus a
+separate `o` (opacity) key. `lottie-android` (`lottie-compose`) doesn't honor a 4th alpha component
+there and renders it as opaque black instead; iOS never showed this because its hero mark is a
+native SwiftUI reconstruction with no background layer at all, not this file. Fixed by deleting
+that layer from both copies of `hero-mark.json` (`assets/lottie/` and
+`android/app/src/main/assets/lottie/`) rather than trying to re-encode its color — the layer was
+only ever meant to be fully transparent, so removing it is lossless. Re-exporting this asset from
+Quar in the future will reproduce the same layer; strip it the same way rather than assuming a
+fresh export is automatically safe.
+
+A third exporter quirk, found live on a real Samsung Android device (reported as "concentric
+circles instead of arcs" and the mark looking like it never animates): three of the mark's shapes —
+`Second ticks`, `Inner side arcs`, `Outer side arcs` — are a full-circle `ellipse` stroked with a
+**dash pattern** in the design file (e.g. `Second ticks` is `dashArray: [1.5, 5.202]` on a
+radius-32 circle, read via `get_node`), which is what turns a plain ellipse outline into the look
+of short ticks or partial arcs around the dial. Quar's Lottie export dropped the dash pattern
+entirely on all three — the exported stroke (`"ty": "st"`) has no `"d"` (dash) array at all, so
+`lottie-android` draws a plain solid stroked circle. Harmless-looking on its own, but `Second ticks`
+is also the mark's one actually-animated shape (`transform.rotation` keyframed 0 → -360° across the
+whole 300-frame timeline) — a solid, dash-less ring looks identical at every rotation angle, so the
+dropped dashes also make the rotation animation look like it isn't playing at all, even though the
+rotation keyframes themselves survived the export untouched. iOS never showed any of this, again
+because its hero mark is a native SwiftUI reconstruction, not this file. Fixed by adding the dash
+array back by hand to each of the three strokes in both copies of `hero-mark.json`, using the exact
+dash/gap lengths read from the design file (`Second ticks` 1.5/5.202, `Inner side arcs` 55.71/76.24,
+`Outer side arcs` 58.08/105.27) in Lottie's own stroke-dash shape (`"d": [{"n":"d",...},
+{"n":"g",...}, {"n":"o",...}]`). Re-exporting from Quar in the future will drop these dashes again;
+re-add them the same way, from each shape's own `dashArray` (`get_node`), rather than assuming a
+fresh export carries it.
+
 ## icons/ (SVG, 24×24-ish viewboxes, stroke color `#6cf56a`)
 
 | File | Source node | Used on |

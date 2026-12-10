@@ -14,10 +14,16 @@ import SwiftUI
 struct PrivacyOverlayView: View {
     var body: some View {
         VStack(spacing: 20) {
-            Image("HeroMarkPlaceholder")
-                .resizable()
-                .scaledToFit()
-                .frame(width: 96, height: 96)
+            // The real animated mark (same `HeroMarkView` Onboarding/Lock
+            // use), not the retired `HeroMarkPlaceholder` static asset (the
+            // square app-icon PNG with its dark background baked in) —
+            // caught live: it showed as a black square behind the lock on
+            // the app-switcher card. No animation runs here anyway (the
+            // `.transaction { $0.animation = nil }` below and this view's
+            // own near-zero lifetime before the switcher snapshot is taken
+            // mean only its static first frame is ever actually seen), but
+            // its silhouette is the transparent one, not the baked-in icon.
+            HeroMarkView()
             Text("Ferrum Authenticator")
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(FerrumTheme.titleText)

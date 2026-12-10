@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Real bug a direct user report found ("issues with the icon" on a real Samsung device): this app
+  shipped only legacy square/round PNGs (mipmap-*dpi/ic_launcher.png), with no adaptive icon at
+  all, even though every launcher since Android 8.0 expects one; without it an OEM launcher applies
+  its own legacy-icon reshaping to the flat square PNG, which on Samsung's One UI looks visibly
+  worse (and different) than on a stock/Pixel-style launcher. Foreground is the lock mark alone,
+  isolated and exported transparent from the Quar design file's own icon artboard (ab_auth), see
+  assets/README.md's app-icon section, already padded well inside the adaptive-icon safe zone;
+  background is a flat color matching that artboard's own fill, the same color its backdrop
+  gradient fades to at the edges anyway.
+-->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background" />
+    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+</adaptive-icon>

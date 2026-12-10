@@ -1,5 +1,6 @@
 package com.ferrumsec.authenticator.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -84,7 +86,8 @@ fun ConfirmEntryScreen(
                         tint = FerrumColors.TextPrimary,
                     )
                 }
-                Text(text = "Confirm account", color = FerrumColors.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                // Design-fidelity pass: Quar's `s5` title samples as "Exo 2 17 600" — was 20sp.
+                Text(text = "Confirm account", color = FerrumColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
             }
 
             Column(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
@@ -112,12 +115,19 @@ fun ConfirmEntryScreen(
                     Text(
                         text = draft.issuer ?: draft.account,
                         color = FerrumColors.TextPrimary,
-                        fontSize = 18.sp,
+                        // Design-fidelity pass: Quar's `s5` header issuer name samples as
+                        // "Exo 2 20 700" — was 18sp.
+                        fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(text = draft.account, color = FerrumColors.TextSecondary, fontSize = 13.sp)
 
-                    Spacer(modifier = Modifier.height(20.dp))
+                    Spacer(modifier = Modifier.height(16.dp))
+                    // Design-fidelity pass: Quar's `s5_card` has exactly two dividers — one right
+                    // after the header, one right before the Current-code row — not one before
+                    // every row. Was missing entirely.
+                    HorizontalDivider(color = FerrumColors.Border, thickness = 1.dp)
+                    Spacer(modifier = Modifier.height(4.dp))
                     DetailRow("Type", if (draft.otpType == FfiOtpType.TOTP) "Time-based (TOTP)" else "Counter-based (HOTP)")
                     DetailRow("Algorithm", draft.algorithm.name.replace("SHA", "SHA-"))
                     if (draft.otpType == FfiOtpType.TOTP) {
@@ -126,6 +136,8 @@ fun ConfirmEntryScreen(
                         DetailRow("Digits and counter", "${draft.digits} digits, counter ${draft.counter ?: 0}")
                     }
                     if (previewCode != null) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        HorizontalDivider(color = FerrumColors.Border, thickness = 1.dp)
                         Spacer(modifier = Modifier.height(8.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -178,6 +190,9 @@ fun ConfirmEntryScreen(
                     onClick = onCancel,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                     shape = RoundedCornerShape(14.dp),
+                    // Design-fidelity pass: Quar's `s5` Cancel button stroke is `#1f2833` at
+                    // 1.2px — was relying on Material3's default outline color instead.
+                    border = BorderStroke(1.2.dp, FerrumColors.Border),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = FerrumColors.TextPrimary),
                 ) {
                     Text(text = "Cancel")
@@ -194,6 +209,7 @@ private fun DetailRow(label: String, value: String) {
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(text = label, color = FerrumColors.TextSecondary, fontSize = 13.sp)
-        Text(text = value, color = FerrumColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        // Design-fidelity pass: Quar's `s5_card` row values sample as "Exo 2 14 600" — was 13sp.
+        Text(text = value, color = FerrumColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
     }
 }
