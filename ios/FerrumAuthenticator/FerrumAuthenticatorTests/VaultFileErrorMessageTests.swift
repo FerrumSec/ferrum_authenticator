@@ -29,6 +29,7 @@ final class VaultFileErrorMessageTests: XCTestCase {
             .InvalidKeyLength(16),
             .EntryNotFound,
             .CodeGeneration("codegen detail"),
+            .NotApplicableForHotp,
             .PassphraseTooShort(min: 12, got: 5),
             .MigrationMalformed("migration detail"),
             .MigrationWrongScheme("scheme detail"),

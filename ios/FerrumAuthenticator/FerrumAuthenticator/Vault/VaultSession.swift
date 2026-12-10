@@ -197,6 +197,22 @@ final class VaultSession: ObservableObject {
         return try handle.currentCode(entryId: entryId)
     }
 
+    /// FR-CD-4: the *next* period's TOTP code for `entryId`, used only
+    /// during `CodeRowView`'s last-five-seconds window (see
+    /// `NextCodePreview`). `CodeListView` never calls this for an HOTP
+    /// entry — `NextCodePreview.shouldShow`/`shouldFetch` both return
+    /// `false` for anything that isn't TOTP before any caller reaches here
+    /// — so the `FfiVaultError.NotApplicableForHotp` case this can throw is
+    /// not expected to be hit in practice; it still propagates like any
+    /// other `FfiVaultError` would (same thin-forward shape as
+    /// `currentCode` above — no mapping here, callers map via
+    /// `VaultSessionError.from(_:)`/`VaultFileErrorMessage` same as every
+    /// other `FfiVaultError` catch site).
+    func nextCode(entryId: String) throws -> FfiCode {
+        guard let handle else { throw VaultSessionError.notUnlocked }
+        return try handle.nextCode(entryId: entryId)
+    }
+
     // MARK: Sprint S5 — export/import (FR-EX-1, FR-EX-2, FR-IM-1/2/3)
     //
     // Every call below is a thin forward to `VaultHandle`, matching

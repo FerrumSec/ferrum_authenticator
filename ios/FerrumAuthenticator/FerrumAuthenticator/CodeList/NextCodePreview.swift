@@ -8,23 +8,14 @@
 //  header note) so the "last five seconds" boundary is unit-tested
 //  directly rather than only reachable by poking at `CodeRowView`'s state.
 //
-//  THIS FILE DOES NOT PRODUCE A CODE VALUE. `ios-platform-security`/I3 is
-//  explicit that a code shown anywhere must come from the core, never be
-//  computed in Swift — and every existing `ffi` call that can produce one
-//  for an already-saved entry (`VaultHandle.currentCode(entryId:)`) only
-//  ever returns the *current* period's code; there is no
-//  `nextCode`/`codeAt(entryId:, unixTime:)` equivalent yet, and `FfiEntry`
-//  deliberately carries no secret for the shell to compute one itself
-//  (I2 — see that type's own doc comment). Extending the `ffi` surface
-//  with the missing call is `rust-core-engineer`'s job per CLAUDE.md's "if
-//  the existing ffi surface doesn't cover what's needed, extend it rather
-//  than working around it in shell code" rule — and this sprint's task is
-//  explicitly scoped away from touching `core/` at all (a parallel 24-hour
-//  fuzz job owns it right now). So this sprint ships the *timing* decision
-//  only — `CodeListView`/`CodeRowView` use it to decide *when* a "Next
-//  code" slot should appear and switch its label on — flagged plainly in
-//  the hand-back rather than papering over the gap with a value computed
-//  here or a stale repeat of the current code mislabeled as the next one.
+//  The core now exposes `VaultHandle.nextCode(entryId:)` (throws
+//  `FfiVaultError.NotApplicableForHotp` for an HOTP entry), so this file's
+//  `shouldShow` is purely the *timing* decision — `CodeListView` fetches the
+//  real next-code value through `VaultSession.nextCode(entryId:)` only
+//  while this returns `true`, and `CodeRowView` renders it. `shouldFetch`
+//  below adds the privacy gate on top of that timing: a masked row
+//  (FR-CD-3's "hide codes until tapped") must not be fetched for either,
+//  the same posture as the current code's own display gate.
 //
 
 import Foundation
@@ -43,5 +34,24 @@ enum NextCodePreview {
               let periodSecs, periodSecs > 0
         else { return false }
         return secondsRemaining >= 0 && secondsRemaining <= thresholdSeconds
+    }
+
+    /// Whether `CodeListView` should actually call
+    /// `VaultSession.nextCode(entryId:)` for this entry right now —
+    /// `shouldShow` (the timing gate) plus the privacy gate: never fetch
+    /// while `hideUntilTapped` (FR-CD-3's "hide codes until tapped"
+    /// setting) is on, matching "do not fetch or show the next code's
+    /// digits at all" while a row could be masked. `CodeListView` passes
+    /// the global setting here, not any one row's own tap-to-reveal
+    /// state — `VaultSession`/`CodeListView` have no per-row visibility
+    /// into `CodeRowView`'s local `isRevealed`, so this stays on the safe
+    /// side: no fetch at all while the setting is on, rather than fetching
+    /// for a row that happens to have been tapped open. `CodeRowView`'s own
+    /// `codeBlock`/`accessibilityText` only ever render a next-code value
+    /// inside their own `!isMasked` branch regardless, so this is a belt-
+    /// and-suspenders privacy gate, not the only one.
+    static func shouldFetch(secondsRemaining: Int?, periodSecs: UInt64?, otpType: FfiOtpType, hideUntilTapped: Bool) -> Bool {
+        guard !hideUntilTapped else { return false }
+        return shouldShow(secondsRemaining: secondsRemaining, periodSecs: periodSecs, otpType: otpType)
     }
 }

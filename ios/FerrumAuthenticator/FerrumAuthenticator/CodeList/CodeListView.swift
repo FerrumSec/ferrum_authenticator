@@ -51,6 +51,13 @@ struct CodeListView: View {
     @State private var path = NavigationPath()
     @State private var showSettings = false
     @State private var codesByEntryID: [String: FfiCode] = [:]
+    /// FR-CD-4: the upcoming period's code, populated only for entries
+    /// currently inside `CodeRowView`'s last-five-seconds window (see
+    /// `NextCodePreview.shouldFetch`, checked in `refreshCodes()` below) —
+    /// rebuilt from scratch every tick, same as `codesByEntryID`, so an
+    /// entry that falls out of the window (or gets masked) drops out of
+    /// this dictionary rather than lingering with a stale value.
+    @State private var nextCodesByEntryID: [String: FfiCode] = [:]
     @State private var now = Date()
     @State private var searchQuery = ""
     @State private var deepLinkErrorMessage: String?
@@ -264,6 +271,7 @@ struct CodeListView: View {
                         secondsRemaining: secondsRemaining(for: entry, code: code),
                         periodSecs: entry.periodSecs,
                         hideUntilTapped: settings.hideCodesUntilTapped,
+                        nextCode: nextCodesByEntryID[entry.id],
                         onCopy: {
                             if let code {
                                 ClipboardCopier.copy(code: code.code, expiryInterval: settings.clipboardExpiry.seconds)
@@ -448,12 +456,31 @@ struct CodeListView: View {
         .accessibilityLabel("Add account")
     }
 
+    /// FR-CD-4: alongside each entry's current code, fetches the *next*
+    /// code only for entries `NextCodePreview.shouldFetch` currently
+    /// allows — inside the last-five-seconds window and not masked by the
+    /// "hide codes until tapped" setting (see that function's own doc
+    /// comment on why this passes the global setting rather than any
+    /// one row's local reveal state). No wasted FFI calls for rows
+    /// outside that window on every 1-second tick.
     private func refreshCodes() {
-        var updated: [String: FfiCode] = [:]
+        var updatedCurrent: [String: FfiCode] = [:]
+        var updatedNext: [String: FfiCode] = [:]
         for entry in session.entries {
-            updated[entry.id] = try? session.currentCode(entryId: entry.id)
+            let code = try? session.currentCode(entryId: entry.id)
+            updatedCurrent[entry.id] = code
+            let remaining = secondsRemaining(for: entry, code: code)
+            if NextCodePreview.shouldFetch(
+                secondsRemaining: remaining,
+                periodSecs: entry.periodSecs,
+                otpType: entry.otpType,
+                hideUntilTapped: settings.hideCodesUntilTapped
+            ) {
+                updatedNext[entry.id] = try? session.nextCode(entryId: entry.id)
+            }
         }
-        codesByEntryID = updated
+        codesByEntryID = updatedCurrent
+        nextCodesByEntryID = updatedNext
     }
 
     private func secondsRemaining(for entry: FfiEntry, code: FfiCode?) -> Int? {

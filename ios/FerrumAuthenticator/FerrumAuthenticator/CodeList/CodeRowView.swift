@@ -52,6 +52,13 @@ struct CodeRowView: View {
     let secondsRemaining: Int?
     let periodSecs: UInt64?
     let hideUntilTapped: Bool
+    /// FR-CD-4: the next period's code, fetched by `CodeListView` only
+    /// while `NextCodePreview.shouldFetch` is true for this entry — `nil`
+    /// outside the last-five-seconds window, while masked (FR-CD-3), or
+    /// while the fetch is still in flight (a brief lag is fine; see
+    /// `CodeListView`'s own note). Never read here unless `!isMasked`, so
+    /// a stray non-`nil` value passed in while masked still can't surface.
+    var nextCode: FfiCode? = nil
     let onCopy: () -> Void
     var onShowDetail: (() -> Void)? = nil
     /// `nil` while a search filter is active — `CodeListView` disables
@@ -178,14 +185,23 @@ struct CodeRowView: View {
             } else if let secondsRemaining {
                 // FR-CD-4: during the last five seconds of a TOTP period,
                 // label this more explicitly than the plain "18s" countdown
-                // below it — see `NextCodePreview`'s own header for why no
-                // actual *next* digits are shown here yet (there's no `ffi`
-                // call that can produce one for an already-saved entry
-                // without computing it in Swift, which I3 rules out).
+                // below it, and — now that `VaultHandle.nextCode(entryId:)`
+                // exists — show that upcoming code's real digits too, not
+                // just the countdown label. `nextCode` is `nil` until
+                // `CodeListView`'s fetch lands (or while masked, in which
+                // case this whole branch is unreached anyway), so the
+                // second line only appears once there's a real value.
                 if NextCodePreview.shouldShow(secondsRemaining: secondsRemaining, periodSecs: periodSecs, otpType: entry.otpType) {
-                    Text("New code in \(secondsRemaining)s")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(FerrumTheme.accent)
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text("New code in \(secondsRemaining)s")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(FerrumTheme.accent)
+                        if let nextCode {
+                            Text("Next: \(CodeFormatting.grouped(nextCode.code))")
+                                .font(.caption2.monospaced().weight(.semibold))
+                                .foregroundStyle(FerrumTheme.secondaryText)
+                        }
+                    }
                 } else {
                     Text("\(secondsRemaining)s")
                         .font(.caption2)
@@ -282,7 +298,17 @@ struct CodeRowView: View {
         if let secondsRemaining {
             parts.append(Text(CodeFormatting.timeRemainingAccessibilityText(secondsRemaining: secondsRemaining)))
             if NextCodePreview.shouldShow(secondsRemaining: secondsRemaining, periodSecs: periodSecs, otpType: entry.otpType) {
-                parts.append(Text("A new code is about to replace this one."))
+                // FR-AX-1: the next code's digits must be read digit by
+                // digit too, exactly like the current code above — not
+                // just an announcement that one is coming. Falls back to
+                // the plain announcement while `nextCode` hasn't arrived
+                // yet (the same brief, tolerated fetch lag `codeBlock`'s
+                // sighted rendering allows).
+                if let nextCode {
+                    parts.append(Text("Next code: ") + Text(CodeFormatting.spelledOutAttributed(nextCode.code)))
+                } else {
+                    parts.append(Text("A new code is about to replace this one."))
+                }
             }
         } else {
             parts.append(Text("counter-based code"))

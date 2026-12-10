@@ -72,6 +72,13 @@ enum VaultFileErrorMessage {
             return "That account couldn't be found."
         case .CodeGeneration:
             return "Ferrum couldn't generate a code."
+        case .NotApplicableForHotp:
+            // FR-CD-4: `VaultHandle.nextCode(entryId:)` throws this for an
+            // HOTP entry. `NextCodePreview.shouldShow`/`shouldFetch` keep
+            // the shell from ever calling `nextCode` on one, so this case
+            // isn't expected to surface in the UI — it's handled here only
+            // to keep this switch exhaustive over `FfiVaultError`.
+            return "That account doesn't have a time-based next code to show."
         case .PassphraseTooShort(let min, let got):
             return "Passphrase must be at least \(min) characters — this one has \(got)."
         case .MigrationMalformed:
