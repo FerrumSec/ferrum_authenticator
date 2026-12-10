@@ -263,7 +263,23 @@ struct CodeListView: View {
                     // carrying just this row's id; `onDrop`'s delegate
                     // reorders `displayOrder` live as the drag crosses
                     // other rows, then commits on release.
+                    //
+                    // The delegate's `reorderingEnabled` guard (not a
+                    // conditional modifier here) disables this while a
+                    // search filter is active: `displayOrder` is then only
+                    // a *subset* of `session.entries`, and `commitReorder()`
+                    // sends exactly that subset to `VaultHandle.reorder` -
+                    // which deliberately leaves every other id's `sort`
+                    // untouched. Reordering a filtered subset would assign
+                    // it fresh `sort` values that can collide with sort
+                    // values already held by entries outside the filter,
+                    // visibly reshuffling untouched accounts once the
+                    // search is cleared. Matches Android's
+                    // `reorderEnabled = searchQuery.isBlank()` gate.
                     .onDrag {
+                        guard searchQuery.isEmpty else {
+                            return NSItemProvider()
+                        }
                         draggedEntryID = entry.id
                         return NSItemProvider(object: entry.id as NSString)
                     }
@@ -273,6 +289,7 @@ struct CodeListView: View {
                             targetEntry: entry,
                             displayOrder: $displayOrder,
                             draggedEntryID: $draggedEntryID,
+                            reorderingEnabled: searchQuery.isEmpty,
                             onDropCompleted: commitReorder
                         )
                     )
@@ -434,10 +451,15 @@ private struct EntryReorderDropDelegate: DropDelegate {
     let targetEntry: FfiEntry
     @Binding var displayOrder: [FfiEntry]
     @Binding var draggedEntryID: String?
+    /// False while a search filter narrows `displayOrder` to a subset of
+    /// the vault's entries - see the call site's comment for why reordering
+    /// a filtered subset would corrupt untouched entries' `sort`.
+    let reorderingEnabled: Bool
     let onDropCompleted: () -> Void
 
     func dropEntered(info: DropInfo) {
-        guard let draggedEntryID,
+        guard reorderingEnabled,
+              let draggedEntryID,
               draggedEntryID != targetEntry.id,
               let fromIndex = displayOrder.firstIndex(where: { $0.id == draggedEntryID }),
               let toIndex = displayOrder.firstIndex(where: { $0.id == targetEntry.id }),
@@ -453,11 +475,12 @@ private struct EntryReorderDropDelegate: DropDelegate {
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: .move)
+        DropProposal(operation: reorderingEnabled ? .move : .forbidden)
     }
 
     func performDrop(info: DropInfo) -> Bool {
         draggedEntryID = nil
+        guard reorderingEnabled else { return false }
         onDropCompleted()
         return true
     }

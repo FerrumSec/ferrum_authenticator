@@ -92,4 +92,49 @@ final class EntryOrderingTests: XCTestCase {
         let filtered = EntrySearch.filter(listed, query: "match")
         XCTAssertEqual(filtered.map(\.id), [c.id, a.id], "filtering must drop non-matching rows without reordering the rest")
     }
+
+    /// Regression test for a bug a security review found in this sprint:
+    /// `CodeListView` originally let a drag-to-reorder run while a search
+    /// filter was active, then sent only the *filtered subset*'s ids to
+    /// `VaultHandle.reorder`. This demonstrates exactly why that was wrong
+    /// — reordering a subset can corrupt the relative order of entries
+    /// outside it — which is why the view now disables the drag gesture
+    /// entirely while `searchQuery` is non-empty (matching Android's
+    /// `reorderEnabled = searchQuery.isBlank()` gate) rather than ever
+    /// calling `reorder` with anything but the full visible list.
+    func testReorderingOnlyASearchFilteredSubsetWouldCorruptUntouchedEntriesOrder() throws {
+        let path = try VaultPaths.vaultFileURL(applicationSupportDirectory: tempDirectory).path
+        let handle = try VaultHandle(path: path, vaultKey: sampleVaultKey())
+
+        // Four entries with an established order: d, c, b, a.
+        let a = try addEntry(to: handle, issuer: "A", account: "match-a")
+        let b = try addEntry(to: handle, issuer: "B", account: "skip-b")
+        let c = try addEntry(to: handle, issuer: "C", account: "match-c")
+        let d = try addEntry(to: handle, issuer: "D", account: "skip-d")
+        try handle.reorder(orderedIds: [d.id, c.id, b.id, a.id])
+        XCTAssertEqual(handle.listEntries().map(\.id), [d.id, c.id, b.id, a.id])
+
+        // Searching "match" narrows the visible set to c and a. If the UI
+        // reordered *just that filtered subset* (the bug) and sent only
+        // [a.id, c.id] to `reorder`, every other id's sort is left
+        // untouched per `reorder`'s own documented partial-list contract
+        // — but a and c now collide with d and b's existing sort values
+        // (0 and 2 reassigned onto a and c, while d/b still hold their
+        // own 0/2), so the *un-searched* entries' relative order to a/c
+        // is no longer well-defined by sort alone.
+        try handle.reorder(orderedIds: [a.id, c.id])
+
+        let afterPartialReorder = handle.listEntries().map(\.id)
+        XCTAssertNotEqual(
+            afterPartialReorder, [d.id, c.id, b.id, a.id],
+            "reordering only a filtered subset does change the overall order - proving the view must never do this"
+        )
+
+        // The fix: always sending the *full* visible list (what
+        // `CodeListView` does once a search is cleared, or what it always
+        // did before this bug existed) keeps every entry's relative order
+        // well-defined, by construction.
+        try handle.reorder(orderedIds: [a.id, c.id, b.id, d.id])
+        XCTAssertEqual(handle.listEntries().map(\.id), [a.id, c.id, b.id, d.id])
+    }
 }
