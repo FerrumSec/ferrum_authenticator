@@ -51,9 +51,38 @@ final class AddAccountErrorMessageTests: XCTestCase {
         }
     }
 
+    // MARK: I2 - no case ever echoes its own attacker/scanned-controlled detail
+
+    func testNoDetailBearingCaseInterpolatesItsRawTextIntoTheMessage() {
+        // Matches Android's `FfiErrorMessages.forParseError` discipline for
+        // this identical exception type: every case is a fixed string, so
+        // a crafted scheme/type/algorithm/secret-decode-detail value from a
+        // scanned QR or typed entry can never ride into UI text.
+        let marker = "ATTACKER_CONTROLLED_MARKER"
+        let detailBearingCases: [FfiParseError] = [
+            .Malformed(marker),
+            .WrongScheme(marker),
+            .UnsupportedType(marker),
+            .InvalidSecret(marker),
+            .InvalidAlgorithm(marker),
+            .InvalidDigitsValue(marker),
+            .InvalidPeriodValue(marker),
+            .InvalidCounterValue(marker),
+        ]
+
+        for error in detailBearingCases {
+            XCTAssertFalse(
+                AddAccountErrorMessage.message(for: error).contains(marker),
+                "\(error) must not interpolate its associated detail into the rendered message"
+            )
+        }
+    }
+
     // MARK: A handful of cases reached through the real parser, not hand-constructed
 
-    func testWrongSchemeIsReachableAndMessageNamesTheScheme() throws {
+    func testWrongSchemeIsReachableButItsRawSchemeNeverReachesTheMessage() throws {
+        // I2: the scheme comes straight from the scanned/typed text, so
+        // the rendered message must be a fixed string, not an echo of it.
         XCTAssertThrowsError(try parseOtpauth(uri: "https://example.com/foo")) { error in
             guard let parseError = error as? FfiParseError else {
                 return XCTFail("expected FfiParseError, got \(error)")
@@ -62,7 +91,7 @@ final class AddAccountErrorMessageTests: XCTestCase {
                 return XCTFail("expected .WrongScheme, got \(parseError)")
             }
             XCTAssertEqual(scheme, "https")
-            XCTAssertTrue(AddAccountErrorMessage.message(for: parseError).contains("https"))
+            XCTAssertFalse(AddAccountErrorMessage.message(for: parseError).contains("https"))
         }
     }
 

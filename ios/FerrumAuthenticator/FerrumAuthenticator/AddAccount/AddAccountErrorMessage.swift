@@ -15,40 +15,52 @@
 //  here or anywhere else in Swift (invariant I3); it only interprets the
 //  structured error the core already produced.
 //
+//  Every case is a fixed string, deliberately never interpolating an
+//  error's own associated text — matching Android's parallel
+//  `FfiErrorMessages.forParseError`, whose doc comment states this
+//  explicitly for the identical exception type: the scheme/type/algorithm/
+//  secret-decode-detail values below are substrings taken directly from
+//  the scanned QR code or hand-typed text (attacker/third-party-controlled
+//  on the QR path), and echoing them into UI risks invariant I2 the same
+//  way a scanned secret would. `DigitsOutOfRange`/`PeriodOutOfRange`'s
+//  `got` values are kept as plain integers the core itself computed by
+//  parsing a query parameter as a number, not echoed input text — same
+//  exception `PassphraseTooShort`'s counts get elsewhere.
+//
 
 import Foundation
 
 enum AddAccountErrorMessage {
     static func message(for error: FfiParseError) -> String {
         switch error {
-        case .Malformed(let detail):
-            return "That doesn't look like a valid link (\(detail))."
-        case .WrongScheme(let scheme):
-            return "A \"\(scheme)://\" link isn't a code Ferrum can read — only otpauth:// links are supported."
-        case .UnsupportedType(let type):
-            return "\"\(type)\" isn't an account type Ferrum supports — only time-based (TOTP) and counter-based (HOTP) codes are."
+        case .Malformed:
+            return "That doesn't look like a valid link."
+        case .WrongScheme:
+            return "This link isn't a code Ferrum can read — only otpauth:// links are supported."
+        case .UnsupportedType:
+            return "This account type isn't one Ferrum supports — only time-based (TOTP) and counter-based (HOTP) codes are."
         case .MissingLabel:
             return "This code is missing an account name."
         case .MissingSecret:
             return "This code is missing its secret key."
-        case .InvalidSecret(let detail):
-            return "That secret key isn't valid Base32 (\(detail))."
+        case .InvalidSecret:
+            return "That secret key isn't valid Base32 text."
         case .EmptySecret:
             return "The secret key can't be empty."
-        case .InvalidAlgorithm(let value):
-            return "\"\(value)\" isn't an algorithm Ferrum supports — only SHA-1, SHA-256, and SHA-512 are."
-        case .InvalidDigitsValue(let value):
-            return "\"\(value)\" isn't a valid number of digits."
+        case .InvalidAlgorithm:
+            return "This code uses an algorithm Ferrum doesn't support — only SHA-1, SHA-256, and SHA-512 are."
+        case .InvalidDigitsValue:
+            return "The number of digits isn't valid."
         case .DigitsOutOfRange(let got):
             return "\(got) digits isn't supported — codes must be 6 to 8 digits long."
-        case .InvalidPeriodValue(let value):
-            return "\"\(value)\" isn't a valid time period."
+        case .InvalidPeriodValue:
+            return "The time period isn't valid."
         case .PeriodOutOfRange(let got):
             return "A \(got)-second period isn't supported — periods must be 15 to 300 seconds."
         case .MissingCounter:
             return "This counter-based (HOTP) code is missing its starting counter value."
-        case .InvalidCounterValue(let value):
-            return "\"\(value)\" isn't a valid counter value."
+        case .InvalidCounterValue:
+            return "The counter value isn't valid."
         }
     }
 }
