@@ -53,6 +53,15 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Ferrum needs the camera to scan QR codes when adding an account. Frames are processed on this device and never saved or sent anywhere.</string>
 	<!--
+	FR-LK-1: required before iOS will show a Face ID prompt at all — without
+	this key, LAContext's biometryCurrentSet evaluation is silently refused
+	on a real device (never surfaced on the Simulator, which doesn't enforce
+	this the same way), which is exactly the "Authentication was canceled or
+	didn't succeed" failure this key fixes.
+	-->
+	<key>NSFaceIDUsageDescription</key>
+	<string>Ferrum uses Face ID to unlock your vault instead of a password. Your face data never leaves this device and Ferrum never sees it.</string>
+	<!--
 	FR-AC-7: registers Ferrum as a handler for `otpauth://` links so
 	tapping one in another app (Mail, Safari, a password manager, …)
 	delivers it to `DeepLinkCoordinator` via SwiftUI's `.onOpenURL` —
