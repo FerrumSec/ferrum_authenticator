@@ -741,9 +741,21 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ferrum_ffi_checksum_func_validate_manual_entry(
     ): Int
+    external fun uniffi_ferrum_ffi_checksum_func_passphrase_strength(
+    ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_add_entry(
     ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_current_code(
+    ): Int
+    external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_export_to_passphrase(
+    ): Int
+    external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_has_changed_since(
+    ): Int
+    external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_import_ferrumvault(
+    ): Int
+    external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_import_google_migration(
+    ): Int
+    external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_import_plain_otpauth_list(
     ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_list_entries(
     ): Int
@@ -780,6 +792,16 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_current_code(`ptr`: Long,`entryId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_ferrum_ffi_fn_method_vaulthandle_export_to_passphrase(`ptr`: Long,`passphrase`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ferrum_ffi_fn_method_vaulthandle_has_changed_since(`ptr`: Long,`unixTime`: Long,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun uniffi_ferrum_ffi_fn_method_vaulthandle_import_ferrumvault(`ptr`: Long,`bytes`: RustBuffer.ByValue,`passphrase`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ferrum_ffi_fn_method_vaulthandle_import_google_migration(`ptr`: Long,`migrationUri`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ferrum_ffi_fn_method_vaulthandle_import_plain_otpauth_list(`ptr`: Long,`text`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_list_entries(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_func_ferrum_version(uniffi_out_err: Pointer, 
@@ -789,6 +811,8 @@ internal object UniffiLib {
     external fun uniffi_ferrum_ffi_fn_func_parse_otpauth(`uri`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_func_validate_manual_entry(`otpType`: RustBuffer.ByValue,`issuer`: RustBuffer.ByValue,`account`: RustBuffer.ByValue,`secretBase32`: RustBuffer.ByValue,`algorithm`: RustBuffer.ByValue,`digits`: Int,`periodSecs`: RustBuffer.ByValue,`counter`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ferrum_ffi_fn_func_passphrase_strength(`passphrase`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun ffi_ferrum_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -921,10 +945,28 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ferrum_ffi_checksum_func_validate_manual_entry() and 0xFFFF) != 5077) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_ferrum_ffi_checksum_func_passphrase_strength() and 0xFFFF) != 61661) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_add_entry() and 0xFFFF) != 50708) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_current_code() and 0xFFFF) != 25139) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_export_to_passphrase() and 0xFFFF) != 63577) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_has_changed_since() and 0xFFFF) != 24608) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_ferrumvault() and 0xFFFF) != 6601) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_google_migration() and 0xFFFF) != 41328) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_plain_otpauth_list() and 0xFFFF) != 43688) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_list_entries() and 0xFFFF) != 57273) {
@@ -1376,6 +1418,63 @@ public interface VaultHandleInterface {
     fun `currentCode`(`entryId`: kotlin.String): FfiCode
     
     /**
+     * Exports this handle's *current in-memory* entries as an encrypted
+     * `.ferrumvault` file, wrapped under `passphrase` (FR-EX-1) — not a
+     * re-read of the on-device file, so an export always reflects
+     * whatever is currently loaded/mutated in this session.
+     *
+     * Rejects a passphrase shorter than [`MIN_EXPORT_PASSPHRASE_LEN`]
+     * characters with [`FfiVaultError::PassphraseTooShort`] (a specific
+     * reason, not a generic one) before doing any key derivation. The
+     * shell is expected to have already shown [`crate::passphrase_strength`]
+     * and asked the user to enter the passphrase twice — neither of those
+     * is this method's job.
+     */
+    fun `exportToPassphrase`(`passphrase`: kotlin.String): kotlin.ByteArray
+    
+    /**
+     * FR-EX-2's backup-reminder banner needs "has anything changed since
+     * the last export" — the shell already tracks the last-export
+     * timestamp itself (nothing here persists one), and already has each
+     * entry's `updated_at` via [`FfiEntry`]; this is a convenience so the
+     * shell doesn't have to call `list_entries` and compare timestamps
+     * itself. Tombstoned entries count too — a delete also means the
+     * last export is stale.
+     */
+    fun `hasChangedSince`(`unixTime`: kotlin.Long): kotlin.Boolean
+    
+    /**
+     * Imports a `.ferrumvault` export file (FR-IM-1): opens `bytes` with
+     * `passphrase`, then merges the result into this handle's existing
+     * entries (`vault::merge_entries`, matched by `id` — these entries
+     * came from another Ferrum vault, so their ids are meaningful and are
+     * *not* replaced, unlike the third-party importers below).
+     *
+     * A wrong passphrase (or a corrupted file) fails via
+     * [`vault::open_vault_with_passphrase`]'s own error *before* this
+     * method touches `self`'s state at all — nothing already in the
+     * vault is ever mutated by a failed import.
+     */
+    fun `importFerrumvault`(`bytes`: kotlin.ByteArray, `passphrase`: kotlin.String): FfiMergeReport
+    
+    /**
+     * Imports one scanned Google Authenticator migration QR code
+     * (FR-IM-2) — one `otpauth-migration://offline?data=...` URI is one
+     * complete, independently-decodable batch; call this once per
+     * scanned code and use the returned `batch_index`/`batch_size` (when
+     * present) to show "n of m" progress across several scans.
+     */
+    fun `importGoogleMigration`(`migrationUri`: kotlin.String): FfiGoogleMigrationImportResult
+    
+    /**
+     * Imports a plain `otpauth://` list, one URI per line (FR-IM-3). Bad
+     * lines never fail the whole batch — every good line is still
+     * parsed, merged, and persisted; bad lines come back separately with
+     * their line number and the specific parse failure.
+     */
+    fun `importPlainOtpauthList`(`text`: kotlin.String): FfiPlainListImportResult
+    
+    /**
      * Every live (non-tombstoned) entry, for the Code list screen
      * (FR-CD-1). S3 has no delete flow, so a tombstone should never
      * actually appear here yet — the filter is defensive, matching what
@@ -1555,6 +1654,128 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
 
     
     /**
+     * Exports this handle's *current in-memory* entries as an encrypted
+     * `.ferrumvault` file, wrapped under `passphrase` (FR-EX-1) — not a
+     * re-read of the on-device file, so an export always reflects
+     * whatever is currently loaded/mutated in this session.
+     *
+     * Rejects a passphrase shorter than [`MIN_EXPORT_PASSPHRASE_LEN`]
+     * characters with [`FfiVaultError::PassphraseTooShort`] (a specific
+     * reason, not a generic one) before doing any key derivation. The
+     * shell is expected to have already shown [`crate::passphrase_strength`]
+     * and asked the user to enter the passphrase twice — neither of those
+     * is this method's job.
+     */
+    @Throws(FfiVaultException::class)override fun `exportToPassphrase`(`passphrase`: kotlin.String): kotlin.ByteArray {
+            return FfiConverterByteArray.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiVaultException) { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_export_to_passphrase(
+        it,
+        
+        FfiConverterString.lower(`passphrase`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * FR-EX-2's backup-reminder banner needs "has anything changed since
+     * the last export" — the shell already tracks the last-export
+     * timestamp itself (nothing here persists one), and already has each
+     * entry's `updated_at` via [`FfiEntry`]; this is a convenience so the
+     * shell doesn't have to call `list_entries` and compare timestamps
+     * itself. Tombstoned entries count too — a delete also means the
+     * last export is stale.
+     */override fun `hasChangedSince`(`unixTime`: kotlin.Long): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_has_changed_since(
+        it,
+        
+        FfiConverterLong.lower(`unixTime`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Imports a `.ferrumvault` export file (FR-IM-1): opens `bytes` with
+     * `passphrase`, then merges the result into this handle's existing
+     * entries (`vault::merge_entries`, matched by `id` — these entries
+     * came from another Ferrum vault, so their ids are meaningful and are
+     * *not* replaced, unlike the third-party importers below).
+     *
+     * A wrong passphrase (or a corrupted file) fails via
+     * [`vault::open_vault_with_passphrase`]'s own error *before* this
+     * method touches `self`'s state at all — nothing already in the
+     * vault is ever mutated by a failed import.
+     */
+    @Throws(FfiVaultException::class)override fun `importFerrumvault`(`bytes`: kotlin.ByteArray, `passphrase`: kotlin.String): FfiMergeReport {
+            return FfiConverterTypeFfiMergeReport.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiVaultException) { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_import_ferrumvault(
+        it,
+        
+        FfiConverterByteArray.lower(`bytes`),
+        FfiConverterString.lower(`passphrase`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Imports one scanned Google Authenticator migration QR code
+     * (FR-IM-2) — one `otpauth-migration://offline?data=...` URI is one
+     * complete, independently-decodable batch; call this once per
+     * scanned code and use the returned `batch_index`/`batch_size` (when
+     * present) to show "n of m" progress across several scans.
+     */
+    @Throws(FfiVaultException::class)override fun `importGoogleMigration`(`migrationUri`: kotlin.String): FfiGoogleMigrationImportResult {
+            return FfiConverterTypeFfiGoogleMigrationImportResult.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiVaultException) { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_import_google_migration(
+        it,
+        
+        FfiConverterString.lower(`migrationUri`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Imports a plain `otpauth://` list, one URI per line (FR-IM-3). Bad
+     * lines never fail the whole batch — every good line is still
+     * parsed, merged, and persisted; bad lines come back separately with
+     * their line number and the specific parse failure.
+     */
+    @Throws(FfiVaultException::class)override fun `importPlainOtpauthList`(`text`: kotlin.String): FfiPlainListImportResult {
+            return FfiConverterTypeFfiPlainListImportResult.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiVaultException) { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_import_plain_otpauth_list(
+        it,
+        
+        FfiConverterString.lower(`text`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Every live (non-tombstoned) entry, for the Code list screen
      * (FR-CD-1). S3 has no delete flow, so a tombstone should never
      * actually appear here yet — the filter is defensive, matching what
@@ -1607,6 +1828,54 @@ public object FfiConverterTypeVaultHandle: FfiConverter<VaultHandle, Long> {
 
     override fun write(value: VaultHandle, buf: ByteBuffer) {
         buf.putLong(lower(value))
+    }
+}
+
+
+
+/**
+ * One line from a plain `otpauth://` list (FR-IM-3) that failed to parse,
+ * with enough context for a result screen to show *why* — not just that
+ * it failed. Mirrors `import::BadLine`.
+ */
+data class FfiBadLine (
+    var `lineNumber`: kotlin.UInt
+    , 
+    var `text`: kotlin.String
+    , 
+    var `reason`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiBadLine: FfiConverterRustBuffer<FfiBadLine> {
+    override fun read(buf: ByteBuffer): FfiBadLine {
+        return FfiBadLine(
+            FfiConverterUInt.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiBadLine) = (
+            FfiConverterUInt.allocationSize(value.`lineNumber`) +
+            FfiConverterString.allocationSize(value.`text`) +
+            FfiConverterString.allocationSize(value.`reason`)
+    )
+
+    override fun write(value: FfiBadLine, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`lineNumber`, buf)
+            FfiConverterString.write(value.`text`, buf)
+            FfiConverterString.write(value.`reason`, buf)
     }
 }
 
@@ -1929,6 +2198,157 @@ public object FfiConverterTypeFfiEntryDraft: FfiConverterRustBuffer<FfiEntryDraf
             FfiConverterUInt.write(value.`digits`, buf)
             FfiConverterOptionalULong.write(value.`periodSecs`, buf)
             FfiConverterOptionalULong.write(value.`counter`, buf)
+    }
+}
+
+
+
+/**
+ * The result of importing one Google Authenticator migration QR batch
+ * (FR-IM-2): the merge counts, how many of the batch's accounts this
+ * build could not convert (e.g. MD5), and Google's own batch-position
+ * fields (when present) so a shell can show "n of m" progress across
+ * *separately scanned* QR codes — this crate does not reassemble batches
+ * itself; each call is exactly one scanned code.
+ */
+data class FfiGoogleMigrationImportResult (
+    var `report`: FfiMergeReport
+    , 
+    var `total`: kotlin.UInt
+    , 
+    var `unsupported`: kotlin.UInt
+    , 
+    var `batchSize`: kotlin.UInt?
+    , 
+    var `batchIndex`: kotlin.UInt?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiGoogleMigrationImportResult: FfiConverterRustBuffer<FfiGoogleMigrationImportResult> {
+    override fun read(buf: ByteBuffer): FfiGoogleMigrationImportResult {
+        return FfiGoogleMigrationImportResult(
+            FfiConverterTypeFfiMergeReport.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterOptionalUInt.read(buf),
+            FfiConverterOptionalUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiGoogleMigrationImportResult) = (
+            FfiConverterTypeFfiMergeReport.allocationSize(value.`report`) +
+            FfiConverterUInt.allocationSize(value.`total`) +
+            FfiConverterUInt.allocationSize(value.`unsupported`) +
+            FfiConverterOptionalUInt.allocationSize(value.`batchSize`) +
+            FfiConverterOptionalUInt.allocationSize(value.`batchIndex`)
+    )
+
+    override fun write(value: FfiGoogleMigrationImportResult, buf: ByteBuffer) {
+            FfiConverterTypeFfiMergeReport.write(value.`report`, buf)
+            FfiConverterUInt.write(value.`total`, buf)
+            FfiConverterUInt.write(value.`unsupported`, buf)
+            FfiConverterOptionalUInt.write(value.`batchSize`, buf)
+            FfiConverterOptionalUInt.write(value.`batchIndex`, buf)
+    }
+}
+
+
+
+/**
+ * Counts reported back to an import flow's result screen (`FORMAT.md`
+ * merge rule 5), carried across the FFI boundary. Mirrors
+ * `vault::MergeReport` field-for-field.
+ */
+data class FfiMergeReport (
+    var `added`: kotlin.UInt
+    , 
+    var `updated`: kotlin.UInt
+    , 
+    var `skipped`: kotlin.UInt
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiMergeReport: FfiConverterRustBuffer<FfiMergeReport> {
+    override fun read(buf: ByteBuffer): FfiMergeReport {
+        return FfiMergeReport(
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiMergeReport) = (
+            FfiConverterUInt.allocationSize(value.`added`) +
+            FfiConverterUInt.allocationSize(value.`updated`) +
+            FfiConverterUInt.allocationSize(value.`skipped`)
+    )
+
+    override fun write(value: FfiMergeReport, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`added`, buf)
+            FfiConverterUInt.write(value.`updated`, buf)
+            FfiConverterUInt.write(value.`skipped`, buf)
+    }
+}
+
+
+
+/**
+ * The result of importing a plain `otpauth://` list (FR-IM-3): the merge
+ * counts for every good line, plus every bad line and why.
+ */
+data class FfiPlainListImportResult (
+    var `report`: FfiMergeReport
+    , 
+    var `badLines`: List<FfiBadLine>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiPlainListImportResult: FfiConverterRustBuffer<FfiPlainListImportResult> {
+    override fun read(buf: ByteBuffer): FfiPlainListImportResult {
+        return FfiPlainListImportResult(
+            FfiConverterTypeFfiMergeReport.read(buf),
+            FfiConverterSequenceTypeFfiBadLine.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiPlainListImportResult) = (
+            FfiConverterTypeFfiMergeReport.allocationSize(value.`report`) +
+            FfiConverterSequenceTypeFfiBadLine.allocationSize(value.`badLines`)
+    )
+
+    override fun write(value: FfiPlainListImportResult, buf: ByteBuffer) {
+            FfiConverterTypeFfiMergeReport.write(value.`report`, buf)
+            FfiConverterSequenceTypeFfiBadLine.write(value.`badLines`, buf)
     }
 }
 
@@ -2456,6 +2876,54 @@ public object FfiConverterTypeFfiParseError : FfiConverterRustBuffer<FfiParseExc
 
 
 
+/**
+ * A coarse, non-cryptographic passphrase-strength bucket for the export
+ * passphrase entry screen (FR-EX-1's "strength shown" requirement). This
+ * is a UI hint, not a security control — [`VaultHandle::export_to_passphrase`]'s
+ * 12-character minimum is the actual enforced floor, independent of
+ * whatever this function returns.
+ */
+
+enum class FfiPassphraseStrength {
+    
+    /**
+     * Shorter than the 12-character export minimum. Always rejected by
+     * `export_to_passphrase`, regardless of character variety.
+     */
+    TOO_SHORT,
+    WEAK,
+    FAIR,
+    GOOD,
+    STRONG;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiPassphraseStrength: FfiConverterRustBuffer<FfiPassphraseStrength> {
+    override fun read(buf: ByteBuffer) = try {
+        FfiPassphraseStrength.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: FfiPassphraseStrength) = 4UL
+
+    override fun write(value: FfiPassphraseStrength, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
 
 
 /**
@@ -2556,6 +3024,54 @@ sealed class FfiVaultException: kotlin.Exception() {
             get() = "v1=${ v1 }"
     }
     
+    class PassphraseTooShort(
+        
+        val `min`: kotlin.UInt, 
+        
+        val `got`: kotlin.UInt
+        ) : FfiVaultException() {
+        override val message
+            get() = "min=${ `min` }, got=${ `got` }"
+    }
+    
+    class MigrationMalformed(
+        
+        val v1: kotlin.String
+        ) : FfiVaultException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    class MigrationWrongScheme(
+        
+        val v1: kotlin.String
+        ) : FfiVaultException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    class MigrationMissingData(
+        ) : FfiVaultException() {
+        override val message
+            get() = ""
+    }
+    
+    class MigrationInvalidBase64(
+        
+        val v1: kotlin.String
+        ) : FfiVaultException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    class MigrationInvalidProtobuf(
+        
+        val v1: kotlin.String
+        ) : FfiVaultException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
 
     
 
@@ -2601,6 +3117,23 @@ public object FfiConverterTypeFfiVaultError : FfiConverterRustBuffer<FfiVaultExc
                 )
             11 -> FfiVaultException.EntryNotFound()
             12 -> FfiVaultException.CodeGeneration(
+                FfiConverterString.read(buf),
+                )
+            13 -> FfiVaultException.PassphraseTooShort(
+                FfiConverterUInt.read(buf),
+                FfiConverterUInt.read(buf),
+                )
+            14 -> FfiVaultException.MigrationMalformed(
+                FfiConverterString.read(buf),
+                )
+            15 -> FfiVaultException.MigrationWrongScheme(
+                FfiConverterString.read(buf),
+                )
+            16 -> FfiVaultException.MigrationMissingData()
+            17 -> FfiVaultException.MigrationInvalidBase64(
+                FfiConverterString.read(buf),
+                )
+            18 -> FfiVaultException.MigrationInvalidProtobuf(
                 FfiConverterString.read(buf),
                 )
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
@@ -2661,6 +3194,36 @@ public object FfiConverterTypeFfiVaultError : FfiConverterRustBuffer<FfiVaultExc
                 4UL
             )
             is FfiVaultException.CodeGeneration -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+            is FfiVaultException.PassphraseTooShort -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterUInt.allocationSize(value.`min`)
+                + FfiConverterUInt.allocationSize(value.`got`)
+            )
+            is FfiVaultException.MigrationMalformed -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+            is FfiVaultException.MigrationWrongScheme -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+            is FfiVaultException.MigrationMissingData -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is FfiVaultException.MigrationInvalidBase64 -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+            is FfiVaultException.MigrationInvalidProtobuf -> (
                 // Add the size for the Int that specifies the variant plus the size needed for all fields
                 4UL
                 + FfiConverterString.allocationSize(value.v1)
@@ -2726,9 +3289,71 @@ public object FfiConverterTypeFfiVaultError : FfiConverterRustBuffer<FfiVaultExc
                 FfiConverterString.write(value.v1, buf)
                 Unit
             }
+            is FfiVaultException.PassphraseTooShort -> {
+                buf.putInt(13)
+                FfiConverterUInt.write(value.`min`, buf)
+                FfiConverterUInt.write(value.`got`, buf)
+                Unit
+            }
+            is FfiVaultException.MigrationMalformed -> {
+                buf.putInt(14)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is FfiVaultException.MigrationWrongScheme -> {
+                buf.putInt(15)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is FfiVaultException.MigrationMissingData -> {
+                buf.putInt(16)
+                Unit
+            }
+            is FfiVaultException.MigrationInvalidBase64 -> {
+                buf.putInt(17)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is FfiVaultException.MigrationInvalidProtobuf -> {
+                buf.putInt(18)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
     }
 
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalUInt: FfiConverterRustBuffer<kotlin.UInt?> {
+    override fun read(buf: ByteBuffer): kotlin.UInt? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterUInt.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.UInt?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterUInt.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.UInt?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterUInt.write(value, buf)
+        }
+    }
 }
 
 
@@ -2791,6 +3416,34 @@ public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?>
         } else {
             buf.put(1)
             FfiConverterString.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFfiBadLine: FfiConverterRustBuffer<List<FfiBadLine>> {
+    override fun read(buf: ByteBuffer): List<FfiBadLine> {
+        val len = buf.getInt()
+        return List<FfiBadLine>(len) {
+            FfiConverterTypeFfiBadLine.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiBadLine>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiBadLine.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiBadLine>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiBadLine.write(it, buf)
         }
     }
 }
@@ -2903,6 +3556,26 @@ public object FfiConverterSequenceTypeFfiEntry: FfiConverterRustBuffer<List<FfiE
         FfiConverterUInt.lower(`digits`),
         FfiConverterOptionalULong.lower(`periodSecs`),
         FfiConverterOptionalULong.lower(`counter`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Scores `passphrase` for display purposes only (FR-EX-1): length is the
+         * dominant factor (a long passphrase of one character class beats a
+         * short one mixing several, matching current passphrase-strength
+         * guidance), with a bonus per additional character class used
+         * (lowercase, uppercase, digit, other/symbol). Deliberately simple — this
+         * is explicitly scoped as "not a cryptographic strength meter", just
+         * enough for a UI progress bar.
+         */ fun `passphraseStrength`(`passphrase`: kotlin.String): FfiPassphraseStrength {
+            return FfiConverterTypeFfiPassphraseStrength.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_func_passphrase_strength(
+    
+        
+        FfiConverterString.lower(`passphrase`),_status)
 }
     )
     }

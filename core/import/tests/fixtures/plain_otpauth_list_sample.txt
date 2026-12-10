@@ -1,0 +1,7 @@
+otpauth://totp/Example:alice@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Example
+otpauth://totp/Example2:bob@example.com?secret=KRSXG5CTMVRXEZLU&issuer=Example2&algorithm=SHA256&digits=8
+
+this is not a uri at all
+otpauth://hotp/Example3:carol@example.com?secret=JBSWY3DPEHPK3PXP&counter=5
+otpauth://totp/BadSecret:dave@example.com?secret=not-valid-base32!!!
+https://example.com/not-otpauth-scheme

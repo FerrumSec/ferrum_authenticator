@@ -483,6 +483,7 @@ name = "ferrum-ffi"
 version = "0.1.0"
 dependencies = [
  "crypto",
+ "import",
  "otp",
  "percent-encoding",
  "serde_json",
@@ -735,6 +736,14 @@ dependencies = [
 [[package]]
 name = "import"
 version = "0.1.0"
+dependencies = [
+ "base64",
+ "thiserror 1.0.69",
+ "uri",
+ "url",
+ "uuid",
+ "vault",
+]
 
 [[package]]
 name = "indexmap"

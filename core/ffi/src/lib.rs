@@ -19,18 +19,26 @@
 //!   object wrapping `vault::open_vault`/`vault::seal_vault` so entries
 //!   persist across app restarts.
 //!
-//! `export_vault` and `import_file` are not part of this surface yet —
-//! those are later sprints' jobs (export/passphrase flows, and the
-//! `import` crate's third-party formats), per `docs/SPRINTPLAN.md`.
+//! Sprint S5 adds `.ferrumvault` export/import and two third-party import
+//! flows, all as further [`VaultHandle`] methods (`export_to_passphrase`,
+//! `import_ferrumvault`, `import_google_migration`,
+//! `import_plain_otpauth_list`), plus [`passphrase_strength`] and the
+//! result types in the `import_export` module. CXF and the remaining
+//! third-party formats (Aegis, 2FAS, Ente, Proton) are S6's job.
 
 mod codegen;
 mod entry;
+mod import_export;
 mod vault_handle;
 
 pub use codegen::{generate, FfiCode, FfiCodeParams, FfiOtpError};
 pub use entry::{
     parse_otpauth, validate_manual_entry, FfiAlgorithm, FfiEntry, FfiEntryDraft, FfiOtpType,
     FfiParseError,
+};
+pub use import_export::{
+    passphrase_strength, FfiBadLine, FfiGoogleMigrationImportResult, FfiMergeReport,
+    FfiPassphraseStrength, FfiPlainListImportResult,
 };
 pub use vault_handle::{FfiVaultError, VaultHandle};
 

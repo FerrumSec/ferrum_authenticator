@@ -24,6 +24,12 @@ use uuid::Uuid;
 
 use crate::codegen::{compute_code, FfiCode, FfiOtpError};
 use crate::entry::{FfiEntry, FfiEntryDraft};
+use crate::import_export::{FfiBadLine, FfiGoogleMigrationImportResult, FfiMergeReport, FfiPlainListImportResult};
+
+/// `.ferrumvault` export's passphrase floor (FR-EX-1: "at least 12
+/// characters"). Counted in `char`s (not bytes), so multi-byte UTF-8
+/// passphrases aren't penalized for their encoded length.
+pub const MIN_EXPORT_PASSPHRASE_LEN: usize = 12;
 
 /// Everything that can go wrong opening, mutating, or persisting a vault
 /// through a [`VaultHandle`]. Combines `vault::VaultError`'s variants
@@ -57,6 +63,30 @@ pub enum FfiVaultError {
     EntryNotFound,
     #[error("{0}")]
     CodeGeneration(String),
+    #[error("passphrase must be at least {min} characters, got {got}")]
+    PassphraseTooShort { min: u32, got: u32 },
+    #[error("not a valid otpauth-migration:// URI: {0}")]
+    MigrationMalformed(String),
+    #[error("expected scheme \"otpauth-migration\", got {0:?}")]
+    MigrationWrongScheme(String),
+    #[error("missing \"data\" query parameter")]
+    MigrationMissingData,
+    #[error("\"data\" parameter is not valid base64: {0}")]
+    MigrationInvalidBase64(String),
+    #[error("malformed migration payload: {0}")]
+    MigrationInvalidProtobuf(String),
+}
+
+impl From<import::GoogleMigrationError> for FfiVaultError {
+    fn from(err: import::GoogleMigrationError) -> Self {
+        match err {
+            import::GoogleMigrationError::Malformed(s) => FfiVaultError::MigrationMalformed(s),
+            import::GoogleMigrationError::WrongScheme(s) => FfiVaultError::MigrationWrongScheme(s),
+            import::GoogleMigrationError::MissingData => FfiVaultError::MigrationMissingData,
+            import::GoogleMigrationError::InvalidBase64(s) => FfiVaultError::MigrationInvalidBase64(s),
+            import::GoogleMigrationError::InvalidProtobuf(s) => FfiVaultError::MigrationInvalidProtobuf(s),
+        }
+    }
 }
 
 impl From<vault::VaultError> for FfiVaultError {
@@ -98,9 +128,33 @@ fn now_unix() -> i64 {
         .as_secs() as i64
 }
 
-fn persist(state: &VaultState) -> Result<(), FfiVaultError> {
-    let bytes = vault::seal_vault(state.vault_id, &state.entries, &state.vault_key)?;
+/// Seals `entries` under `state`'s vault key/id and writes the file to
+/// `state`'s path. Shared by [`persist`] (which reseals whatever is
+/// currently in `state.entries`) and every import method below (which
+/// seal a freshly-merged list *before* committing it to `state.entries`,
+/// so a failed write never leaves the in-memory vault ahead of what's on
+/// disk, and a merge is never partially applied).
+fn seal_and_write(state: &VaultState, entries: &[vault::Entry]) -> Result<(), FfiVaultError> {
+    let bytes = vault::seal_vault(state.vault_id, entries, &state.vault_key)?;
     std::fs::write(&state.path, bytes).map_err(|e| FfiVaultError::Io(e.to_string()))
+}
+
+fn persist(state: &VaultState) -> Result<(), FfiVaultError> {
+    seal_and_write(state, &state.entries)
+}
+
+/// Merges `incoming` into `state.entries`, persists the merged list, and
+/// only then commits it to `state.entries` — so a write failure (disk
+/// full, permissions) never leaves memory ahead of disk, matching
+/// [`persist`]'s own failure handling in [`VaultHandle::add_entry`].
+fn merge_and_persist(
+    state: &mut std::sync::MutexGuard<'_, VaultState>,
+    incoming: &[vault::Entry],
+) -> Result<vault::MergeReport, FfiVaultError> {
+    let (merged, report) = vault::merge_entries(&state.entries, incoming);
+    seal_and_write(state, &merged)?;
+    state.entries = merged;
+    Ok(report)
 }
 
 /// A UniFFI object: the shell holds one `Arc<VaultHandle>` per unlocked
@@ -230,6 +284,99 @@ impl VaultHandle {
             unix_time,
         )?;
         Ok(code)
+    }
+
+    // ---- Export / import (FR-EX-1, FR-EX-2, FR-IM-1, FR-IM-2, FR-IM-3) --
+
+    /// Exports this handle's *current in-memory* entries as an encrypted
+    /// `.ferrumvault` file, wrapped under `passphrase` (FR-EX-1) — not a
+    /// re-read of the on-device file, so an export always reflects
+    /// whatever is currently loaded/mutated in this session.
+    ///
+    /// Rejects a passphrase shorter than [`MIN_EXPORT_PASSPHRASE_LEN`]
+    /// characters with [`FfiVaultError::PassphraseTooShort`] (a specific
+    /// reason, not a generic one) before doing any key derivation. The
+    /// shell is expected to have already shown [`crate::passphrase_strength`]
+    /// and asked the user to enter the passphrase twice — neither of those
+    /// is this method's job.
+    pub fn export_to_passphrase(&self, passphrase: String) -> Result<Vec<u8>, FfiVaultError> {
+        let got = passphrase.chars().count();
+        if got < MIN_EXPORT_PASSPHRASE_LEN {
+            return Err(FfiVaultError::PassphraseTooShort {
+                min: MIN_EXPORT_PASSPHRASE_LEN as u32,
+                got: got as u32,
+            });
+        }
+        let state = self.lock();
+        let bytes =
+            vault::seal_vault_for_export(state.vault_id, &state.entries, &state.vault_key, &passphrase)?;
+        Ok(bytes)
+    }
+
+    /// Imports a `.ferrumvault` export file (FR-IM-1): opens `bytes` with
+    /// `passphrase`, then merges the result into this handle's existing
+    /// entries (`vault::merge_entries`, matched by `id` — these entries
+    /// came from another Ferrum vault, so their ids are meaningful and are
+    /// *not* replaced, unlike the third-party importers below).
+    ///
+    /// A wrong passphrase (or a corrupted file) fails via
+    /// [`vault::open_vault_with_passphrase`]'s own error *before* this
+    /// method touches `self`'s state at all — nothing already in the
+    /// vault is ever mutated by a failed import.
+    pub fn import_ferrumvault(&self, bytes: Vec<u8>, passphrase: String) -> Result<FfiMergeReport, FfiVaultError> {
+        let incoming = vault::open_vault_with_passphrase(&bytes, &passphrase)?;
+        let mut state = self.lock();
+        let report = merge_and_persist(&mut state, &incoming)?;
+        Ok(report.into())
+    }
+
+    /// Imports one scanned Google Authenticator migration QR code
+    /// (FR-IM-2) — one `otpauth-migration://offline?data=...` URI is one
+    /// complete, independently-decodable batch; call this once per
+    /// scanned code and use the returned `batch_index`/`batch_size` (when
+    /// present) to show "n of m" progress across several scans.
+    pub fn import_google_migration(
+        &self,
+        migration_uri: String,
+    ) -> Result<FfiGoogleMigrationImportResult, FfiVaultError> {
+        let now = now_unix();
+        let batch = import::parse_migration_uri(&migration_uri, now)?;
+        let mut state = self.lock();
+        let report = merge_and_persist(&mut state, &batch.entries)?;
+        Ok(FfiGoogleMigrationImportResult {
+            report: report.into(),
+            total: batch.total as u32,
+            unsupported: batch.unsupported as u32,
+            batch_size: batch.batch_size,
+            batch_index: batch.batch_index,
+        })
+    }
+
+    /// Imports a plain `otpauth://` list, one URI per line (FR-IM-3). Bad
+    /// lines never fail the whole batch — every good line is still
+    /// parsed, merged, and persisted; bad lines come back separately with
+    /// their line number and the specific parse failure.
+    pub fn import_plain_otpauth_list(&self, text: String) -> Result<FfiPlainListImportResult, FfiVaultError> {
+        let now = now_unix();
+        let batch = import::parse_plain_otpauth_list(&text, now);
+        let mut state = self.lock();
+        let report = merge_and_persist(&mut state, &batch.entries)?;
+        Ok(FfiPlainListImportResult {
+            report: report.into(),
+            bad_lines: batch.bad_lines.into_iter().map(FfiBadLine::from).collect(),
+        })
+    }
+
+    /// FR-EX-2's backup-reminder banner needs "has anything changed since
+    /// the last export" — the shell already tracks the last-export
+    /// timestamp itself (nothing here persists one), and already has each
+    /// entry's `updated_at` via [`FfiEntry`]; this is a convenience so the
+    /// shell doesn't have to call `list_entries` and compare timestamps
+    /// itself. Tombstoned entries count too — a delete also means the
+    /// last export is stale.
+    pub fn has_changed_since(&self, unix_time: i64) -> bool {
+        let state = self.lock();
+        state.entries.iter().any(|e| e.updated_at > unix_time)
     }
 }
 
@@ -414,6 +561,208 @@ mod tests {
         let reopened = VaultHandle::new(path.to_string_lossy().to_string(), key).unwrap();
         let listed = reopened.list_entries();
         assert_eq!(listed.len(), 2);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    // ---- Export / import (S5: FR-EX-1, FR-IM-1, FR-IM-2, FR-IM-3) -------
+
+    #[test]
+    fn export_rejects_passphrase_shorter_than_the_minimum() {
+        let path = unique_temp_path("export-short-passphrase");
+        let handle = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x01u8; 32]).unwrap();
+        handle.add_entry(sample_draft()).unwrap();
+
+        let err = handle.export_to_passphrase("short one".to_string()).unwrap_err();
+        assert_eq!(err, FfiVaultError::PassphraseTooShort { min: 12, got: 9 });
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn export_then_import_into_a_fresh_handle_round_trips_entries() {
+        let export_path = unique_temp_path("export-source");
+        let import_path = unique_temp_path("export-target");
+
+        let source = VaultHandle::new(export_path.to_string_lossy().to_string(), vec![0x02u8; 32]).unwrap();
+        let saved = source.add_entry(sample_draft()).unwrap();
+
+        let exported_bytes = source
+            .export_to_passphrase("correct horse battery staple".to_string())
+            .unwrap();
+
+        let target = VaultHandle::new(import_path.to_string_lossy().to_string(), vec![0x03u8; 32]).unwrap();
+        assert!(target.list_entries().is_empty());
+
+        let report = target
+            .import_ferrumvault(exported_bytes, "correct horse battery staple".to_string())
+            .unwrap();
+        assert_eq!(report, FfiMergeReport { added: 1, updated: 0, skipped: 0 });
+
+        let listed = target.list_entries();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, saved.id);
+        assert_eq!(listed[0].account, "alice@example.com");
+
+        // And the imported entry's secret made the trip too, not just its
+        // metadata — a code can be generated for it.
+        let code = target.current_code(saved.id).unwrap();
+        assert_eq!(code.code.len(), 6);
+
+        let _ = std::fs::remove_file(&export_path);
+        let _ = std::fs::remove_file(&import_path);
+    }
+
+    #[test]
+    fn importing_a_ferrumvault_with_the_wrong_passphrase_fails_without_mutating_the_vault() {
+        let export_path = unique_temp_path("wrongpass-source");
+        let import_path = unique_temp_path("wrongpass-target");
+
+        let source = VaultHandle::new(export_path.to_string_lossy().to_string(), vec![0x04u8; 32]).unwrap();
+        source.add_entry(sample_draft()).unwrap();
+        let exported_bytes = source
+            .export_to_passphrase("correct horse battery staple".to_string())
+            .unwrap();
+
+        let target = VaultHandle::new(import_path.to_string_lossy().to_string(), vec![0x05u8; 32]).unwrap();
+        let mut other_draft = sample_draft();
+        other_draft.account = "pre-existing@example.com".to_string();
+        let pre_existing = target.add_entry(other_draft).unwrap();
+        assert_eq!(target.list_entries().len(), 1);
+
+        let err = target
+            .import_ferrumvault(exported_bytes, "wrong passphrase entirely".to_string())
+            .unwrap_err();
+        assert_eq!(err, FfiVaultError::WrongPassphrase);
+
+        // Nothing already in the target vault was touched by the failed
+        // import: still exactly the one pre-existing entry, same id.
+        let listed = target.list_entries();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, pre_existing.id);
+
+        // And re-opening from disk confirms the failed import never wrote
+        // anything either.
+        let reopened = VaultHandle::new(import_path.to_string_lossy().to_string(), vec![0x05u8; 32]).unwrap();
+        assert_eq!(reopened.list_entries().len(), 1);
+
+        let _ = std::fs::remove_file(&export_path);
+        let _ = std::fs::remove_file(&import_path);
+    }
+
+    #[test]
+    fn importing_the_same_ferrumvault_twice_does_not_duplicate_entries() {
+        let export_path = unique_temp_path("reimport-source");
+        let import_path = unique_temp_path("reimport-target");
+
+        let source = VaultHandle::new(export_path.to_string_lossy().to_string(), vec![0x06u8; 32]).unwrap();
+        source.add_entry(sample_draft()).unwrap();
+        let exported_bytes = source
+            .export_to_passphrase("correct horse battery staple".to_string())
+            .unwrap();
+
+        let target = VaultHandle::new(import_path.to_string_lossy().to_string(), vec![0x07u8; 32]).unwrap();
+
+        let first_report = target
+            .import_ferrumvault(exported_bytes.clone(), "correct horse battery staple".to_string())
+            .unwrap();
+        assert_eq!(first_report, FfiMergeReport { added: 1, updated: 0, skipped: 0 });
+        assert_eq!(target.list_entries().len(), 1);
+
+        // Importing the exact same export file again must not duplicate
+        // the entry: same id, same updated_at -> "not newer" -> skipped
+        // (FORMAT.md merge rule 1).
+        let second_report = target
+            .import_ferrumvault(exported_bytes, "correct horse battery staple".to_string())
+            .unwrap();
+        assert_eq!(second_report, FfiMergeReport { added: 0, updated: 0, skipped: 1 });
+        assert_eq!(target.list_entries().len(), 1, "must not duplicate on reimport");
+
+        let _ = std::fs::remove_file(&export_path);
+        let _ = std::fs::remove_file(&import_path);
+    }
+
+    const GOOGLE_MIGRATION_FIXTURE: &str =
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../import/tests/fixtures/google_migration_sample.txt");
+    const PLAIN_LIST_FIXTURE: &str =
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../import/tests/fixtures/plain_otpauth_list_sample.txt");
+
+    #[test]
+    fn import_google_migration_merges_supported_accounts_and_counts_unsupported() {
+        let path = unique_temp_path("google-migration");
+        let handle = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x08u8; 32]).unwrap();
+
+        let migration_uri = std::fs::read_to_string(GOOGLE_MIGRATION_FIXTURE)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .to_string();
+
+        let result = handle.import_google_migration(migration_uri).unwrap();
+        assert_eq!(result.total, 4);
+        assert_eq!(result.unsupported, 1, "the MD5 account must be skipped, not crashed on");
+        assert_eq!(result.report, FfiMergeReport { added: 3, updated: 0, skipped: 0 });
+        assert_eq!(result.batch_size, Some(1));
+        assert_eq!(result.batch_index, Some(0));
+
+        let listed = handle.list_entries();
+        assert_eq!(listed.len(), 3);
+        assert!(listed.iter().any(|e| e.account == "alice@example.com"));
+        assert!(listed.iter().any(|e| e.account == "bob@example.com"));
+        assert!(listed.iter().any(|e| e.account == "carol@example.com"));
+        assert!(listed.iter().all(|e| e.account != "dave@example.com"));
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn import_google_migration_rejects_garbage_without_mutating_the_vault() {
+        let path = unique_temp_path("google-migration-garbage");
+        let handle = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x09u8; 32]).unwrap();
+        handle.add_entry(sample_draft()).unwrap();
+
+        let err = handle
+            .import_google_migration("https://not-a-migration-uri.example".to_string())
+            .unwrap_err();
+        assert!(matches!(err, FfiVaultError::MigrationWrongScheme(_)));
+        assert_eq!(handle.list_entries().len(), 1, "a rejected migration URI must not touch the vault");
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn import_plain_otpauth_list_merges_good_lines_and_reports_bad_ones() {
+        let path = unique_temp_path("plain-list");
+        let handle = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x0au8; 32]).unwrap();
+
+        let text = std::fs::read_to_string(PLAIN_LIST_FIXTURE).unwrap();
+        let result = handle.import_plain_otpauth_list(text).unwrap();
+
+        assert_eq!(result.report, FfiMergeReport { added: 3, updated: 0, skipped: 0 });
+        assert_eq!(result.bad_lines.len(), 3);
+        for bad in &result.bad_lines {
+            assert!(!bad.reason.is_empty());
+            assert!(bad.line_number > 0);
+        }
+
+        let listed = handle.list_entries();
+        assert_eq!(listed.len(), 3);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn has_changed_since_reflects_mutations_after_a_given_timestamp() {
+        let path = unique_temp_path("has-changed-since");
+        let handle = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x0bu8; 32]).unwrap();
+
+        let far_future = i64::MAX;
+        assert!(!handle.has_changed_since(far_future), "nothing changed after a timestamp in the far future");
+
+        let far_past = 0;
+        handle.add_entry(sample_draft()).unwrap();
+        assert!(handle.has_changed_since(far_past), "the new entry's updated_at is after the far past");
 
         let _ = std::fs::remove_file(&path);
     }

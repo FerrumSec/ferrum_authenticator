@@ -645,6 +645,63 @@ public protocol VaultHandleProtocol: AnyObject, Sendable {
     func currentCode(entryId: String) throws  -> FfiCode
     
     /**
+     * Exports this handle's *current in-memory* entries as an encrypted
+     * `.ferrumvault` file, wrapped under `passphrase` (FR-EX-1) — not a
+     * re-read of the on-device file, so an export always reflects
+     * whatever is currently loaded/mutated in this session.
+     *
+     * Rejects a passphrase shorter than [`MIN_EXPORT_PASSPHRASE_LEN`]
+     * characters with [`FfiVaultError::PassphraseTooShort`] (a specific
+     * reason, not a generic one) before doing any key derivation. The
+     * shell is expected to have already shown [`crate::passphrase_strength`]
+     * and asked the user to enter the passphrase twice — neither of those
+     * is this method's job.
+     */
+    func exportToPassphrase(passphrase: String) throws  -> Data
+    
+    /**
+     * FR-EX-2's backup-reminder banner needs "has anything changed since
+     * the last export" — the shell already tracks the last-export
+     * timestamp itself (nothing here persists one), and already has each
+     * entry's `updated_at` via [`FfiEntry`]; this is a convenience so the
+     * shell doesn't have to call `list_entries` and compare timestamps
+     * itself. Tombstoned entries count too — a delete also means the
+     * last export is stale.
+     */
+    func hasChangedSince(unixTime: Int64)  -> Bool
+    
+    /**
+     * Imports a `.ferrumvault` export file (FR-IM-1): opens `bytes` with
+     * `passphrase`, then merges the result into this handle's existing
+     * entries (`vault::merge_entries`, matched by `id` — these entries
+     * came from another Ferrum vault, so their ids are meaningful and are
+     * *not* replaced, unlike the third-party importers below).
+     *
+     * A wrong passphrase (or a corrupted file) fails via
+     * [`vault::open_vault_with_passphrase`]'s own error *before* this
+     * method touches `self`'s state at all — nothing already in the
+     * vault is ever mutated by a failed import.
+     */
+    func importFerrumvault(bytes: Data, passphrase: String) throws  -> FfiMergeReport
+    
+    /**
+     * Imports one scanned Google Authenticator migration QR code
+     * (FR-IM-2) — one `otpauth-migration://offline?data=...` URI is one
+     * complete, independently-decodable batch; call this once per
+     * scanned code and use the returned `batch_index`/`batch_size` (when
+     * present) to show "n of m" progress across several scans.
+     */
+    func importGoogleMigration(migrationUri: String) throws  -> FfiGoogleMigrationImportResult
+    
+    /**
+     * Imports a plain `otpauth://` list, one URI per line (FR-IM-3). Bad
+     * lines never fail the whole batch — every good line is still
+     * parsed, merged, and persisted; bad lines come back separately with
+     * their line number and the specific parse failure.
+     */
+    func importPlainOtpauthList(text: String) throws  -> FfiPlainListImportResult
+    
+    /**
      * Every live (non-tombstoned) entry, for the Code list screen
      * (FR-CD-1). S3 has no delete flow, so a tombstone should never
      * actually appear here yet — the filter is defensive, matching what
@@ -758,6 +815,104 @@ open func currentCode(entryId: String)throws  -> FfiCode  {
 }
     
     /**
+     * Exports this handle's *current in-memory* entries as an encrypted
+     * `.ferrumvault` file, wrapped under `passphrase` (FR-EX-1) — not a
+     * re-read of the on-device file, so an export always reflects
+     * whatever is currently loaded/mutated in this session.
+     *
+     * Rejects a passphrase shorter than [`MIN_EXPORT_PASSPHRASE_LEN`]
+     * characters with [`FfiVaultError::PassphraseTooShort`] (a specific
+     * reason, not a generic one) before doing any key derivation. The
+     * shell is expected to have already shown [`crate::passphrase_strength`]
+     * and asked the user to enter the passphrase twice — neither of those
+     * is this method's job.
+     */
+open func exportToPassphrase(passphrase: String)throws  -> Data  {
+    return try  FfiConverterData.lift(try rustCallWithError(FfiConverterTypeFfiVaultError_lift) {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_method_vaulthandle_export_to_passphrase(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(passphrase),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * FR-EX-2's backup-reminder banner needs "has anything changed since
+     * the last export" — the shell already tracks the last-export
+     * timestamp itself (nothing here persists one), and already has each
+     * entry's `updated_at` via [`FfiEntry`]; this is a convenience so the
+     * shell doesn't have to call `list_entries` and compare timestamps
+     * itself. Tombstoned entries count too — a delete also means the
+     * last export is stale.
+     */
+open func hasChangedSince(unixTime: Int64) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_method_vaulthandle_has_changed_since(
+            self.uniffiCloneHandle(),
+        FfiConverterInt64.lower(unixTime),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Imports a `.ferrumvault` export file (FR-IM-1): opens `bytes` with
+     * `passphrase`, then merges the result into this handle's existing
+     * entries (`vault::merge_entries`, matched by `id` — these entries
+     * came from another Ferrum vault, so their ids are meaningful and are
+     * *not* replaced, unlike the third-party importers below).
+     *
+     * A wrong passphrase (or a corrupted file) fails via
+     * [`vault::open_vault_with_passphrase`]'s own error *before* this
+     * method touches `self`'s state at all — nothing already in the
+     * vault is ever mutated by a failed import.
+     */
+open func importFerrumvault(bytes: Data, passphrase: String)throws  -> FfiMergeReport  {
+    return try  FfiConverterTypeFfiMergeReport_lift(try rustCallWithError(FfiConverterTypeFfiVaultError_lift) {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_method_vaulthandle_import_ferrumvault(
+            self.uniffiCloneHandle(),
+        FfiConverterData.lower(bytes),
+        FfiConverterString.lower(passphrase),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Imports one scanned Google Authenticator migration QR code
+     * (FR-IM-2) — one `otpauth-migration://offline?data=...` URI is one
+     * complete, independently-decodable batch; call this once per
+     * scanned code and use the returned `batch_index`/`batch_size` (when
+     * present) to show "n of m" progress across several scans.
+     */
+open func importGoogleMigration(migrationUri: String)throws  -> FfiGoogleMigrationImportResult  {
+    return try  FfiConverterTypeFfiGoogleMigrationImportResult_lift(try rustCallWithError(FfiConverterTypeFfiVaultError_lift) {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_method_vaulthandle_import_google_migration(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(migrationUri),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Imports a plain `otpauth://` list, one URI per line (FR-IM-3). Bad
+     * lines never fail the whole batch — every good line is still
+     * parsed, merged, and persisted; bad lines come back separately with
+     * their line number and the specific parse failure.
+     */
+open func importPlainOtpauthList(text: String)throws  -> FfiPlainListImportResult  {
+    return try  FfiConverterTypeFfiPlainListImportResult_lift(try rustCallWithError(FfiConverterTypeFfiVaultError_lift) {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_method_vaulthandle_import_plain_otpauth_list(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(text),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Every live (non-tombstoned) entry, for the Code list screen
      * (FR-CD-1). S3 has no delete flow, so a tombstone should never
      * actually appear here yet — the filter is defensive, matching what
@@ -818,6 +973,69 @@ public func FfiConverterTypeVaultHandle_lift(_ handle: UInt64) throws -> VaultHa
 }
 
 
+
+
+/**
+ * One line from a plain `otpauth://` list (FR-IM-3) that failed to parse,
+ * with enough context for a result screen to show *why* — not just that
+ * it failed. Mirrors `import::BadLine`.
+ */
+public struct FfiBadLine: Equatable, Hashable {
+    public var lineNumber: UInt32
+    public var text: String
+    public var reason: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(lineNumber: UInt32, text: String, reason: String) {
+        self.lineNumber = lineNumber
+        self.text = text
+        self.reason = reason
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FfiBadLine: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiBadLine: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiBadLine {
+        return
+            try FfiBadLine(
+                lineNumber: FfiConverterUInt32.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf), 
+                reason: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FfiBadLine, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.lineNumber, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+        FfiConverterString.write(value.reason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiBadLine_lift(_ buf: RustBuffer) throws -> FfiBadLine {
+    return try FfiConverterTypeFfiBadLine.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiBadLine_lower(_ value: FfiBadLine) -> RustBuffer {
+    return FfiConverterTypeFfiBadLine.lower(value)
+}
 
 
 /**
@@ -1202,6 +1420,201 @@ public func FfiConverterTypeFfiEntryDraft_lift(_ buf: RustBuffer) throws -> FfiE
 #endif
 @Sendable public func FfiConverterTypeFfiEntryDraft_lower(_ value: FfiEntryDraft) -> RustBuffer {
     return FfiConverterTypeFfiEntryDraft.lower(value)
+}
+
+
+/**
+ * The result of importing one Google Authenticator migration QR batch
+ * (FR-IM-2): the merge counts, how many of the batch's accounts this
+ * build could not convert (e.g. MD5), and Google's own batch-position
+ * fields (when present) so a shell can show "n of m" progress across
+ * *separately scanned* QR codes — this crate does not reassemble batches
+ * itself; each call is exactly one scanned code.
+ */
+public struct FfiGoogleMigrationImportResult: Equatable, Hashable {
+    public var report: FfiMergeReport
+    public var total: UInt32
+    public var unsupported: UInt32
+    public var batchSize: UInt32?
+    public var batchIndex: UInt32?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(report: FfiMergeReport, total: UInt32, unsupported: UInt32, batchSize: UInt32?, batchIndex: UInt32?) {
+        self.report = report
+        self.total = total
+        self.unsupported = unsupported
+        self.batchSize = batchSize
+        self.batchIndex = batchIndex
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FfiGoogleMigrationImportResult: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiGoogleMigrationImportResult: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiGoogleMigrationImportResult {
+        return
+            try FfiGoogleMigrationImportResult(
+                report: FfiConverterTypeFfiMergeReport.read(from: &buf), 
+                total: FfiConverterUInt32.read(from: &buf), 
+                unsupported: FfiConverterUInt32.read(from: &buf), 
+                batchSize: FfiConverterOptionUInt32.read(from: &buf), 
+                batchIndex: FfiConverterOptionUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FfiGoogleMigrationImportResult, into buf: inout [UInt8]) {
+        FfiConverterTypeFfiMergeReport.write(value.report, into: &buf)
+        FfiConverterUInt32.write(value.total, into: &buf)
+        FfiConverterUInt32.write(value.unsupported, into: &buf)
+        FfiConverterOptionUInt32.write(value.batchSize, into: &buf)
+        FfiConverterOptionUInt32.write(value.batchIndex, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiGoogleMigrationImportResult_lift(_ buf: RustBuffer) throws -> FfiGoogleMigrationImportResult {
+    return try FfiConverterTypeFfiGoogleMigrationImportResult.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiGoogleMigrationImportResult_lower(_ value: FfiGoogleMigrationImportResult) -> RustBuffer {
+    return FfiConverterTypeFfiGoogleMigrationImportResult.lower(value)
+}
+
+
+/**
+ * Counts reported back to an import flow's result screen (`FORMAT.md`
+ * merge rule 5), carried across the FFI boundary. Mirrors
+ * `vault::MergeReport` field-for-field.
+ */
+public struct FfiMergeReport: Equatable, Hashable {
+    public var added: UInt32
+    public var updated: UInt32
+    public var skipped: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(added: UInt32, updated: UInt32, skipped: UInt32) {
+        self.added = added
+        self.updated = updated
+        self.skipped = skipped
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FfiMergeReport: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiMergeReport: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiMergeReport {
+        return
+            try FfiMergeReport(
+                added: FfiConverterUInt32.read(from: &buf), 
+                updated: FfiConverterUInt32.read(from: &buf), 
+                skipped: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FfiMergeReport, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.added, into: &buf)
+        FfiConverterUInt32.write(value.updated, into: &buf)
+        FfiConverterUInt32.write(value.skipped, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiMergeReport_lift(_ buf: RustBuffer) throws -> FfiMergeReport {
+    return try FfiConverterTypeFfiMergeReport.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiMergeReport_lower(_ value: FfiMergeReport) -> RustBuffer {
+    return FfiConverterTypeFfiMergeReport.lower(value)
+}
+
+
+/**
+ * The result of importing a plain `otpauth://` list (FR-IM-3): the merge
+ * counts for every good line, plus every bad line and why.
+ */
+public struct FfiPlainListImportResult: Equatable, Hashable {
+    public var report: FfiMergeReport
+    public var badLines: [FfiBadLine]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(report: FfiMergeReport, badLines: [FfiBadLine]) {
+        self.report = report
+        self.badLines = badLines
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FfiPlainListImportResult: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiPlainListImportResult: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiPlainListImportResult {
+        return
+            try FfiPlainListImportResult(
+                report: FfiConverterTypeFfiMergeReport.read(from: &buf), 
+                badLines: FfiConverterSequenceTypeFfiBadLine.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FfiPlainListImportResult, into buf: inout [UInt8]) {
+        FfiConverterTypeFfiMergeReport.write(value.report, into: &buf)
+        FfiConverterSequenceTypeFfiBadLine.write(value.badLines, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiPlainListImportResult_lift(_ buf: RustBuffer) throws -> FfiPlainListImportResult {
+    return try FfiConverterTypeFfiPlainListImportResult.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiPlainListImportResult_lower(_ value: FfiPlainListImportResult) -> RustBuffer {
+    return FfiConverterTypeFfiPlainListImportResult.lower(value)
 }
 
 
@@ -1658,6 +2071,104 @@ public func FfiConverterTypeFfiParseError_lift(_ buf: RustBuffer) throws -> FfiP
 
 
 /**
+ * A coarse, non-cryptographic passphrase-strength bucket for the export
+ * passphrase entry screen (FR-EX-1's "strength shown" requirement). This
+ * is a UI hint, not a security control — [`VaultHandle::export_to_passphrase`]'s
+ * 12-character minimum is the actual enforced floor, independent of
+ * whatever this function returns.
+ */
+
+public enum FfiPassphraseStrength: Equatable, Hashable {
+    
+    /**
+     * Shorter than the 12-character export minimum. Always rejected by
+     * `export_to_passphrase`, regardless of character variety.
+     */
+    case tooShort
+    case weak
+    case fair
+    case good
+    case strong
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FfiPassphraseStrength: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiPassphraseStrength: FfiConverterRustBuffer {
+    typealias SwiftType = FfiPassphraseStrength
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiPassphraseStrength {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .tooShort
+        
+        case 2: return .weak
+        
+        case 3: return .fair
+        
+        case 4: return .good
+        
+        case 5: return .strong
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FfiPassphraseStrength, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .tooShort:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .weak:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .fair:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .good:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .strong:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiPassphraseStrength_lift(_ buf: RustBuffer) throws -> FfiPassphraseStrength {
+    return try FfiConverterTypeFfiPassphraseStrength.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiPassphraseStrength_lower(_ value: FfiPassphraseStrength) -> RustBuffer {
+    return FfiConverterTypeFfiPassphraseStrength.lower(value)
+}
+
+
+
+/**
  * Everything that can go wrong opening, mutating, or persisting a vault
  * through a [`VaultHandle`]. Combines `vault::VaultError`'s variants
  * (file-format problems) with the handle's own concerns (file I/O, a
@@ -1689,6 +2200,17 @@ enum FfiVaultError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError 
     )
     case EntryNotFound
     case CodeGeneration(String
+    )
+    case PassphraseTooShort(min: UInt32, got: UInt32
+    )
+    case MigrationMalformed(String
+    )
+    case MigrationWrongScheme(String
+    )
+    case MigrationMissingData
+    case MigrationInvalidBase64(String
+    )
+    case MigrationInvalidProtobuf(String
     )
 
     
@@ -1745,6 +2267,23 @@ public struct FfiConverterTypeFfiVaultError: FfiConverterRustBuffer {
             )
         case 11: return .EntryNotFound
         case 12: return .CodeGeneration(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 13: return .PassphraseTooShort(
+            min: try FfiConverterUInt32.read(from: &buf), 
+            got: try FfiConverterUInt32.read(from: &buf)
+            )
+        case 14: return .MigrationMalformed(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 15: return .MigrationWrongScheme(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 16: return .MigrationMissingData
+        case 17: return .MigrationInvalidBase64(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 18: return .MigrationInvalidProtobuf(
             try FfiConverterString.read(from: &buf)
             )
 
@@ -1814,6 +2353,36 @@ public struct FfiConverterTypeFfiVaultError: FfiConverterRustBuffer {
             writeInt(&buf, Int32(12))
             FfiConverterString.write(v1, into: &buf)
             
+        
+        case let .PassphraseTooShort(min,got):
+            writeInt(&buf, Int32(13))
+            FfiConverterUInt32.write(min, into: &buf)
+            FfiConverterUInt32.write(got, into: &buf)
+            
+        
+        case let .MigrationMalformed(v1):
+            writeInt(&buf, Int32(14))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .MigrationWrongScheme(v1):
+            writeInt(&buf, Int32(15))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case .MigrationMissingData:
+            writeInt(&buf, Int32(16))
+        
+        
+        case let .MigrationInvalidBase64(v1):
+            writeInt(&buf, Int32(17))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .MigrationInvalidProtobuf(v1):
+            writeInt(&buf, Int32(18))
+            FfiConverterString.write(v1, into: &buf)
+            
         }
     }
 }
@@ -1831,6 +2400,30 @@ public func FfiConverterTypeFfiVaultError_lift(_ buf: RustBuffer) throws -> FfiV
 #endif
 @Sendable public func FfiConverterTypeFfiVaultError_lower(_ value: FfiVaultError) -> RustBuffer {
     return FfiConverterTypeFfiVaultError.lower(value)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionUInt32: FfiConverterRustBuffer {
+    typealias SwiftType = UInt32?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterUInt32.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterUInt32.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
 }
 
 #if swift(>=5.8)
@@ -1878,6 +2471,31 @@ fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
         case 1: return try FfiConverterString.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeFfiBadLine: FfiConverterRustBuffer {
+    typealias SwiftType = [FfiBadLine]
+
+    public static func write(_ value: [FfiBadLine], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeFfiBadLine.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [FfiBadLine] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [FfiBadLine]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeFfiBadLine.read(from: &buf))
+        }
+        return seq
     }
 }
 
@@ -1976,6 +2594,23 @@ public func validateManualEntry(otpType: FfiOtpType, issuer: String?, account: S
     )
 })
 }
+/**
+ * Scores `passphrase` for display purposes only (FR-EX-1): length is the
+ * dominant factor (a long passphrase of one character class beats a
+ * short one mixing several, matching current passphrase-strength
+ * guidance), with a bonus per additional character class used
+ * (lowercase, uppercase, digit, other/symbol). Deliberately simple — this
+ * is explicitly scoped as "not a cryptographic strength meter", just
+ * enough for a UI progress bar.
+ */
+public func passphraseStrength(passphrase: String) -> FfiPassphraseStrength  {
+    return try!  FfiConverterTypeFfiPassphraseStrength_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_func_passphrase_strength(
+        FfiConverterString.lower(passphrase),uniffiCallStatus
+    )
+})
+}
 
 private enum InitializationResult {
     case ok
@@ -2004,10 +2639,28 @@ private let initializationResult: InitializationResult = {
     if (uniffi_ferrum_ffi_checksum_func_validate_manual_entry() != 5077) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_ferrum_ffi_checksum_func_passphrase_strength() != 61661) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_ferrum_ffi_checksum_method_vaulthandle_add_entry() != 50708) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ferrum_ffi_checksum_method_vaulthandle_current_code() != 25139) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ferrum_ffi_checksum_method_vaulthandle_export_to_passphrase() != 63577) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ferrum_ffi_checksum_method_vaulthandle_has_changed_since() != 24608) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ferrum_ffi_checksum_method_vaulthandle_import_ferrumvault() != 6601) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ferrum_ffi_checksum_method_vaulthandle_import_google_migration() != 41328) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ferrum_ffi_checksum_method_vaulthandle_import_plain_otpauth_list() != 43688) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ferrum_ffi_checksum_method_vaulthandle_list_entries() != 57273) {

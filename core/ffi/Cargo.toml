@@ -26,6 +26,11 @@ otp = { path = "../otp" }
 uri = { path = "../uri" }
 vault = { path = "../vault" }
 crypto = { path = "../crypto" }
+# Third-party import formats (S5: Google Authenticator migration batches,
+# plain otpauth:// lists). `ffi` only orchestrates (merges the result into
+# a `VaultHandle` and persists) — the actual untrusted-input parsing is
+# this crate's job, per invariant I3.
+import = { path = "../import" }
 thiserror = "1"
 # For reading a vault file's `vault_id` header field (a plain, public
 # struct field) without re-implementing `vault`'s own JSON parsing logic.

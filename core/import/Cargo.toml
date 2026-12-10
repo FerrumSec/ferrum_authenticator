@@ -4,9 +4,28 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Third-party export format importers (Google Authenticator, Aegis, 2FAS, Ente, Proton, CXF 1.0). Stub crate — filled in a later sprint."
+description = "Third-party export format importers (Google Authenticator, Aegis, 2FAS, Ente, Proton, CXF 1.0)."
 
 [lib]
 name = "import"
 
 [dependencies]
+# Entry model and merge rules this crate's importers produce entries for
+# (the merge itself is the caller's job — see FORMAT.md rule 4 — but every
+# `vault::Entry` field this crate fills in must match that crate's shape).
+vault = { path = "../vault" }
+# `uri::parse_otpauth` for the plain-list importer (FR-IM-3), and
+# `uri::encode_base32_secret` for turning Google's raw migration secret
+# bytes into the Base32 text `vault::Entry::secret` expects. Both formats
+# this crate handles are untrusted input, per invariant I3 handled only in
+# Rust.
+uri = { path = "../uri" }
+# WHATWG URL parsing for `otpauth-migration://offline?data=...` (the same
+# crate `uri` already uses for `otpauth://`; no networking is performed —
+# pure string parsing, invariant I1).
+url = "2"
+# Base64 decoding of the migration URI's `data` query parameter.
+base64 = "0.23"
+# Fresh ids for every entry produced from a non-Ferrum source (merge rule 4).
+uuid = { version = "1", features = ["v4"] }
+thiserror = "1"

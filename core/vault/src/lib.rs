@@ -628,6 +628,56 @@ mod tests {
         assert_eq!(opened, entries);
     }
 
+    // ---- Golden export fixture (I9 / S5's first real export file) -----
+    //
+    // `tests/fixtures/s5_export_sample.ferrumvault` was generated once by a
+    // throwaway program calling `seal_vault_for_export` with the two
+    // entries and passphrase reproduced below, then committed to the repo.
+    // This is the first fixture in this crate's "a file written by any
+    // released version must still open in every later version" story
+    // (FORMAT.md §7) — later sprints are expected to add one golden file
+    // per released version and keep asserting all of them still open.
+    #[test]
+    fn s5_export_fixture_still_opens_with_its_documented_passphrase() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/s5_export_sample.ferrumvault");
+        let bytes = std::fs::read(path).expect("fixture file must exist and be readable");
+
+        let entries = open_vault_with_passphrase(&bytes, "s5-fixture-passphrase-do-not-reuse")
+            .expect("the golden S5 export fixture must still open with its documented passphrase");
+
+        assert_eq!(entries.len(), 2);
+
+        let alice = entries
+            .iter()
+            .find(|e| e.account == "alice@example.com")
+            .expect("alice entry must survive");
+        assert_eq!(alice.id, Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap());
+        assert_eq!(alice.entry_type, EntryType::Totp);
+        assert_eq!(alice.issuer, Some("Example".to_string()));
+        assert_eq!(alice.secret, "JBSWY3DPEHPK3PXP");
+        assert_eq!(alice.algorithm, Algorithm::Sha1);
+        assert_eq!(alice.digits, 6);
+        assert_eq!(alice.period, Some(30));
+
+        let bob = entries
+            .iter()
+            .find(|e| e.account == "bob@example.com")
+            .expect("bob entry must survive");
+        assert_eq!(bob.id, Uuid::parse_str("22222222-2222-2222-2222-222222222222").unwrap());
+        assert_eq!(bob.entry_type, EntryType::Hotp);
+        assert_eq!(bob.algorithm, Algorithm::Sha256);
+        assert_eq!(bob.digits, 8);
+        assert_eq!(bob.counter, Some(5));
+        assert!(bob.favorite);
+
+        // Wrong passphrase against the same real-world fixture file must
+        // still fail cleanly, not just in a freshly-sealed-in-memory test.
+        assert_eq!(
+            open_vault_with_passphrase(&bytes, "wrong passphrase"),
+            Err(VaultError::WrongPassphrase)
+        );
+    }
+
     #[test]
     fn export_wrong_passphrase_fails_cleanly() {
         let vault_key = crypto::VaultKey::generate();

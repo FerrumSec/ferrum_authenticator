@@ -1,0 +1,207 @@
+//! Export/import result types shared by every `VaultHandle` import method
+//! (FR-EX-1, FR-IM-1 through FR-IM-3), plus the passphrase-strength
+//! heuristic a shell shows while the user is typing an export passphrase.
+//!
+//! Every type here is a plain data record — the actual untrusted-input
+//! parsing happens in `uri`/`import`, and the actual cryptography happens
+//! in `crypto`/`vault`; this module only shapes their results for the
+//! UniFFI boundary (invariant I3).
+
+/// Counts reported back to an import flow's result screen (`FORMAT.md`
+/// merge rule 5), carried across the FFI boundary. Mirrors
+/// `vault::MergeReport` field-for-field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, uniffi::Record)]
+pub struct FfiMergeReport {
+    pub added: u32,
+    pub updated: u32,
+    pub skipped: u32,
+}
+
+impl From<vault::MergeReport> for FfiMergeReport {
+    fn from(r: vault::MergeReport) -> Self {
+        FfiMergeReport {
+            added: r.added as u32,
+            updated: r.updated as u32,
+            skipped: r.skipped as u32,
+        }
+    }
+}
+
+/// One line from a plain `otpauth://` list (FR-IM-3) that failed to parse,
+/// with enough context for a result screen to show *why* — not just that
+/// it failed. Mirrors `import::BadLine`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiBadLine {
+    pub line_number: u32,
+    pub text: String,
+    pub reason: String,
+}
+
+impl From<import::BadLine> for FfiBadLine {
+    fn from(b: import::BadLine) -> Self {
+        FfiBadLine {
+            line_number: b.line_number as u32,
+            text: b.text,
+            reason: b.reason,
+        }
+    }
+}
+
+/// The result of importing a plain `otpauth://` list (FR-IM-3): the merge
+/// counts for every good line, plus every bad line and why.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiPlainListImportResult {
+    pub report: FfiMergeReport,
+    pub bad_lines: Vec<FfiBadLine>,
+}
+
+/// The result of importing one Google Authenticator migration QR batch
+/// (FR-IM-2): the merge counts, how many of the batch's accounts this
+/// build could not convert (e.g. MD5), and Google's own batch-position
+/// fields (when present) so a shell can show "n of m" progress across
+/// *separately scanned* QR codes — this crate does not reassemble batches
+/// itself; each call is exactly one scanned code.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiGoogleMigrationImportResult {
+    pub report: FfiMergeReport,
+    pub total: u32,
+    pub unsupported: u32,
+    pub batch_size: Option<u32>,
+    pub batch_index: Option<u32>,
+}
+
+/// A coarse, non-cryptographic passphrase-strength bucket for the export
+/// passphrase entry screen (FR-EX-1's "strength shown" requirement). This
+/// is a UI hint, not a security control — [`VaultHandle::export_to_passphrase`]'s
+/// 12-character minimum is the actual enforced floor, independent of
+/// whatever this function returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiPassphraseStrength {
+    /// Shorter than the 12-character export minimum. Always rejected by
+    /// `export_to_passphrase`, regardless of character variety.
+    TooShort,
+    Weak,
+    Fair,
+    Good,
+    Strong,
+}
+
+/// Scores `passphrase` for display purposes only (FR-EX-1): length is the
+/// dominant factor (a long passphrase of one character class beats a
+/// short one mixing several, matching current passphrase-strength
+/// guidance), with a bonus per additional character class used
+/// (lowercase, uppercase, digit, other/symbol). Deliberately simple — this
+/// is explicitly scoped as "not a cryptographic strength meter", just
+/// enough for a UI progress bar.
+#[uniffi::export]
+pub fn passphrase_strength(passphrase: String) -> FfiPassphraseStrength {
+    let len = passphrase.chars().count();
+    if len < 12 {
+        return FfiPassphraseStrength::TooShort;
+    }
+
+    let has_lower = passphrase.chars().any(|c| c.is_lowercase());
+    let has_upper = passphrase.chars().any(|c| c.is_uppercase());
+    let has_digit = passphrase.chars().any(|c| c.is_ascii_digit());
+    let has_other = passphrase
+        .chars()
+        .any(|c| !c.is_alphanumeric() && !c.is_whitespace());
+    let classes = [has_lower, has_upper, has_digit, has_other]
+        .iter()
+        .filter(|b| **b)
+        .count();
+
+    // Length bands roughly following common passphrase guidance (a
+    // multi-word passphrase in the 20+ character range is "strong" on
+    // length alone); extra character classes nudge a band up, capped at
+    // `Strong`.
+    let base = match len {
+        12..=15 => 1, // Weak
+        16..=23 => 2, // Fair
+        24..=31 => 3, // Good
+        _ => 4,       // Strong
+    };
+    let bonus = if classes >= 3 { 1 } else { 0 };
+    let score = (base + bonus).min(4);
+
+    match score {
+        1 => FfiPassphraseStrength::Weak,
+        2 => FfiPassphraseStrength::Fair,
+        3 => FfiPassphraseStrength::Good,
+        _ => FfiPassphraseStrength::Strong,
+    }
+}
+
+// `Ord`/`PartialOrd` are not part of the UniFFI-exported surface (the
+// derive above only gives `PartialEq`/`Eq`) — implemented by hand here
+// purely so this module's own tests can compare strength bands with `>=`
+// rather than matching out an integer rank by hand in each assertion.
+impl PartialOrd for FfiPassphraseStrength {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for FfiPassphraseStrength {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        fn rank(s: &FfiPassphraseStrength) -> u8 {
+            match s {
+                FfiPassphraseStrength::TooShort => 0,
+                FfiPassphraseStrength::Weak => 1,
+                FfiPassphraseStrength::Fair => 2,
+                FfiPassphraseStrength::Good => 3,
+                FfiPassphraseStrength::Strong => 4,
+            }
+        }
+        rank(self).cmp(&rank(other))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn too_short_below_the_export_minimum() {
+        assert_eq!(passphrase_strength("short".to_string()), FfiPassphraseStrength::TooShort);
+        assert_eq!(
+            passphrase_strength("eleven chr".to_string()), // 10 chars
+            FfiPassphraseStrength::TooShort
+        );
+    }
+
+    #[test]
+    fn long_multi_word_passphrase_is_at_least_good() {
+        // 28 characters, one character class (lowercase + spaces) ->
+        // "Good" under this heuristic's length bands; a true `Strong`
+        // additionally wants either more length or more character
+        // variety. The point of this test is "a classic long passphrase
+        // is not rated Weak/Fair", not pinning the exact band.
+        assert!(
+            passphrase_strength("correct horse battery staple".to_string())
+                >= FfiPassphraseStrength::Good
+        );
+    }
+
+    #[test]
+    fn minimal_length_single_class_is_weak() {
+        assert_eq!(
+            passphrase_strength("aaaaaaaaaaaa".to_string()), // 12 lowercase letters
+            FfiPassphraseStrength::Weak
+        );
+    }
+
+    #[test]
+    fn mixed_classes_score_at_least_as_high_as_same_length_single_class() {
+        let single_class = passphrase_strength("aaaaaaaaaaaaaaaa".to_string()); // 16 chars
+        let mixed = passphrase_strength("aA1!aA1!aA1!aA1!".to_string()); // 16 chars, 4 classes
+        assert!(mixed >= single_class);
+    }
+
+    #[test]
+    fn longer_is_never_weaker_at_the_same_character_variety() {
+        let shorter = passphrase_strength("aaaaaaaaaaaa".to_string()); // 12
+        let longer = passphrase_strength("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()); // 32
+        assert!(longer >= shorter);
+    }
+}

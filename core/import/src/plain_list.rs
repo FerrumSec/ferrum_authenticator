@@ -1,0 +1,167 @@
+//! A plain-text list of `otpauth://` URIs, one per line (FR-IM-3).
+//!
+//! Each line is parsed independently through `uri::parse_otpauth` — the
+//! one and only `otpauth://` parser in the codebase (invariant I3) — so a
+//! bad line never fails the whole batch; it's collected separately, with
+//! enough detail (line number, the offending text, and *why* it failed)
+//! for a result screen to show something more useful than "line 3 failed".
+
+use uuid::Uuid;
+
+/// One line that failed to parse, with enough context to show the user
+/// why — not just that it failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BadLine {
+    /// 1-based line number in the original text, matching how a shell's
+    /// text view would count lines for display.
+    pub line_number: usize,
+    /// The line's own text (trimmed), so the result screen can show it
+    /// alongside the reason.
+    pub text: String,
+    /// `uri::UriError`'s message for why this line didn't parse.
+    pub reason: String,
+}
+
+/// The result of parsing a whole list: every line that parsed
+/// successfully, turned into a fresh [`vault::Entry`] (merge rule 4: a
+/// new id for every entry from a non-Ferrum source), plus every line that
+/// didn't, with its reason.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PlainListBatch {
+    pub entries: Vec<vault::Entry>,
+    pub bad_lines: Vec<BadLine>,
+}
+
+/// Parses `text` as a plain `otpauth://` list, one URI per line. Blank
+/// lines (after trimming) are silently skipped — they're not "bad lines",
+/// just formatting. `unix_time` becomes every produced entry's
+/// `created_at`/`updated_at`.
+///
+/// Never panics: `uri::parse_otpauth` itself never does (it's fuzzed), and
+/// this function does nothing riskier than iterate lines and call it.
+pub fn parse_plain_otpauth_list(text: &str, unix_time: i64) -> PlainListBatch {
+    let mut entries = Vec::new();
+    let mut bad_lines = Vec::new();
+
+    for (idx, raw_line) in text.lines().enumerate() {
+        let line_number = idx + 1;
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+
+        match uri::parse_otpauth(line) {
+            Ok(draft) => {
+                let algorithm = match draft.algorithm {
+                    uri::OtpAlgorithm::Sha1 => vault::Algorithm::Sha1,
+                    uri::OtpAlgorithm::Sha256 => vault::Algorithm::Sha256,
+                    uri::OtpAlgorithm::Sha512 => vault::Algorithm::Sha512,
+                };
+                let entry_type = match draft.otp_type {
+                    uri::OtpType::Totp => vault::EntryType::Totp,
+                    uri::OtpType::Hotp => vault::EntryType::Hotp,
+                };
+                entries.push(vault::Entry {
+                    id: Uuid::new_v4(),
+                    entry_type,
+                    issuer: draft.issuer,
+                    account: draft.account,
+                    secret: uri::encode_base32_secret(&draft.secret),
+                    algorithm,
+                    digits: draft.digits,
+                    period: draft.period_secs,
+                    counter: draft.counter,
+                    note: None,
+                    favorite: false,
+                    sort: 0,
+                    created_at: unix_time,
+                    updated_at: unix_time,
+                    deleted_at: None,
+                    ext: Default::default(),
+                });
+            }
+            Err(e) => {
+                bad_lines.push(BadLine {
+                    line_number,
+                    text: line.to_string(),
+                    reason: e.to_string(),
+                });
+            }
+        }
+    }
+
+    PlainListBatch { entries, bad_lines }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn fixture_text() -> String {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/plain_otpauth_list_sample.txt");
+        fs::read_to_string(path).unwrap()
+    }
+
+    #[test]
+    fn fixture_has_three_good_and_three_bad_lines() {
+        let batch = parse_plain_otpauth_list(&fixture_text(), 1_700_000_000);
+        assert_eq!(batch.entries.len(), 3, "good lines must all be imported");
+        assert_eq!(batch.bad_lines.len(), 3, "bad lines must be listed, not silently dropped");
+
+        let accounts: Vec<&str> = batch.entries.iter().map(|e| e.account.as_str()).collect();
+        assert!(accounts.contains(&"alice@example.com"));
+        assert!(accounts.contains(&"bob@example.com"));
+        assert!(accounts.contains(&"carol@example.com"));
+
+        // Every bad line carries its line number and a specific reason,
+        // not a generic "failed".
+        for bad in &batch.bad_lines {
+            assert!(!bad.reason.is_empty());
+            assert!(bad.line_number > 0);
+        }
+    }
+
+    #[test]
+    fn one_bad_line_does_not_drop_the_others() {
+        let text = "\
+otpauth://totp/A:alice@example.com?secret=JBSWY3DPEHPK3PXP
+not a uri
+otpauth://totp/B:bob@example.com?secret=JBSWY3DPEHPK3PXP";
+        let batch = parse_plain_otpauth_list(text, 0);
+        assert_eq!(batch.entries.len(), 2);
+        assert_eq!(batch.bad_lines.len(), 1);
+        assert_eq!(batch.bad_lines[0].line_number, 2);
+        assert_eq!(batch.bad_lines[0].text, "not a uri");
+    }
+
+    #[test]
+    fn blank_lines_are_skipped_not_reported_as_bad() {
+        let text = "otpauth://totp/A:alice@example.com?secret=JBSWY3DPEHPK3PXP\n\n   \n";
+        let batch = parse_plain_otpauth_list(text, 0);
+        assert_eq!(batch.entries.len(), 1);
+        assert!(batch.bad_lines.is_empty());
+    }
+
+    #[test]
+    fn every_entry_gets_a_fresh_distinct_id() {
+        let text = "otpauth://totp/A:alice@example.com?secret=JBSWY3DPEHPK3PXP\notpauth://totp/B:bob@example.com?secret=JBSWY3DPEHPK3PXP";
+        let batch = parse_plain_otpauth_list(text, 0);
+        assert_eq!(batch.entries.len(), 2);
+        assert_ne!(batch.entries[0].id, batch.entries[1].id);
+    }
+
+    #[test]
+    fn empty_text_is_not_an_error() {
+        let batch = parse_plain_otpauth_list("", 0);
+        assert!(batch.entries.is_empty());
+        assert!(batch.bad_lines.is_empty());
+    }
+
+    #[test]
+    fn garbage_text_never_panics() {
+        for sample in ["\0\0\0", "otpauth://totp/\u{0}?secret=", "🎉🎉🎉\notpauth://x"] {
+            let _ = parse_plain_otpauth_list(sample, 0);
+        }
+    }
+}
