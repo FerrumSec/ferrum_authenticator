@@ -33,6 +33,7 @@ struct OnboardingView: View {
     let onFinished: () -> Void
 
     @EnvironmentObject private var session: VaultSession
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var step = 0
     @State private var isAuthenticating = false
 
@@ -192,10 +193,10 @@ struct OnboardingView: View {
     private func primaryAction() {
         switch step {
         case 0:
-            withAnimation { step = 1 }
+            withAnimation(reduceMotion ? nil : .default) { step = 1 }
         case 1:
             if session.isUnlocked {
-                withAnimation { step = 2 }
+                withAnimation(reduceMotion ? nil : .default) { step = 2 }
             } else {
                 Task {
                     isAuthenticating = true

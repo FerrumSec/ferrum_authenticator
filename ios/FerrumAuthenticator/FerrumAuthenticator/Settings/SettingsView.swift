@@ -10,20 +10,26 @@
 //  dividers (`#0e131a` fill, `#1f2833` 1px stroke/dividers), section
 //  headers in small gray caps (`#5c6877`).
 //
-//  This sprint's actual job (FR-ST-1) is only the four SECURITY rows this
-//  shell can make do something: Auto-lock (FR-LK-2), Hide codes until
-//  tapped (FR-CD-3), Clear clipboard (FR-CD-2's expiry), and Appearance.
-//  "App lock" is a read-only status row (FR-LK-1/FR-LK-6 make some device
-//  authentication mandatory — there is nothing to toggle). ABOUT is
-//  reproduced for visual fidelity to the artboard (its rows — licences,
-//  "Why this app is offline," source code — are later sprints' screens),
-//  so it's rendered inert: a chevron for the ones the artboard draws one
-//  on, but no navigation destination yet.
+//  S4's actual job (FR-ST-1) was only the four SECURITY rows that sprint
+//  could make do something: Auto-lock (FR-LK-2), Hide codes until tapped
+//  (FR-CD-3), Clear clipboard (FR-CD-2's expiry), and Appearance. "App
+//  lock" is a read-only status row (FR-LK-1/FR-LK-6 make some device
+//  authentication mandatory — there is nothing to toggle). ABOUT's rows
+//  were reproduced for visual fidelity only, with no navigation
+//  destination.
 //
-//  Sprint S5 wires up BACKUP's two rows for real: Export backup
+//  Sprint S5 wired up BACKUP's two rows for real: Export backup
 //  (FR-EX-1) and Import (FR-IM-1/2/3), both pushed via the shared
 //  `BackupFlowRoute` (see that file's own doc comment for why it's not
 //  tied to one specific `NavigationPath`).
+//
+//  Sprint S7 (FR-ST-2/FR-ST-3/FR-CD-5) finishes ABOUT for real — "Why
+//  this app is offline" and "Open-source licences" now push real pages
+//  (`HelpPages.swift`), "Source code" is a real `Link` to this repo, and
+//  "Version" reads a real build hash alongside the bundle's own version
+//  strings (`BuildInfo.swift`) — and adds a TROUBLESHOOTING section the
+//  live artboard has no node for at all, pointing a rejected-code question
+//  at device clock drift (FR-CD-5) rather than a network time check (I1).
 //
 
 import LocalAuthentication
@@ -40,6 +46,7 @@ struct SettingsView: View {
                     securitySection
                     backupSection
                     aboutSection
+                    troubleshootingSection
                     Text("No network access. No telemetry.")
                         .font(.footnote)
                         .foregroundStyle(FerrumTheme.secondaryText)
@@ -65,6 +72,16 @@ struct SettingsView: View {
                     ExportView()
                 case .importFlow:
                     ImportView()
+                }
+            }
+            .navigationDestination(for: SettingsInfoRoute.self) { route in
+                switch route {
+                case .offlineExplanation:
+                    OfflineExplanationView()
+                case .licenses:
+                    LicensesView()
+                case .clockDrift:
+                    ClockDriftHelpView()
                 }
             }
         }
@@ -153,32 +170,63 @@ struct SettingsView: View {
         return "Backed up \(formatter.string(from: lastExportTimestamp))"
     }
 
-    // MARK: ABOUT (licences/offline explanation/source code are later content — inert rows)
+    // MARK: ABOUT (FR-ST-2/FR-ST-3)
 
+    /// Sprint S7: every row here now has a real destination.
+    /// Order matches the live `s9` scene graph's y-positions exactly (Why
+    /// offline, Licences, Version, Source code, top to bottom) — an S4 fix
+    /// kept: Version and Source code were swapped in an earlier draft of
+    /// this file.
     private var aboutSection: some View {
-        // Order matches the live `s9` scene graph's y-positions exactly
-        // (Why offline, Licences, Version, Source code, top to bottom) —
-        // an S4 fix: Version and Source code were swapped in an earlier
-        // draft of this file.
         SettingsSection(title: "ABOUT") {
-            SettingsInertRow(label: "Why this app is offline", value: nil, showsChevron: true)
+            NavigationLink(value: SettingsInfoRoute.offlineExplanation) {
+                SettingsNavigationRow(label: "Why this app is offline", value: nil, showsChevron: true)
+            }
             SettingsDivider()
-            SettingsInertRow(label: "Open-source licences", value: nil, showsChevron: true)
+            NavigationLink(value: SettingsInfoRoute.licenses) {
+                SettingsNavigationRow(label: "Open-source licences", value: nil, showsChevron: true)
+            }
             SettingsDivider()
-            SettingsInertRow(label: "Version", value: appVersion, showsChevron: false)
+            SettingsStaticRow(label: "Version", value: BuildInfo.versionString())
             SettingsDivider()
-            SettingsInertRow(label: "Source code", value: nil, showsChevron: true)
+            Link(destination: sourceCodeURL) {
+                SettingsNavigationRow(label: "Source code", value: nil, showsChevron: true)
+            }
         }
     }
 
-    private var appVersion: String {
-        let shortVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
-        if let build, !build.isEmpty {
-            return "\(shortVersion) (\(build))"
-        }
-        return shortVersion
+    /// This repository's own GitHub URL (FR-ST-2's "source link") — opens
+    /// in Safari via a plain `Link`, not an in-app browser, matching how
+    /// every other "leaves the app" affordance here (the share sheet in
+    /// Export) behaves.
+    private var sourceCodeURL: URL {
+        URL(string: "https://github.com/FunwayHQ/ferrum_authenticator")!
     }
+
+    // MARK: TROUBLESHOOTING (FR-CD-5)
+
+    /// Not in the live `s9` scene graph at all — this sprint's own
+    /// addition, styled to match every other section's card/row look
+    /// rather than inventing a different one. Explains a rejected code via
+    /// device clock drift and points at iOS's own Date & Time setting;
+    /// never checks the network for the time itself (I1) — see
+    /// `ClockDriftHelpView`'s own doc comment.
+    private var troubleshootingSection: some View {
+        SettingsSection(title: "TROUBLESHOOTING") {
+            NavigationLink(value: SettingsInfoRoute.clockDrift) {
+                SettingsNavigationRow(label: "Codes look wrong?", value: nil, showsChevron: true)
+            }
+        }
+    }
+}
+
+/// Sprint S7: the three static Settings sub-pages this sprint adds real
+/// destinations for (`HelpPages.swift`) — a `NavigationPath`-friendly enum
+/// alongside `BackupFlowRoute`/`EntryDetailRoute`, same pattern.
+private enum SettingsInfoRoute: Hashable {
+    case offlineExplanation
+    case licenses
+    case clockDrift
 }
 
 // MARK: - Shared row/section pieces, styled from the `s9` scene graph's values
@@ -297,7 +345,9 @@ private struct SettingsNavigationRow: View {
                     .foregroundStyle(FerrumTheme.secondaryText)
             }
             if showsChevron {
-                Image(systemName: "chevron.right")
+                // FR-LO-1: `chevron.forward` mirrors under a right-to-left
+                // layout direction; `chevron.right` wouldn't.
+                Image(systemName: "chevron.forward")
                     .font(.caption)
                     .foregroundStyle(FerrumTheme.secondaryText.opacity(0.6))
             }
@@ -307,14 +357,16 @@ private struct SettingsNavigationRow: View {
     }
 }
 
-/// A row matching the artboard's look for destinations this sprint doesn't
-/// build (licences/offline explanation/source code) — shown for visual
-/// fidelity to `s9`, but deliberately not wired to a `NavigationLink`:
-/// there's nowhere for it to go yet.
-private struct SettingsInertRow: View {
+/// Sprint S7: `s9`'s ABOUT row look, for the one row in that section with
+/// still nowhere to go — "Version" shows only static text, never a
+/// destination, matching `showsChevron: false` elsewhere in this file.
+/// (The other three ABOUT rows — "Why this app is offline," "Open-source
+/// licences," "Source code" — now have real destinations and are wired
+/// through `SettingsNavigationRow` above instead of this type, which is
+/// why it's smaller than the "SettingsInertRow" it replaces this sprint.)
+private struct SettingsStaticRow: View {
     let label: String
-    let value: String?
-    let showsChevron: Bool
+    let value: String
 
     var body: some View {
         HStack {
@@ -322,16 +374,9 @@ private struct SettingsInertRow: View {
                 .font(.body)
                 .foregroundStyle(FerrumTheme.titleText)
             Spacer()
-            if let value {
-                Text(value)
-                    .font(.subheadline)
-                    .foregroundStyle(FerrumTheme.secondaryText)
-            }
-            if showsChevron {
-                Image(systemName: "chevron.right")
-                    .font(.caption)
-                    .foregroundStyle(FerrumTheme.secondaryText.opacity(0.6))
-            }
+            Text(value)
+                .font(.subheadline)
+                .foregroundStyle(FerrumTheme.secondaryText)
         }
         .padding(16)
     }

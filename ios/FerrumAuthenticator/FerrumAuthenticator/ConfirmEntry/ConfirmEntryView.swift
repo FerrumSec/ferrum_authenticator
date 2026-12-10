@@ -165,7 +165,15 @@ struct ConfirmEntryView: View {
             Text(value)
                 .foregroundStyle(valueIsCode ? FerrumTheme.accent : FerrumTheme.titleText)
                 .font(valueIsCode ? .body.monospaced().weight(.semibold) : .body)
-                .accessibilityLabel(valueIsCode ? CodeFormatting.spelledOutForAccessibility(value.filter(\.isNumber)) : value)
+                // Sprint S7, FR-AX-1: the preview code uses the same
+                // digit-by-digit speech attribute `CodeRowView`/
+                // `EntryDetailView` use, not just spacing — see
+                // `CodeFormatting.spelledOutAttributed`'s own doc comment.
+                .accessibilityLabel(
+                    valueIsCode
+                        ? Text(CodeFormatting.spelledOutAttributed(value.filter(\.isNumber)))
+                        : Text(value)
+                )
         }
         .padding(16)
     }

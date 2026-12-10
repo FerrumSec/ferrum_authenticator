@@ -76,6 +76,13 @@
 		DB436E01364E5A04F1777768 /* EntryDetailActionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EAA59269704D0D099FA04CF /* EntryDetailActionsTests.swift */; };
 		F52C059F665D9F35AECA76F8 /* EntryOrderingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E15AF899B72A5E86F2FB1ED /* EntryOrderingTests.swift */; };
 		C510B2A6BE77AFF6F2EA8FF5 /* QRCodeImageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2455C6608341911AB3E2F3B9 /* QRCodeImageTests.swift */; };
+		3BDC79971CCCB15413CD9D33 /* EntryReorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D1E5046A6802E743A066ADE /* EntryReorder.swift */; };
+		826C66FD4B6C4687FECF22B2 /* NextCodePreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6502A046F07E9BCCEBAB236A /* NextCodePreview.swift */; };
+		5DF71F03EC20647F06E63E25 /* HelpPages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A42E3D77A2A32E283BB3FBE /* HelpPages.swift */; };
+		3309896EFCD50CE2A315F13B /* BuildInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88B460510947F5D8BF033160 /* BuildInfo.swift */; };
+		F5B334C7DA222A62775980F5 /* EntryReorderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C322595F13DAB4C8D1F7B2AF /* EntryReorderTests.swift */; };
+		739C317F3D020F04A52FA7E5 /* NextCodePreviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 182B8FD5E86FD141905FA80B /* NextCodePreviewTests.swift */; };
+		E9639D63724CE511C7F897DE /* BuildInfoTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF3414AF08EB91742AA8C7B3 /* BuildInfoTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -163,6 +170,13 @@
 		2EAA59269704D0D099FA04CF /* EntryDetailActionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntryDetailActionsTests.swift; sourceTree = "<group>"; };
 		9E15AF899B72A5E86F2FB1ED /* EntryOrderingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntryOrderingTests.swift; sourceTree = "<group>"; };
 		2455C6608341911AB3E2F3B9 /* QRCodeImageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRCodeImageTests.swift; sourceTree = "<group>"; };
+		6D1E5046A6802E743A066ADE /* EntryReorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeList/EntryReorder.swift; sourceTree = "<group>"; };
+		6502A046F07E9BCCEBAB236A /* NextCodePreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeList/NextCodePreview.swift; sourceTree = "<group>"; };
+		5A42E3D77A2A32E283BB3FBE /* HelpPages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Settings/HelpPages.swift; sourceTree = "<group>"; };
+		88B460510947F5D8BF033160 /* BuildInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Settings/BuildInfo.swift; sourceTree = "<group>"; };
+		C322595F13DAB4C8D1F7B2AF /* EntryReorderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntryReorderTests.swift; sourceTree = "<group>"; };
+		182B8FD5E86FD141905FA80B /* NextCodePreviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NextCodePreviewTests.swift; sourceTree = "<group>"; };
+		CF3414AF08EB91742AA8C7B3 /* BuildInfoTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuildInfoTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -249,6 +263,10 @@
 					2037A2FB1E5D8271A7A7A976 /* DeepLinkCoordinator.swift */,
 					BF6822D28C8C2705DF0C8722 /* EntryDetailView.swift */,
 					9AA8E62A753C8B577217A6E3 /* Info.plist */,
+					6D1E5046A6802E743A066ADE /* EntryReorder.swift */,
+					6502A046F07E9BCCEBAB236A /* NextCodePreview.swift */,
+					5A42E3D77A2A32E283BB3FBE /* HelpPages.swift */,
+					88B460510947F5D8BF033160 /* BuildInfo.swift */,
 			);
 			path = FerrumAuthenticator;
 			sourceTree = "<group>";
@@ -281,6 +299,9 @@
 					2EAA59269704D0D099FA04CF /* EntryDetailActionsTests.swift */,
 					9E15AF899B72A5E86F2FB1ED /* EntryOrderingTests.swift */,
 					2455C6608341911AB3E2F3B9 /* QRCodeImageTests.swift */,
+					C322595F13DAB4C8D1F7B2AF /* EntryReorderTests.swift */,
+					182B8FD5E86FD141905FA80B /* NextCodePreviewTests.swift */,
+					CF3414AF08EB91742AA8C7B3 /* BuildInfoTests.swift */,
 			);
 			path = FerrumAuthenticatorTests;
 			sourceTree = "<group>";
@@ -305,6 +326,7 @@
 				1F4661F5D3E44470BF87E01A /* Sources */,
 				7BF1699D22AE44C99322634F /* Frameworks */,
 				CF08A21B88EB45F79802FD1D /* Resources */,
+				89AF12004B9309185AB49E70 /* Embed Git Commit Hash */,
 			);
 			buildRules = (
 			);
@@ -389,6 +411,23 @@
 		};
 /* End PBXResourcesBuildPhase section */
 
+/* Begin PBXShellScriptBuildPhase section */
+		89AF12004B9309185AB49E70 /* Embed Git Commit Hash */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Embed Git Commit Hash";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -e\nGIT_HASH=$(git -C \"${SRCROOT}/../..\" rev-parse --short HEAD 2>/dev/null || echo unknown)\nPLIST=\"${BUILT_PRODUCTS_DIR}/${INFOPLIST_PATH}\"\n# FR-ST-2: writes into the *built* Info.plist inside the app bundle,\n# never the checked-in source Info.plist — see BuildInfo.swift's own\n# doc comment for why.\n#\n# This phase needs ENABLE_USER_SCRIPT_SANDBOXING = NO on this target\n# (set in its build settings, not here): Xcode's script-phase sandbox\n# denies writes to any path outside a phase's declared inputs/outputs,\n# and the built Info.plist can't be declared as this phase's own\n# output without colliding with ProcessInfoPlistFile's own declared\n# output of the same path (the modern build system then fails the\n# whole build with \"duplicate output file\" - confirmed by trying it).\n# Without the sandbox disabled, PlistBuddy below fails with a silent\n# \"Operation not permitted\" that a plain `xcodebuild build`'s overall\n# success/failure doesn't surface - also confirmed by reproducing it.\nif [ -f \"$PLIST\" ]; then\n  /usr/libexec/PlistBuddy -c \"Delete :FerrumBuildGitHash\" \"$PLIST\" > /dev/null 2>&1 || true\n  /usr/libexec/PlistBuddy -c \"Add :FerrumBuildGitHash string $GIT_HASH\" \"$PLIST\"\nfi\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		1F4661F5D3E44470BF87E01A /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -437,6 +476,10 @@
 				122483633F7EE0FD43093931 /* PlainTextExportView.swift in Sources */,
 				C4C03CDC2F516D8C5843957F /* DeepLinkCoordinator.swift in Sources */,
 				2FE7F8CBB82FF3757D6343BE /* EntryDetailView.swift in Sources */,
+				3BDC79971CCCB15413CD9D33 /* EntryReorder.swift in Sources */,
+				826C66FD4B6C4687FECF22B2 /* NextCodePreview.swift in Sources */,
+				5DF71F03EC20647F06E63E25 /* HelpPages.swift in Sources */,
+				3309896EFCD50CE2A315F13B /* BuildInfo.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -469,6 +512,9 @@
 				DB436E01364E5A04F1777768 /* EntryDetailActionsTests.swift in Sources */,
 				F52C059F665D9F35AECA76F8 /* EntryOrderingTests.swift in Sources */,
 				C510B2A6BE77AFF6F2EA8FF5 /* QRCodeImageTests.swift in Sources */,
+				F5B334C7DA222A62775980F5 /* EntryReorderTests.swift in Sources */,
+				739C317F3D020F04A52FA7E5 /* NextCodePreviewTests.swift in Sources */,
+				E9639D63724CE511C7F897DE /* BuildInfoTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -520,7 +566,17 @@
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
-				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				// Off project-wide (not per-target - this project has no
+				// target-level override) because the main app target's
+				// "Embed Git Commit Hash" run-script build phase (FR-ST-2)
+				// must write into the built Info.plist, a path outside any
+				// declared input/output of that phase; the declared-output
+				// alternative collides with ProcessInfoPlistFile's own
+				// output of the same path. Confirmed by reproduction that
+				// the sandboxed default makes that write silently fail
+				// ("Operation not permitted") without failing the overall
+				// `xcodebuild build`.
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GCC_C_LANGUAGE_STANDARD = gnu17;
 				GCC_DYNAMIC_NO_PIC = NO;
 				GCC_NO_COMMON_BLOCKS = YES;
@@ -584,7 +640,8 @@
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
-				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				// See the Debug configuration's matching comment above.
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GCC_C_LANGUAGE_STANDARD = gnu17;
 				GCC_NO_COMMON_BLOCKS = YES;
 				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;

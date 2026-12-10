@@ -158,7 +158,12 @@ struct EntryDetailView: View {
             Text(code.map { CodeFormatting.grouped($0.code) } ?? "\u{2014}")
                 .font(.system(size: 40, weight: .semibold, design: .monospaced))
                 .foregroundStyle(FerrumTheme.titleText)
-                .accessibilityLabel(code.map { CodeFormatting.spelledOutForAccessibility($0.code) } ?? "No code yet")
+                // Sprint S7, FR-AX-1: same digit-by-digit speech attribute
+                // as the Code list row — see
+                // `CodeFormatting.spelledOutAttributed`'s doc comment.
+                .accessibilityLabel(
+                    code.map { Text(CodeFormatting.spelledOutAttributed($0.code)) } ?? Text("No code yet")
+                )
 
             Text(entry.account)
                 .font(.subheadline)
@@ -274,7 +279,10 @@ struct EntryDetailView: View {
                     Text("Show QR code")
                         .foregroundStyle(FerrumTheme.titleText)
                     Spacer()
-                    Image(systemName: "chevron.right")
+                    // FR-LO-1: `chevron.forward` mirrors under a
+                    // right-to-left layout direction; `chevron.right`
+                    // wouldn't — see `CodeRowView`'s identical fix.
+                    Image(systemName: "chevron.forward")
                         .foregroundStyle(FerrumTheme.labelText)
                 }
                 .padding(16)

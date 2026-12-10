@@ -39,6 +39,13 @@
 
 import SwiftUI
 
+/// FR-OR-2/FR-AX-1's VoiceOver reorder actions (see `CodeRowView`'s own
+/// "Move up"/"Move down" accessibility actions below).
+enum RowMoveDirection {
+    case up
+    case down
+}
+
 struct CodeRowView: View {
     let entry: FfiEntry
     let code: FfiCode?
@@ -47,6 +54,13 @@ struct CodeRowView: View {
     let hideUntilTapped: Bool
     let onCopy: () -> Void
     var onShowDetail: (() -> Void)? = nil
+    /// `nil` while a search filter is active — `CodeListView` disables
+    /// reordering by search-filtered subset entirely (see that file's own
+    /// header note on why), and that rule applies here identically,
+    /// whether the move is requested by a drag or by this action.
+    var onMove: ((RowMoveDirection) -> Void)? = nil
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var justCopied = false
     @State private var isRevealed = false
@@ -60,39 +74,129 @@ struct CodeRowView: View {
     }
 
     var body: some View {
-        HStack(spacing: 14) {
-            avatar
+        rowContent
+            .padding(14)
+            .background(FerrumTheme.card, in: RoundedRectangle(cornerRadius: 16))
+            .contentShape(Rectangle())
+        .onTapGesture {
+            if isMasked {
+                isRevealed = true
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityText)
+        .accessibilityAction(named: isMasked ? "Reveal code" : "Copy code") {
+            if isMasked {
+                isRevealed = true
+            } else {
+                copy()
+            }
+        }
+        .accessibilityAction(named: "Account details") {
+            onShowDetail?()
+        }
+        // Sprint S7, FR-OR-2/FR-AX-1: the VoiceOver-accessible alternative
+        // to the drag-to-reorder gesture above — a drag cannot be
+        // triggered by VoiceOver's touch passthrough at all, so without
+        // these this row's position was only reachable sighted. Both call
+        // the exact same reorder path the drag gesture's drop delegate
+        // calls (see `CodeListView.entryList`), which commits through
+        // `VaultSession.reorder` — there's no separate "accessible reorder"
+        // path to the core. `onMove` is `nil` while a search filter is
+        // active, for the identical reason the drag gesture is disabled
+        // then (see `CodeListView`'s own comment) — `accessibilityMoveActions`
+        // below only registers the actions at all when it's non-nil, rather
+        // than registering a VoiceOver action that would silently do
+        // nothing.
+        .accessibilityMoveActions(onMove)
+    }
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(entry.issuer?.isEmpty == false ? entry.issuer! : entry.account)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(FerrumTheme.titleText)
-                    .lineLimit(1)
-                if entry.issuer?.isEmpty == false {
-                    Text(entry.account)
-                        .font(.footnote)
-                        .foregroundStyle(FerrumTheme.secondaryText)
-                        .lineLimit(1)
+    /// Sprint S7, FR-AX-2: at the system's largest ("accessibility") text
+    /// sizes, the designed single-row `HStack` (avatar, issuer/account,
+    /// code, ring, copy, chevron all side by side) has nowhere near enough
+    /// width — the issuer/account `Text`s below were clipped to one line
+    /// each specifically so the row wouldn't grow unreadably wide, which
+    /// at those sizes means real account names getting cut off instead
+    /// (exactly the "no clipped text... at the largest accessibility size"
+    /// failure the PRD's own acceptance test names). Below that threshold,
+    /// this renders exactly the designed `HStack`, `lineLimit(1)` and all,
+    /// matching the `s3` artboard pixel-for-pixel; at or above it, the
+    /// same content stacks into two full-width rows instead, with no line
+    /// limit, so nothing is ever truncated — full detail is one tap away
+    /// in Entry detail either way (`onShowDetail`), so stacking here never
+    /// hides information permanently.
+    @ViewBuilder
+    private var rowContent: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 14) {
+                    avatar
+                    identityBlock(lineLimited: false)
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: 14) {
+                    codeBlock
+                    Spacer(minLength: 8)
+                    trailingControls
                 }
             }
+        } else {
+            HStack(spacing: 14) {
+                avatar
+                identityBlock(lineLimited: true)
+                Spacer(minLength: 8)
+                codeBlock
+                trailingControls
+            }
+        }
+    }
 
-            Spacer(minLength: 8)
+    private func identityBlock(lineLimited: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(entry.issuer?.isEmpty == false ? entry.issuer! : entry.account)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(FerrumTheme.titleText)
+                .lineLimit(lineLimited ? 1 : nil)
+            if entry.issuer?.isEmpty == false {
+                Text(entry.account)
+                    .font(.footnote)
+                    .foregroundStyle(FerrumTheme.secondaryText)
+                    .lineLimit(lineLimited ? 1 : nil)
+            }
+        }
+    }
 
-            VStack(alignment: .trailing, spacing: 2) {
-                Text(displayCodeText)
-                    .font(.body.monospaced().weight(.semibold))
-                    .foregroundStyle(FerrumTheme.titleText)
-                if isMasked {
-                    Text("Tap to reveal")
-                        .font(.caption2)
-                        .foregroundStyle(FerrumTheme.secondaryText)
-                } else if let secondsRemaining {
+    private var codeBlock: some View {
+        VStack(alignment: .trailing, spacing: 2) {
+            Text(displayCodeText)
+                .font(.body.monospaced().weight(.semibold))
+                .foregroundStyle(FerrumTheme.titleText)
+            if isMasked {
+                Text("Tap to reveal")
+                    .font(.caption2)
+                    .foregroundStyle(FerrumTheme.secondaryText)
+            } else if let secondsRemaining {
+                // FR-CD-4: during the last five seconds of a TOTP period,
+                // label this more explicitly than the plain "18s" countdown
+                // below it — see `NextCodePreview`'s own header for why no
+                // actual *next* digits are shown here yet (there's no `ffi`
+                // call that can produce one for an already-saved entry
+                // without computing it in Swift, which I3 rules out).
+                if NextCodePreview.shouldShow(secondsRemaining: secondsRemaining, periodSecs: periodSecs, otpType: entry.otpType) {
+                    Text("New code in \(secondsRemaining)s")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(FerrumTheme.accent)
+                } else {
                     Text("\(secondsRemaining)s")
                         .font(.caption2)
                         .foregroundStyle(FerrumTheme.secondaryText)
                 }
             }
+        }
+    }
 
+    private var trailingControls: some View {
+        HStack(spacing: 14) {
             if !isMasked, let secondsRemaining, let periodSecs, periodSecs > 0 {
                 CountdownRing(fraction: Double(secondsRemaining) / Double(periodSecs))
                     .frame(width: 20, height: 20)
@@ -120,33 +224,21 @@ struct CodeRowView: View {
 
             if let onShowDetail {
                 Button(action: onShowDetail) {
-                    Image(systemName: "chevron.right")
+                    // FR-LO-1: `chevron.forward` (not `chevron.right`) is
+                    // the SF Symbol Apple documents as mirroring
+                    // automatically under a right-to-left layout direction
+                    // — "right"/"left"-named chevrons stay pointed the same
+                    // literal way regardless of locale, which would point
+                    // the wrong way for a disclosure affordance once a
+                    // right-to-left language ships. No RTL language ships
+                    // yet, but this costs nothing to get right now (FR-LO-1).
+                    Image(systemName: "chevron.forward")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(FerrumTheme.labelText)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Account details")
             }
-        }
-        .padding(14)
-        .background(FerrumTheme.card, in: RoundedRectangle(cornerRadius: 16))
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if isMasked {
-                isRevealed = true
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityLabel)
-        .accessibilityAction(named: isMasked ? "Reveal code" : "Copy code") {
-            if isMasked {
-                isRevealed = true
-            } else {
-                copy()
-            }
-        }
-        .accessibilityAction(named: "Account details") {
-            onShowDetail?()
         }
     }
 
@@ -167,27 +259,40 @@ struct CodeRowView: View {
             )
     }
 
-    private var accessibilityLabel: String {
-        var parts: [String] = []
-        parts.append(entry.issuer?.isEmpty == false ? entry.issuer! : entry.account)
+    /// Sprint S7: rebuilt from a plain `String` to a `Text` so the code
+    /// portion can carry `CodeFormatting.spelledOutAttributed`'s speech
+    /// attribute through to VoiceOver (see that function's own doc
+    /// comment) — string concatenation with `+` composes several `Text`
+    /// values into one without losing each one's own attributes/locale
+    /// formatting, which plain `String` joining can't carry.
+    private var accessibilityText: Text {
+        var parts: [Text] = [Text(entry.issuer?.isEmpty == false ? entry.issuer! : entry.account)]
         if entry.issuer?.isEmpty == false {
-            parts.append(entry.account)
+            parts.append(Text(entry.account))
         }
         if isMasked {
             // FR-CD-3 applies to VoiceOver too: don't read the digits out
             // just because a sighted user wouldn't see them on screen.
-            parts.append("Code hidden. Double tap to reveal.")
-            return parts.joined(separator: ", ")
+            parts.append(Text("Code hidden. Double tap to reveal."))
+            return join(parts)
         }
         if let code {
-            parts.append(CodeFormatting.spelledOutForAccessibility(code.code))
+            parts.append(Text(CodeFormatting.spelledOutAttributed(code.code)))
         }
         if let secondsRemaining {
-            parts.append(CodeFormatting.timeRemainingAccessibilityText(secondsRemaining: secondsRemaining))
+            parts.append(Text(CodeFormatting.timeRemainingAccessibilityText(secondsRemaining: secondsRemaining)))
+            if NextCodePreview.shouldShow(secondsRemaining: secondsRemaining, periodSecs: periodSecs, otpType: entry.otpType) {
+                parts.append(Text("A new code is about to replace this one."))
+            }
         } else {
-            parts.append("counter-based code")
+            parts.append(Text("counter-based code"))
         }
-        return parts.joined(separator: ", ")
+        return join(parts)
+    }
+
+    private func join(_ parts: [Text]) -> Text {
+        guard let first = parts.first else { return Text("") }
+        return parts.dropFirst().reduce(first) { combined, next in combined + Text(", ") + next }
     }
 
     private func copy() {
@@ -221,6 +326,49 @@ private struct CountdownRing: View {
         }
         .accessibilityHidden(true) // time-left is already in the row's text label (FR-AX-1)
     }
+}
+
+private extension View {
+    /// Registers the "Move up"/"Move down" VoiceOver custom actions only
+    /// when `onMove` is non-`nil` — see `CodeRowView.body`'s own comment
+    /// on why a row shouldn't advertise an action that would silently do
+    /// nothing while a search filter disables reordering.
+    @ViewBuilder
+    func accessibilityMoveActions(_ onMove: ((RowMoveDirection) -> Void)?) -> some View {
+        if let onMove {
+            self
+                .accessibilityAction(named: "Move up") { onMove(.up) }
+                .accessibilityAction(named: "Move down") { onMove(.down) }
+        } else {
+            self
+        }
+    }
+}
+
+#Preview("Accessibility text size") {
+    // FR-AX-2: this is the "no clipped text at the largest accessibility
+    // size" acceptance test from the PRD, made visually checkable in
+    // Xcode's canvas rather than only reasoned about — the adaptive
+    // `rowContent` layout above should stack into two full-width rows
+    // here instead of squeezing the designed single-row `HStack`.
+    CodeRowView(
+        entry: FfiEntry(
+            id: "preview", otpType: .totp,
+            issuer: "A Long Issuer Name That Would Normally Truncate",
+            account: "a.fairly.long.account.name@example.com",
+            algorithm: .sha1, digits: 6, periodSecs: 30, counter: nil,
+            note: nil, favorite: false, sort: 0, createdAt: 0, updatedAt: 0
+        ),
+        code: FfiCode(code: "123456", validUntil: UInt64(Date().timeIntervalSince1970) + 30),
+        secondsRemaining: 18,
+        periodSecs: 30,
+        hideUntilTapped: false,
+        onCopy: {},
+        onShowDetail: {}
+    )
+    .padding()
+    .background(FerrumTheme.background)
+    .environment(\.sizeCategory, .accessibilityExtraExtraExtraLarge)
 }
 
 enum AvatarPalette {

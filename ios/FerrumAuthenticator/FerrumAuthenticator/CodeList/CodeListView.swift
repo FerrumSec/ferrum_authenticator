@@ -46,6 +46,8 @@ struct CodeListView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var deepLink: DeepLinkCoordinator
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     @State private var path = NavigationPath()
     @State private var showSettings = false
     @State private var codesByEntryID: [String: FfiCode] = [:]
@@ -201,6 +203,18 @@ struct CodeListView: View {
         }
     }
 
+    /// Sprint S7, FR-OR-2/FR-AX-1: the VoiceOver "Move up"/"Move down"
+    /// custom action's handler — applies the exact same
+    /// `EntryReorder`/`commitReorder()` pair `onDrag`/`onDrop`'s delegate
+    /// uses below, just moving one step per activation instead of live,
+    /// so there is exactly one path from either trigger to the core.
+    private func moveViaAccessibilityAction(entry: FfiEntry, direction: RowMoveDirection) {
+        displayOrder = direction == .up
+            ? EntryReorder.moveUp(id: entry.id, in: displayOrder)
+            : EntryReorder.moveDown(id: entry.id, in: displayOrder)
+        commitReorder()
+    }
+
     private var searchField: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
@@ -257,7 +271,16 @@ struct CodeListView: View {
                         },
                         onShowDetail: {
                             path.append(EntryDetailRoute(entryID: entry.id))
-                        }
+                        },
+                        // Sprint S7, FR-OR-2/FR-AX-1: the VoiceOver
+                        // alternative to the drag gesture below — `nil`
+                        // under the identical condition the drag gesture's
+                        // own `onDrag` already disables itself under (see
+                        // that modifier's comment just below), so a
+                        // search-filtered row never advertises a "Move"
+                        // action that `commitReorder()` would silently
+                        // apply to the wrong subset.
+                        onMove: searchQuery.isEmpty ? { direction in moveViaAccessibilityAction(entry: entry, direction: direction) } : nil
                     )
                     // FR-OR-2: drag-to-reorder. `onDrag` starts a drag
                     // carrying just this row's id; `onDrop`'s delegate
@@ -290,6 +313,7 @@ struct CodeListView: View {
                             displayOrder: $displayOrder,
                             draggedEntryID: $draggedEntryID,
                             reorderingEnabled: searchQuery.isEmpty,
+                            reduceMotion: reduceMotion,
                             onDropCompleted: commitReorder
                         )
                     )
@@ -455,6 +479,11 @@ private struct EntryReorderDropDelegate: DropDelegate {
     /// the vault's entries - see the call site's comment for why reordering
     /// a filtered subset would corrupt untouched entries' `sort`.
     let reorderingEnabled: Bool
+    /// Sprint S7, FR-AX-2: `CodeListView`'s own `accessibilityReduceMotion`
+    /// reading, threaded through since `DropDelegate` is a plain protocol
+    /// conformance, not a `View` — it has no `@Environment` of its own to
+    /// read this from directly.
+    let reduceMotion: Bool
     let onDropCompleted: () -> Void
 
     func dropEntered(info: DropInfo) {
@@ -466,7 +495,7 @@ private struct EntryReorderDropDelegate: DropDelegate {
               fromIndex != toIndex
         else { return }
 
-        withAnimation(.default) {
+        withAnimation(reduceMotion ? nil : .default) {
             displayOrder.move(
                 fromOffsets: IndexSet(integer: fromIndex),
                 toOffset: toIndex > fromIndex ? toIndex + 1 : toIndex

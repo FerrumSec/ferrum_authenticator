@@ -257,7 +257,9 @@ private struct AddAccountRow: View {
                     .foregroundStyle(FerrumTheme.secondaryText)
             }
             Spacer()
-            Image(systemName: "chevron.right")
+            // FR-LO-1: `chevron.forward` mirrors under a right-to-left
+            // layout direction; `chevron.right` wouldn't.
+            Image(systemName: "chevron.forward")
                 .foregroundStyle(FerrumTheme.secondaryText)
         }
         .padding(16)
