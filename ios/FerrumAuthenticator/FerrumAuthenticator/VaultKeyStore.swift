@@ -461,19 +461,29 @@ final class VaultKeyStore: @unchecked Sendable {
 
     /// Unwraps `wrapped` using `wrappingKey`'s private half — the operation
     /// the access control actually gates. Ties the authentication prompt to
-    /// the exact access control the key was created with via
-    /// `LAContext.evaluateAccessControl`, per I5 (not a generic `LAPolicy`
-    /// check).
+    /// the exact access control the key was created with by attaching an
+    /// `LAContext` to the Keychain fetch (`kSecUseAuthenticationContext`)
+    /// and letting the subsequent `SecKeyCreateDecryptedData` call trigger
+    /// the system Face ID/passcode prompt itself, per I5.
+    ///
+    /// This deliberately does **not** pre-check the access control via
+    /// `LAContext.evaluateAccessControl(..., operation: .useKeyDecrypt, ...)`
+    /// first — that combination (`.privateKeyUsage` + `.useKeyDecrypt`)
+    /// reproducibly fails on a real device with
+    /// `LAError -1009 "ACL operation is not allowed"` (confirmed via
+    /// temporary diagnostic logging during S7 real-device testing; Apple's
+    /// own docs describe `.privateKeyUsage` as being for sign/verify, and
+    /// multiple Apple Developer Forum threads report the same -1009 for
+    /// this exact decrypt pre-check pattern). `.privateKeyUsage` still
+    /// gates the key for cryptographic use generally (`makeAccessControl`
+    /// below) — this method just stops asking `evaluateAccessControl` to
+    /// pre-approve an operation tag it doesn't actually support, and lets
+    /// the real crypto call surface the prompt instead, which is the
+    /// pattern Apple's own Secure Enclave sample code uses.
     private func unwrap(_ wrapped: Data, using wrappingKey: SecKey, reason: String) async throws -> [UInt8] {
         let context = LAContext()
-        let accessControl = try Self.makeAccessControl()
+        context.localizedReason = reason
 
-        try await Self.evaluate(accessControl: accessControl, context: context, reason: reason)
-
-        // Re-fetch the key reference through the now-authenticated context
-        // so the private-key decrypt below doesn't trigger a second,
-        // separate system prompt — the authentication already happened
-        // against this exact access control.
         let authenticatedKey = try fetchWrappingKey(context: context) ?? wrappingKey
 
         guard SecKeyIsAlgorithmSupported(authenticatedKey, .decrypt, Self.wrapAlgorithm) else {
@@ -487,27 +497,6 @@ final class VaultKeyStore: @unchecked Sendable {
             throw VaultKeyStoreError.authenticationFailed(Self.osStatus(from: error, fallback: errSecAuthFailed))
         }
         return [UInt8](plaintext as Data)
-    }
-
-    private static func evaluate(
-        accessControl: SecAccessControl,
-        context: LAContext,
-        reason: String
-    ) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            context.evaluateAccessControl(
-                accessControl,
-                operation: .useKeyDecrypt,
-                localizedReason: reason
-            ) { success, error in
-                if success {
-                    continuation.resume()
-                } else {
-                    let status = OSStatus((error as NSError?)?.code ?? Int(errSecAuthFailed))
-                    continuation.resume(throwing: VaultKeyStoreError.authenticationFailed(status))
-                }
-            }
-        }
     }
 
     // MARK: Wrapped vault key blob (Keychain generic password)
