@@ -3,6 +3,16 @@
 # Rust build artifacts (core/ workspace)
 /core/target/
 
+# Fuzzing run artifacts (core/fuzz/ — its own cargo-fuzz workspace, S7):
+# corpus/artifacts/logs are generated at run time, never source. The
+# harness source (core/fuzz/Cargo.toml, core/fuzz/fuzz_targets/*.rs) is
+# still tracked.
+/core/fuzz/target/
+/core/fuzz/corpus/
+/core/fuzz/artifacts/
+/core/fuzz/logs/
+/core/fuzz/Cargo.lock
+
 # Xcode user-specific state (ios/ workspace) — never contains anything needed to build or test.
 xcuserdata/
 *.xcuserstate

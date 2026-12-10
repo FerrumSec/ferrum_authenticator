@@ -1,0 +1,102 @@
+[package]
+name = "ferrum-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# `cargo-fuzz` is dev/build tooling only (S7's fuzzing track): this crate is
+# never a member of the main `core` workspace (see the top-level
+# `core/Cargo.toml` members list) and is never built by `cargo build -p
+# ferrum-ffi` or by either shell's cross-compile path. It gets its own
+# `[workspace]` table below, per cargo-fuzz's own convention, specifically so
+# a plain `cargo build`/`cargo test --workspace` from `core/` never touches
+# it and its separate `Cargo.lock` never perturbs the shipped crates' lock
+# file. No shipped crate's `Cargo.toml` depends on `libfuzzer-sys` or
+# anything else declared here (invariant I1: no new dependency enters the
+# default build).
+[workspace]
+members = ["."]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+uri = { path = "../uri" }
+vault = { path = "../vault" }
+crypto = { path = "../crypto" }
+import = { path = "../import" }
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "uri_parse_otpauth"
+path = "fuzz_targets/uri_parse_otpauth.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "uri_decode_base32"
+path = "fuzz_targets/uri_decode_base32.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vault_open"
+path = "fuzz_targets/vault_open.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_google_migration"
+path = "fuzz_targets/import_google_migration.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_plain_list"
+path = "fuzz_targets/import_plain_list.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_cxf"
+path = "fuzz_targets/import_cxf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_aegis"
+path = "fuzz_targets/import_aegis.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_twofas"
+path = "fuzz_targets/import_twofas.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_ente"
+path = "fuzz_targets/import_ente.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_proton"
+path = "fuzz_targets/import_proton.rs"
+test = false
+doc = false
+bench = false
