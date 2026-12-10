@@ -75,7 +75,7 @@ cd android
 
 `connectedDebugAndroidTest` requires a running device/emulator (`adb devices` should show one).
 It installs the debug APK and test APK and runs
-`com.ferrum.authenticator.FerrumVersionInstrumentedTest#ferrumVersion_returnsNonEmptySemverString`
+`com.ferrumsec.authenticator.FerrumVersionInstrumentedTest#ferrumVersion_returnsNonEmptySemverString`
 on-device — this is the test that actually proves the JNI call works, not just that Kotlin
 compiles against the binding's generated type signature.
 

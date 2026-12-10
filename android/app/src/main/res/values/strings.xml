@@ -28,7 +28,7 @@
     <string name="offline_body_2">This isn\'t just a setting that could be switched back on later. The Android build of this app is compiled without the INTERNET permission at all, so it has no way to reach the network even if something inside it tried to.</string>
     <string name="offline_how_to_check_heading">How to check this yourself</string>
     <string name="offline_how_to_check_settings">Open Android Settings → Apps → Ferrum Authenticator → Permissions. You won\'t find a network or Wi-Fi permission listed, because the app never requests one.</string>
-    <string name="offline_how_to_check_adb">If you have Android\'s developer tools installed on a computer, run: adb shell dumpsys package com.ferrum.authenticator | grep INTERNET — this app\'s package has no match, because the permission was never requested at build time.</string>
+    <string name="offline_how_to_check_adb">If you have Android\'s developer tools installed on a computer, run: adb shell dumpsys package com.ferrumsec.authenticator | grep INTERNET — this app\'s package has no match, because the permission was never requested at build time.</string>
     <string name="offline_open_settings_button">Open app permissions</string>
 
     <!-- Clock-drift help (FR-CD-5) -->

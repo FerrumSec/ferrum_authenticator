@@ -1,0 +1,684 @@
+package com.ferrumsec.authenticator.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.fragment.app.FragmentActivity
+import com.ferrumsec.authenticator.CodeAccessibility
+import com.ferrumsec.authenticator.EntryDetailActions
+import com.ferrumsec.authenticator.FfiErrorMessages
+import com.ferrumsec.authenticator.NextCodePreview
+import com.ferrumsec.authenticator.QrCodeGenerator
+import com.ferrumsec.authenticator.SensitiveActionAuth
+import com.ferrumsec.authenticator.SettingsRepository
+import com.ferrumsec.authenticator.VaultRepository
+import com.ferrumsec.authenticator.ui.theme.FerrumColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import uniffi.ferrum_ffi.FfiEntry
+import uniffi.ferrum_ffi.FfiOtpType
+import uniffi.ferrum_ffi.FfiVaultException
+
+/**
+ * Entry detail (FR-OR-2 through FR-OR-5), matching the Quar design file's `s6` artboard ("6 Entry
+ * detail"): back chevron + title + "Edit" link, a code card (big code, progress bar, "New code in
+ * N s"), a Copy button, a DETAILS card (Issuer, Account, Favourite toggle), an ADVANCED card
+ * ("Show QR code" row, Parameters row), and "Delete account" with its "Deleting can lock you out
+ * of <issuer>." warning underneath.
+ *
+ * Editing, favouriting, deleting, and showing a saved entry as a QR code each call straight
+ * through to the matching `VaultHandle` method via [EntryDetailActions] —
+ * `updateEntry`/`setFavorite`/`deleteEntry`/`entryOtpauthUri` respectively — after their own
+ * confirmation/warning/form UI. Delete and Show QR both re-authenticate
+ * ([SensitiveActionAuth.authenticate], FR-LK-5) *before* their real call, via
+ * [EntryDetailActions.deleteEntry]/[EntryDetailActions.showQr]'s own "authenticate, then act"
+ * ordering, not just before the warning dialog.
+ */
+@Composable
+fun EntryDetailScreen(
+    activity: FragmentActivity,
+    vaultRepository: VaultRepository,
+    settingsRepository: SettingsRepository,
+    entryId: String,
+    onBack: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var tick by remember { mutableLongStateOf(0L) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        var counter = 0L
+        while (true) {
+            tick = counter
+            counter += 1
+            delay(1_000L)
+        }
+    }
+
+    // Bumped after any successful edit/favourite/delete so `entry` below recomputes immediately
+    // rather than waiting up to a second for the next ticker tick.
+    var refreshTrigger by remember { mutableStateOf(0) }
+
+    val entry = remember(tick, entryId, refreshTrigger) {
+        if (vaultRepository.isOpen()) {
+            vaultRepository.requireHandle().listEntries().firstOrNull { it.id == entryId }
+        } else {
+            null
+        }
+    }
+
+    var showEditSheet by remember { mutableStateOf(false) }
+    var showDeleteConfirmation by remember { mutableStateOf(false) }
+    var actionMessage by remember { mutableStateOf<String?>(null) }
+    var performingAction by remember { mutableStateOf(false) }
+    // I2: the otpauth URI is held only for as long as the Show-QR dialog is open to render one
+    // image from it — cleared the moment the dialog is dismissed, never logged, never cached
+    // anywhere else.
+    var qrUri by remember { mutableStateOf<String?>(null) }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = FerrumColors.Background) {
+        if (entry == null) {
+            // The entry vanished out from under this screen (this screen's own delete action, or
+            // a fresh import's merge touching the same id) — pop rather than show a blank detail
+            // screen for an id that no longer resolves.
+            androidx.compose.runtime.LaunchedEffect(Unit) { onBack() }
+            return@Surface
+        }
+
+        val title = entry.issuer?.takeIf { it.isNotEmpty() } ?: entry.account
+        val code = remember(entry.id, tick) {
+            runCatching { vaultRepository.requireHandle().currentCode(entry.id) }.getOrNull()
+        }
+
+        // FR-CD-4, same gate CodeListScreen's CodeRow uses -- Entry detail has no hide-until-
+        // tapped mask to respect (unlike the list row), so `shouldShowNextCode` alone decides
+        // whether `nextCode` is worth calling at all.
+        val secondsLeft = remember(code, entry.otpType) {
+            if (code == null || entry.otpType != FfiOtpType.TOTP) {
+                null
+            } else {
+                val now = System.currentTimeMillis() / 1000L
+                (code.validUntil.toLong() - now).coerceAtLeast(0)
+            }
+        }
+        val nextCode = if (secondsLeft != null &&
+            NextCodePreview.shouldShowNextCode(secondsLeft, entry.otpType)
+        ) {
+            remember(entry.id, tick) {
+                runCatching { vaultRepository.requireHandle().nextCode(entry.id) }.getOrNull()
+            }
+        } else {
+            null
+        }
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = FerrumColors.TextPrimary,
+                    )
+                }
+                Text(
+                    text = title,
+                    color = FerrumColors.TextPrimary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "Edit",
+                    color = FerrumColors.Accent,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clickable { showEditSheet = true }
+                        .padding(horizontal = 8.dp),
+                )
+            }
+
+            Column(
+                modifier = Modifier.fillMaxSize().weight(1f).padding(horizontal = 20.dp).verticalScroll(rememberScrollState()),
+            ) {
+                CodeCard(entry, code, nextCode)
+                Spacer(modifier = Modifier.height(16.dp))
+                CopyButton(enabled = code != null) {
+                    code?.let {
+                        com.ferrumsec.authenticator.ClipboardHelper.copyCode(
+                            activity,
+                            it.code,
+                            clearAfterMillis = settingsRepository.clipboardClearSeconds * 1_000L,
+                        )
+                    }
+                }
+
+                if (actionMessage != null) {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(
+                        text = actionMessage ?: "",
+                        color = FerrumColors.AmberText,
+                        fontSize = 13.sp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(FerrumColors.AmberSurface)
+                            .padding(12.dp),
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(24.dp))
+                Text(text = "DETAILS", color = FerrumColors.TextTertiary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Spacer(modifier = Modifier.height(8.dp))
+                DetailsCard(
+                    entry = entry,
+                    onToggleFavorite = {
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    EntryDetailActions.setFavorite(
+                                        vaultRepository.requireHandle(),
+                                        entry.id,
+                                        !entry.favorite,
+                                    )
+                                }
+                                refreshTrigger += 1
+                            } catch (e: FfiVaultException) {
+                                actionMessage = FfiErrorMessages.forVaultError(e)
+                            }
+                        }
+                    },
+                )
+
+                Spacer(modifier = Modifier.height(24.dp))
+                Text(text = "ADVANCED", color = FerrumColors.TextTertiary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Spacer(modifier = Modifier.height(8.dp))
+                AdvancedCard(
+                    entry = entry,
+                    enabled = !performingAction,
+                    onShowQr = {
+                        performingAction = true
+                        scope.launch {
+                            try {
+                                val uri = EntryDetailActions.showQr(
+                                    vaultRepository.requireHandle(),
+                                    entry.id,
+                                ) {
+                                    SensitiveActionAuth.authenticate(
+                                        activity,
+                                        title = "Confirm it's you",
+                                        subtitle = "Required to show this account as a QR code",
+                                    )
+                                }
+                                if (uri != null) {
+                                    qrUri = uri
+                                }
+                            } catch (e: FfiVaultException) {
+                                actionMessage = FfiErrorMessages.forVaultError(e)
+                            }
+                            performingAction = false
+                        }
+                    },
+                )
+
+                Spacer(modifier = Modifier.height(28.dp))
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = "Delete account",
+                        color = FerrumColors.Danger,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable(enabled = !performingAction) { showDeleteConfirmation = true },
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Deleting can lock you out of $title.",
+                        color = FerrumColors.TextTertiary,
+                        fontSize = 12.5.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                Spacer(modifier = Modifier.height(24.dp))
+            }
+        }
+
+        if (showEditSheet) {
+            EditEntryDialog(
+                entry = entry,
+                onDismiss = { showEditSheet = false },
+                onSave = { issuer, account, note ->
+                    showEditSheet = false
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                EntryDetailActions.updateEntry(
+                                    vaultRepository.requireHandle(),
+                                    entry.id,
+                                    issuer,
+                                    account,
+                                    note,
+                                )
+                            }
+                            refreshTrigger += 1
+                        } catch (e: FfiVaultException) {
+                            actionMessage = FfiErrorMessages.forVaultError(e)
+                        }
+                    }
+                },
+            )
+        }
+
+        if (qrUri != null) {
+            ShowQrDialog(uri = qrUri ?: "", onDismiss = { qrUri = null })
+        }
+
+        if (showDeleteConfirmation) {
+            AlertDialog(
+                onDismissRequest = { showDeleteConfirmation = false },
+                containerColor = FerrumColors.Surface,
+                title = { Text(text = "Delete this account?", color = FerrumColors.TextPrimary) },
+                text = {
+                    Text(
+                        text = "Deleting $title can lock you out of it permanently if you haven't saved its setup key " +
+                            "or a backup elsewhere. This can't be undone.",
+                        color = FerrumColors.TextSecondary,
+                        fontSize = 13.5.sp,
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showDeleteConfirmation = false
+                            performingAction = true
+                            scope.launch {
+                                try {
+                                    val deleted = EntryDetailActions.deleteEntry(
+                                        vaultRepository.requireHandle(),
+                                        entry.id,
+                                    ) {
+                                        SensitiveActionAuth.authenticate(
+                                            activity,
+                                            title = "Confirm it's you",
+                                            subtitle = "Required to delete this account",
+                                        )
+                                    }
+                                    if (deleted) {
+                                        // The entry is gone from a subsequent listEntries() —
+                                        // nothing left on this screen to show, so leave rather
+                                        // than wait for `entry == null`'s own pop-and-bail branch.
+                                        onBack()
+                                    }
+                                } catch (e: FfiVaultException) {
+                                    actionMessage = FfiErrorMessages.forVaultError(e)
+                                }
+                                performingAction = false
+                            }
+                        },
+                    ) {
+                        Text(text = "Delete", color = FerrumColors.Danger, fontWeight = FontWeight.SemiBold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showDeleteConfirmation = false }) {
+                        Text(text = "Cancel", color = FerrumColors.TextSecondary)
+                    }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun CodeCard(entry: FfiEntry, code: uniffi.ferrum_ffi.FfiCode?, nextCode: uniffi.ferrum_ffi.FfiCode? = null) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(FerrumColors.Surface)
+            .padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = code?.code?.chunked(3)?.joinToString(" ") ?: "—",
+            color = FerrumColors.TextPrimary,
+            fontSize = 40.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = FontFamily.Monospace,
+            // FR-AX-1: digit by digit, same formatter every other code screen uses.
+            modifier = Modifier.semantics {
+                contentDescription = code?.code?.let { CodeAccessibility.digitsContentDescription(it) } ?: "no code"
+            },
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(text = entry.account, color = FerrumColors.TextSecondary, fontSize = 14.sp)
+        Spacer(modifier = Modifier.height(16.dp))
+
+        if (entry.otpType == FfiOtpType.TOTP && code != null) {
+            val periodSecs = (entry.periodSecs ?: 30uL).toLong().coerceAtLeast(1)
+            val now = System.currentTimeMillis() / 1000L
+            val secondsLeft = (code.validUntil.toLong() - now).coerceIn(0, periodSecs)
+            val fraction = secondsLeft.toFloat() / periodSecs.toFloat()
+            Box(modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(androidx.compose.ui.graphics.Color(0xFF1D2A21))) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(FerrumColors.Accent),
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "New code in $secondsLeft s",
+                color = FerrumColors.TextTertiary,
+                fontSize = 12.sp,
+                // FR-AX-1: time-left as a full sentence, same wording the Code list uses, not
+                // just this abbreviated on-screen label.
+                modifier = Modifier.semantics {
+                    contentDescription = CodeAccessibility.secondsRemainingContentDescription(secondsLeft)
+                },
+            )
+            // FR-CD-4: labelled real next-code digits during the last 5 seconds of the period,
+            // same grouping/TalkBack formatting as the current code above.
+            if (nextCode != null) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Next ${nextCode.code.chunked(3).joinToString(" ")}",
+                    color = FerrumColors.TextTertiary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.semantics {
+                        contentDescription = "Next code ${CodeAccessibility.digitsContentDescription(nextCode.code)}"
+                    },
+                )
+            }
+        } else {
+            Text(
+                text = "Counter ${entry.counter ?: 0}",
+                color = FerrumColors.TextTertiary,
+                fontSize = 12.sp,
+                modifier = Modifier.semantics {
+                    contentDescription = CodeAccessibility.COUNTER_BASED_CONTENT_DESCRIPTION
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun CopyButton(enabled: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(androidx.compose.ui.graphics.Color(0xFF0B2212))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 14.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        androidx.compose.foundation.Image(
+            painter = androidx.compose.ui.res.painterResource(com.ferrumsec.authenticator.R.drawable.ic_copy),
+            contentDescription = null,
+        )
+        Spacer(modifier = Modifier.size(8.dp))
+        Text(text = "Copy code", color = FerrumColors.Accent, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun DetailsCard(entry: FfiEntry, onToggleFavorite: () -> Unit) {
+    Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(FerrumColors.Surface)) {
+        DetailRow("Issuer", entry.issuer?.takeIf { it.isNotEmpty() } ?: "—")
+        HorizontalDivider()
+        DetailRow("Account", entry.account)
+        HorizontalDivider()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                // FR-AX-1: without `mergeDescendants`, TalkBack focuses the Switch and the
+                // "Favourite" label as two separate stops — the Switch alone reads only
+                // "Not checked, switch," with no label. Merging the row (and making the whole
+                // row, not just the Switch's own small hit target, toggle it) matches the same
+                // fix applied to `SettingsScreen`'s `SettingsToggleRow`.
+                .semantics(mergeDescendants = true) {}
+                .clickable { onToggleFavorite() }
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text = "Favourite", color = FerrumColors.TextPrimary, fontSize = 15.sp)
+            Switch(
+                checked = entry.favorite,
+                onCheckedChange = { onToggleFavorite() },
+                colors = SwitchDefaults.colors(checkedThumbColor = FerrumColors.AccentOnDark, checkedTrackColor = FerrumColors.Accent),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AdvancedCard(entry: FfiEntry, enabled: Boolean, onShowQr: () -> Unit) {
+    Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(FerrumColors.Surface)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = enabled, onClick = onShowQr)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text = "Show QR code", color = FerrumColors.TextPrimary, fontSize = 15.sp)
+            Text(text = "〉", color = FerrumColors.TextTertiary, fontSize = 14.sp)
+        }
+        HorizontalDivider()
+        val algorithmLabel = when (entry.algorithm) {
+            uniffi.ferrum_ffi.FfiAlgorithm.SHA1 -> "SHA-1"
+            uniffi.ferrum_ffi.FfiAlgorithm.SHA256 -> "SHA-256"
+            uniffi.ferrum_ffi.FfiAlgorithm.SHA512 -> "SHA-512"
+        }
+        val parameters = if (entry.otpType == FfiOtpType.TOTP) {
+            "$algorithmLabel, ${entry.digits} digits, ${entry.periodSecs ?: 30u} s"
+        } else {
+            "$algorithmLabel, ${entry.digits} digits, counter ${entry.counter ?: 0u}"
+        }
+        DetailRow("Parameters", parameters)
+    }
+}
+
+@Composable
+private fun DetailRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(text = label, color = FerrumColors.TextPrimary, fontSize = 15.sp)
+        Text(text = value, color = FerrumColors.TextSecondary, fontSize = 14.sp, textAlign = TextAlign.End)
+    }
+}
+
+@Composable
+private fun HorizontalDivider() {
+    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(FerrumColors.Border))
+}
+
+/**
+ * FR-OR-3's edit form: issuer, account, note — never the secret or the generated code, matching
+ * the acceptance test literally. [onSave] hands the three edited values back to the caller, which
+ * is the one that actually calls [EntryDetailActions.updateEntry] — this dialog itself never
+ * touches `VaultHandle`.
+ */
+@Composable
+private fun EditEntryDialog(
+    entry: FfiEntry,
+    onDismiss: () -> Unit,
+    onSave: (issuer: String?, account: String, note: String?) -> Unit,
+) {
+    var issuer by remember { mutableStateOf(entry.issuer ?: "") }
+    var account by remember { mutableStateOf(entry.account) }
+    var note by remember { mutableStateOf(entry.note ?: "") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = FerrumColors.Surface,
+        title = { Text(text = "Edit account", color = FerrumColors.TextPrimary) },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = issuer,
+                    onValueChange = { issuer = it },
+                    label = { Text("Issuer") },
+                    singleLine = true,
+                    colors = editFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = account,
+                    onValueChange = { account = it },
+                    label = { Text("Account") },
+                    singleLine = true,
+                    colors = editFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text("Note") },
+                    colors = editFieldColors(),
+                    keyboardOptions = KeyboardOptions.Default,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "The secret key and generated code are never changed here.",
+                    color = FerrumColors.TextTertiary,
+                    fontSize = 12.sp,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onSave(issuer.takeIf { it.isNotBlank() }, account, note.takeIf { it.isNotBlank() })
+                },
+                enabled = account.isNotBlank(),
+            ) {
+                Text(text = "Save", color = FerrumColors.Accent, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = "Cancel", color = FerrumColors.TextSecondary)
+            }
+        },
+    )
+}
+
+@Composable
+private fun editFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = FerrumColors.Accent,
+    unfocusedBorderColor = FerrumColors.Border,
+    focusedTextColor = FerrumColors.TextPrimary,
+    unfocusedTextColor = FerrumColors.TextPrimary,
+)
+
+/**
+ * FR-OR-5: one entry's otpauth:// URI, rendered as a QR code entirely on-device ([QrCodeGenerator],
+ * ZXing). `FLAG_SECURE` is already set once on this single Activity's `Window` in
+ * `MainActivity.onCreate`, which covers every Compose destination it hosts including this
+ * dialog — no separate per-screen flag is needed (android-platform-security: "a single-Activity
+ * Compose app needs it set once at the Activity hosting all sensitive screens"). I2: [uri] is held
+ * by the caller only for as long as this dialog is open; [onDismiss] is the only way to close it,
+ * and the caller nulls its copy out right there — nothing outlives this dialog, and nothing here
+ * logs or otherwise persists it.
+ */
+@Composable
+private fun ShowQrDialog(uri: String, onDismiss: () -> Unit) {
+    val qrBitmap = remember(uri) { QrCodeGenerator.generate(uri) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = FerrumColors.Surface,
+        title = { Text(text = "Scan to add elsewhere", color = FerrumColors.TextPrimary) },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                androidx.compose.foundation.Image(
+                    bitmap = qrBitmap,
+                    contentDescription = "QR code to add this account in another authenticator app",
+                    modifier = Modifier
+                        .size(220.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(androidx.compose.ui.graphics.Color.White)
+                        .padding(12.dp),
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = "Anyone who scans this can generate codes for this account. Keep it private.",
+                    color = FerrumColors.TextSecondary,
+                    fontSize = 12.5.sp,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = "Done", color = FerrumColors.Accent, fontWeight = FontWeight.SemiBold)
+            }
+        },
+    )
+}

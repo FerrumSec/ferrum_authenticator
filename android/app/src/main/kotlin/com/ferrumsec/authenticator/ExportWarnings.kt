@@ -1,0 +1,26 @@
+package com.ferrumsec.authenticator
+
+/**
+ * FR-EX-1's and FR-EX-3's warning copy, as plain constants rather than string literals buried
+ * inside [ui.ExportScreen]/[ui.PlaintextExportScreen] — so this sprint's "distinct wording" claim
+ * (an encrypted export's "can't recover this passphrase" warning vs. a plaintext export's "this
+ * file is NOT encrypted" warning are about two different risks, not the same warning reworded) is
+ * something a test can actually assert, not just eyeball in two Compose files.
+ */
+object ExportWarnings {
+
+    /** `s8`'s "Warning" card (encrypted `.ferrumvault` export, FR-EX-1): about losing the passphrase. */
+    const val ENCRYPTED_EXPORT_WARNING =
+        "Ferrum cannot recover this passphrase.\nKeep it in your password manager."
+
+    /** FR-EX-3 (plaintext export): about the file itself being readable, with no passphrase at all. */
+    const val PLAINTEXT_EXPORT_WARNING_TITLE = "This file is NOT encrypted."
+    const val PLAINTEXT_EXPORT_WARNING_BODY =
+        "Anyone who gets this file can see every one of your accounts and generate their codes. " +
+            "Only use this to move accounts to another app you trust, and delete the file afterwards."
+
+    /** The second, explicit-tap confirmation dialog's body — distinct from both warnings above. */
+    fun plaintextExportConfirmation(formatLabel: String): String =
+        "This $formatLabel file will contain every account's secret in plain text, readable by " +
+            "anyone who gets it. This cannot be undone once you share or store the file."
+}

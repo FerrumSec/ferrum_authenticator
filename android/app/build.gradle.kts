@@ -59,11 +59,11 @@ val gitShortHash = providers.exec {
     .ifBlank { "unknown" }
 
 android {
-    namespace = "com.ferrum.authenticator"
+    namespace = "com.ferrumsec.authenticator"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.ferrum.authenticator"
+        applicationId = "com.ferrumsec.authenticator"
         minSdk = 28
         targetSdk = 34
         versionCode = 1
