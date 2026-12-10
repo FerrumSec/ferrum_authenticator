@@ -436,13 +436,14 @@ struct CodeListView: View {
         }
     }
 
-    /// The `s3` artboard's "More button": a card-colored circle with a
-    /// three-dot glyph, left of Add. `assets/README.md` notes this exact
-    /// glyph was deliberately not exported — it's "a standard system glyph
-    /// (... three dots), not a brand-specific asset worth round-tripping
-    /// through Quar" — so `ellipsis` here matches the design intentionally,
-    /// not as a substitute for a missing asset. This sprint is the first
-    /// to give it a destination: Settings (`s9`).
+    /// The `s3` artboard's "More button": a card-colored circle, left of
+    /// Add, that opens Settings (`s9`). The Quar design's own `s3_more`
+    /// node is literally three small dot ellipses — `ellipsis` previously
+    /// matched that intentionally. Changed to `gearshape` on direct user
+    /// request: a settings destination reads more clearly as a gear than
+    /// a generic "more" glyph, even though it diverges from the design
+    /// file here (a deliberate, requested exception, not a missing-asset
+    /// substitute).
     private var settingsButton: some View {
         Button {
             showSettings = true
@@ -452,7 +453,7 @@ struct CodeListView: View {
                     .fill(FerrumTheme.card)
                     .overlay(Circle().strokeBorder(FerrumTheme.cardStroke, lineWidth: 1))
                     .frame(width: 32, height: 32)
-                Image(systemName: "ellipsis")
+                Image(systemName: "gearshape")
                     .font(.footnote.weight(.bold))
                     .foregroundStyle(FerrumTheme.secondaryText)
             }
