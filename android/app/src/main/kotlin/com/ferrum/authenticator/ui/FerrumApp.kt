@@ -32,6 +32,10 @@ private object Routes {
     const val MANUAL_ENTRY = "manualEntry"
     const val CONFIRM_ENTRY = "confirmEntry"
     const val SETTINGS = "settings"
+    const val EXPORT = "export"
+    const val IMPORT = "import"
+    const val IMPORT_GOOGLE_AUTH = "import/googleAuth"
+    const val IMPORT_PLAIN_LIST = "import/plainList"
 }
 
 @Composable
@@ -95,12 +99,54 @@ fun FerrumApp(viewModel: AppViewModel) {
                         highlightedEntryId = viewModel.lastAddedEntryId,
                         onAddAccount = { navController.navigate(Routes.ADD_ACCOUNT) },
                         onSettings = { navController.navigate(Routes.SETTINGS) },
+                        onExport = { navController.navigate(Routes.EXPORT) },
                     )
                 }
                 composable(Routes.SETTINGS) {
                     SettingsScreen(
                         viewModel = viewModel,
+                        onExport = { navController.navigate(Routes.EXPORT) },
+                        onImport = { navController.navigate(Routes.IMPORT) },
                         onDone = { navController.popBackStack() },
+                    )
+                }
+                composable(Routes.EXPORT) {
+                    ExportScreen(
+                        activity = activity,
+                        vaultRepository = viewModel.vaultRepository,
+                        settingsRepository = viewModel.settingsRepository,
+                        onBack = { navController.popBackStack() },
+                        onExported = { navController.popBackStack() },
+                    )
+                }
+                composable(Routes.IMPORT) {
+                    ImportScreen(
+                        vaultRepository = viewModel.vaultRepository,
+                        lastImportOutcome = viewModel.lastImportOutcome,
+                        onBack = { navController.popBackStack() },
+                        onGoogleAuth = { navController.navigate(Routes.IMPORT_GOOGLE_AUTH) },
+                        onPlainList = { navController.navigate(Routes.IMPORT_PLAIN_LIST) },
+                        onImported = { outcome -> viewModel.recordImportOutcome(outcome) },
+                    )
+                }
+                composable(Routes.IMPORT_GOOGLE_AUTH) {
+                    ImportGoogleAuthScreen(
+                        vaultRepository = viewModel.vaultRepository,
+                        onBack = { navController.popBackStack() },
+                        onDone = { outcome ->
+                            viewModel.recordImportOutcome(outcome)
+                            navController.popBackStack()
+                        },
+                    )
+                }
+                composable(Routes.IMPORT_PLAIN_LIST) {
+                    ImportPlainListScreen(
+                        vaultRepository = viewModel.vaultRepository,
+                        onBack = { navController.popBackStack() },
+                        onDone = { outcome ->
+                            viewModel.recordImportOutcome(outcome)
+                            navController.popBackStack()
+                        },
                     )
                 }
                 composable(Routes.ADD_ACCOUNT) {

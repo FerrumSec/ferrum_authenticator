@@ -55,10 +55,9 @@ import uniffi.ferrum_ffi.FfiOtpType
  * Code list / home screen (FR-CD-1, FR-CD-2), matching the reference design's "3 Code list" frame:
  * title + add button, entries with issuer/account/grouped code/time-left, one-tap copy.
  *
- * S3 scope note: the search field and the "N accounts not backed up" banner shown in the
- * reference image belong to later requirements (search isn't in this sprint's FR set; the backup
- * banner needs the Export screen, explicitly out of scope here) — omitted rather than wired to
- * nothing.
+ * S3 scope note: the search field isn't in this sprint's FR set, so it's still omitted. S5 adds
+ * the "N accounts not backed up" banner (`s3_banner` in the design file) that was deferred here —
+ * see [BackupBanner].
  */
 @Composable
 fun CodeListScreen(
@@ -67,6 +66,7 @@ fun CodeListScreen(
     highlightedEntryId: String?,
     onAddAccount: () -> Unit,
     onSettings: () -> Unit,
+    onExport: () -> Unit,
 ) {
     val context = LocalContext.current
     var tick by remember { mutableLongStateOf(0L) }
@@ -85,6 +85,23 @@ fun CodeListScreen(
     val entries = remember(tick) {
         if (vaultRepository.isOpen()) vaultRepository.requireHandle().listEntries() else emptyList()
     }
+
+    // FR-EX-2: the reminder banner. `hasChangedSinceExport` is the native, I3-respecting
+    // "anything changed" check (never computed by comparing timestamps in Kotlin); `shouldShow`
+    // layers the dismiss-and-reappear-after-30-days timing on top via BackupBannerPolicy, which is
+    // independently unit-tested (BackupBannerPolicyInstrumentedTest) rather than hand-verified
+    // here. Recomputed whenever the entry list changes (an add/edit/delete, or an export just
+    // having happened) via the `tick`/`entries` keys, not on every one-second tick alone.
+    val hasChangedSinceExport = remember(entries) {
+        if (vaultRepository.isOpen()) {
+            vaultRepository.requireHandle().hasChangedSince(settingsRepository.lastExportTimestamp ?: 0L)
+        } else {
+            false
+        }
+    }
+    val backupBannerPolicy = remember { com.ferrum.authenticator.BackupBannerPolicy() }
+    val showBackupBanner = entries.isNotEmpty() &&
+        backupBannerPolicy.shouldShow(hasChangedSinceExport, settingsRepository.lastBannerDismissedTimestamp)
 
     Surface(modifier = Modifier.fillMaxSize(), color = FerrumColors.Background) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -143,6 +160,16 @@ fun CodeListScreen(
                 }
             }
 
+            if (showBackupBanner) {
+                BackupBanner(
+                    accountCount = entries.size,
+                    onExport = onExport,
+                    onDismiss = {
+                        settingsRepository.setLastBannerDismissedTimestamp(System.currentTimeMillis() / 1000L)
+                    },
+                )
+            }
+
             if (entries.isEmpty()) {
                 EmptyCodeList(onAddAccount)
             } else {
@@ -181,6 +208,55 @@ fun CodeListScreen(
             }
         }
     }
+}
+
+/**
+ * FR-EX-2's reminder banner (`s3_banner` in the Quar design file): an amber dot, "N accounts are
+ * not backed up," and an "Export" link, read from the live scene graph's own colors/copy
+ * (`#2a2110`/`#5a4515`/`#ffc247`/`#ffd98a` — see [FerrumColors.AmberSurface] etc.). The design
+ * file doesn't draw a dismiss control on this banner, but FR-EX-2 explicitly requires one
+ * ("dismissible... returns after 30 days") — a small "×" is added here rather than skipping the
+ * requirement to stay literal to the mockup.
+ */
+@Composable
+private fun BackupBanner(accountCount: Int, onExport: () -> Unit, onDismiss: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(FerrumColors.AmberSurface)
+            .border(1.dp, FerrumColors.AmberBorder, RoundedCornerShape(12.dp))
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(FerrumColors.AmberDot))
+        Spacer(modifier = Modifier.size(10.dp))
+        Text(
+            text = "$accountCount account${if (accountCount == 1) "" else "s"} ${if (accountCount == 1) "is" else "are"} not backed up",
+            color = FerrumColors.AmberText,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = "Export",
+            color = FerrumColors.AmberDot,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.clickable(onClick = onExport),
+        )
+        Spacer(modifier = Modifier.size(14.dp))
+        Text(
+            text = "✕",
+            color = FerrumColors.AmberDot,
+            fontSize = 14.sp,
+            modifier = Modifier
+                .clickable(onClick = onDismiss)
+                .semantics { contentDescription = "Dismiss backup reminder" },
+        )
+    }
+    Spacer(modifier = Modifier.height(12.dp))
 }
 
 @Composable

@@ -1,6 +1,7 @@
 package com.ferrum.authenticator
 
 import uniffi.ferrum_ffi.FfiParseException
+import uniffi.ferrum_ffi.FfiVaultException
 
 /**
  * Maps every [FfiParseException] variant to a distinct, specific, user-facing message (FR-AC-1:
@@ -47,5 +48,54 @@ object FfiErrorMessages {
             "This HOTP code is missing its counter value."
         is FfiParseException.InvalidCounterValue ->
             "The counter value isn't valid."
+    }
+
+    /**
+     * S5 addition: every [FfiVaultException] variant reachable from the Import screens (FR-IM-1's
+     * `.ferrumvault` import, and FR-IM-2's Google-migration import) mapped to a distinct,
+     * fixed-string, user-facing message — same non-interpolation discipline as
+     * [forParseError]'s doc comment above (I2: never echo a `v1` diagnostic payload into UI, a
+     * log, or anything else Android can retain). This is the specific requirement behind FR-IM-1's
+     * "a wrong passphrase fails without changing the vault, [and looks like one, not corruption]":
+     * [FfiVaultException.WrongPassphrase] gets its own distinct sentence rather than falling into
+     * the same message as [FfiVaultException.Tampered]/[FfiVaultException.Malformed].
+     */
+    fun forVaultError(error: FfiVaultException): String = when (error) {
+        is FfiVaultException.WrongPassphrase ->
+            "That passphrase doesn't open this file. Check it and try again."
+        is FfiVaultException.Tampered ->
+            "This file has been modified or corrupted and can't be opened."
+        is FfiVaultException.Malformed ->
+            "This isn't a valid Ferrum vault file."
+        is FfiVaultException.UnsupportedFormat ->
+            "This isn't a Ferrum vault file."
+        is FfiVaultException.UnsupportedVersion ->
+            "This file was made by a newer version of Ferrum that this app doesn't understand yet."
+        is FfiVaultException.UnsupportedCipher ->
+            "This file uses an encryption method this app doesn't support."
+        is FfiVaultException.NoPassphraseSlot ->
+            "This file wasn't protected with a passphrase, so it can't be opened this way."
+        is FfiVaultException.Kdf ->
+            "This file's passphrase couldn't be processed."
+        is FfiVaultException.InvalidKeyLength ->
+            "This file's vault key is the wrong size."
+        is FfiVaultException.Io ->
+            "This file couldn't be read."
+        is FfiVaultException.EntryNotFound ->
+            "That account couldn't be found."
+        is FfiVaultException.CodeGeneration ->
+            "A code couldn't be generated for that account."
+        is FfiVaultException.PassphraseTooShort ->
+            "Passphrase must be at least ${error.min} characters (currently ${error.got})."
+        is FfiVaultException.MigrationMalformed ->
+            "This QR code isn't a valid Google Authenticator export."
+        is FfiVaultException.MigrationWrongScheme ->
+            "This QR code isn't a Google Authenticator export."
+        is FfiVaultException.MigrationMissingData ->
+            "This QR code is missing its export data."
+        is FfiVaultException.MigrationInvalidBase64 ->
+            "This QR code's export data isn't valid."
+        is FfiVaultException.MigrationInvalidProtobuf ->
+            "This QR code's export data couldn't be read."
     }
 }

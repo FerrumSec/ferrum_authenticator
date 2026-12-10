@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Converted (not redrawn) from assets/icons/plain-list.svg (Import screen's "Plain otpauth://
+    list" row icon node, quar-design-source skill). Path points resolved from the source SVG's
+    nested group transforms into this drawable's 16x12 viewport, not approximated by eye.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="16dp"
+    android:height="12dp"
+    android:viewportWidth="16"
+    android:viewportHeight="12">
+    <path
+        android:pathData="M1,1 L15,1"
+        android:strokeColor="#6cf56a"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M1,6 L15,6"
+        android:strokeColor="#6cf56a"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M1,11 L11,11"
+        android:strokeColor="#6cf56a"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000" />
+</vector>

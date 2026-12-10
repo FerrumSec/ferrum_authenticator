@@ -63,6 +63,28 @@ class SettingsRepository(context: Context) {
     )
     val appearanceMode: AppearanceMode get() = _appearanceMode
 
+    /**
+     * FR-EX-2: unix-seconds timestamp of the last *successful* [uniffi.ferrum_ffi.VaultHandle
+     * .exportToPassphrase] call, or `null` if this device has never exported. The Export screen
+     * sets this; the Code list's backup banner and the Settings "Export backup" row both read it
+     * (the latter via `VaultHandle.hasChangedSince`, not stored here — this is purely "when did
+     * export last succeed").
+     */
+    private var _lastExportTimestamp: Long? by mutableStateOf(
+        prefs.getLong(KEY_LAST_EXPORT, NO_TIMESTAMP).takeIf { it != NO_TIMESTAMP },
+    )
+    val lastExportTimestamp: Long? get() = _lastExportTimestamp
+
+    /**
+     * FR-EX-2: unix-seconds timestamp of the last time the user dismissed the backup banner, or
+     * `null` if never dismissed. [BackupBannerPolicy] is what actually decides "reappears after
+     * 30 days" from this value — this property is just its persisted input.
+     */
+    private var _lastBannerDismissedTimestamp: Long? by mutableStateOf(
+        prefs.getLong(KEY_LAST_BANNER_DISMISSED, NO_TIMESTAMP).takeIf { it != NO_TIMESTAMP },
+    )
+    val lastBannerDismissedTimestamp: Long? get() = _lastBannerDismissedTimestamp
+
     fun setAutoLockTiming(value: AutoLockTiming) {
         _autoLockTiming = value
         prefs.edit().putString(KEY_AUTO_LOCK, value.name).apply()
@@ -83,11 +105,26 @@ class SettingsRepository(context: Context) {
         prefs.edit().putString(KEY_APPEARANCE, value.name).apply()
     }
 
+    fun setLastExportTimestamp(value: Long) {
+        _lastExportTimestamp = value
+        prefs.edit().putLong(KEY_LAST_EXPORT, value).apply()
+    }
+
+    fun setLastBannerDismissedTimestamp(value: Long) {
+        _lastBannerDismissedTimestamp = value
+        prefs.edit().putLong(KEY_LAST_BANNER_DISMISSED, value).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "ferrum_settings_prefs"
         private const val KEY_AUTO_LOCK = "auto_lock_timing"
         private const val KEY_HIDE_CODES = "hide_codes_until_tapped"
         private const val KEY_CLIPBOARD_SECONDS = "clipboard_clear_seconds"
         private const val KEY_APPEARANCE = "appearance_mode"
+        private const val KEY_LAST_EXPORT = "last_export_timestamp"
+        private const val KEY_LAST_BANNER_DISMISSED = "last_banner_dismissed_timestamp"
+
+        /** Sentinel for "never set" — `SharedPreferences.getLong` has no nullable form. */
+        private const val NO_TIMESTAMP = -1L
     }
 }

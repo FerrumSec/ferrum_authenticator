@@ -44,6 +44,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application), De
         private set
 
     /**
+     * S5: the most recently finished import, for the Import screen's "Last import" result card
+     * (`s7`'s design) to render when the user returns to it from any of the three sub-flows.
+     * `null` until the first import this session (or ever, if the process was just started).
+     */
+    var lastImportOutcome by mutableStateOf<ImportOutcome?>(null)
+        private set
+
+    fun recordImportOutcome(outcome: ImportOutcome) {
+        lastImportOutcome = outcome
+    }
+
+    /**
      * I8/FR-LK-2/FR-LK-3: `true` whenever nothing unlocked should be visible — the vault is closed
      * and the session key is wiped. `FerrumApp` observes this and forces navigation back to the
      * Lock screen the moment it flips `true`, regardless of which screen was on top.

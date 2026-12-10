@@ -48,17 +48,18 @@ import com.ferrum.authenticator.ui.theme.FerrumColors
  * row literally named "Open-source licences" with text "Source code" is a separate Source code
  * row. Both are reproduced here by their actual *text*, not their stale node names.
  *
- * Per this sprint's scope, only the SECURITY card's four settings rows are actually wired
- * (FR-ST-1: lock timing, hidden codes, clipboard expiry, appearance, "each taking effect without a
- * restart" — all four read/write [AppViewModel.settingsRepository], a `mutableStateOf`-backed
- * `SharedPreferences` wrapper, so every change recomposes immediately). The BACKUP and ABOUT
- * cards' rows are rendered for visual completeness against the real design but are deliberately
- * inert (no navigation) — Export, Import, and an About screen are out of this sprint's scope (the
- * task brief is explicit: build Lock + Settings only).
+ * Per S4's scope, only the SECURITY card's four settings rows were wired (FR-ST-1: lock timing,
+ * hidden codes, clipboard expiry, appearance, "each taking effect without a restart" — all four
+ * read/write [AppViewModel.settingsRepository], a `mutableStateOf`-backed `SharedPreferences`
+ * wrapper, so every change recomposes immediately). S5 wires the BACKUP card's two rows to the
+ * real Export/Import screens; the ABOUT card's rows stay inert (an About screen is still out of
+ * scope — S7).
  */
 @Composable
 fun SettingsScreen(
     viewModel: AppViewModel,
+    onExport: () -> Unit,
+    onImport: () -> Unit,
     onDone: () -> Unit,
 ) {
     val settings = viewModel.settingsRepository
@@ -132,11 +133,20 @@ fun SettingsScreen(
                 }
 
                 item {
+                    val lastExport = settings.lastExportTimestamp
+                    val exportStatus = if (lastExport == null) {
+                        "Not yet backed up"
+                    } else {
+                        val formatted = remember(lastExport) {
+                            java.text.SimpleDateFormat("MMM d, yyyy", java.util.Locale.getDefault())
+                                .format(java.util.Date(lastExport * 1000L))
+                        }
+                        "Last backed up $formatted"
+                    }
                     SettingsSection(title = "BACKUP") {
-                        // Inert rows — Export/Import screens are a later sprint (see class doc).
-                        SettingsRow(label = "Export backup", value = "Not yet backed up", chevron = false)
+                        SettingsRow(label = "Export backup", value = exportStatus, chevron = true, onClick = onExport)
                         SettingsDivider()
-                        SettingsRow(label = "Import", chevron = true)
+                        SettingsRow(label = "Import", chevron = true, onClick = onImport)
                     }
                 }
 

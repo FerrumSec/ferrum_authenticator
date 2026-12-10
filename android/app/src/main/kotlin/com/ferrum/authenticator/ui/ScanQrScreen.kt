@@ -175,8 +175,14 @@ fun ScanQrScreen(onBack: () -> Unit, onParsed: (FfiEntryDraft) -> Unit) {
     }
 }
 
+/**
+ * `internal`, not `private`: reused as-is by [ImportGoogleAuthScreen] (S5), which needs the exact
+ * same CameraX+ZXing pipeline for a different decode target (`otpauth-migration://` rather than
+ * `otpauth://`) — duplicating this would mean two copies of the same camera-binding code to keep
+ * in sync.
+ */
 @Composable
-private fun CameraPreviewWithAnalysis(onDecoded: (String) -> Unit) {
+internal fun CameraPreviewWithAnalysis(onDecoded: (String) -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val analyzerExecutor = remember { Executors.newSingleThreadExecutor() }

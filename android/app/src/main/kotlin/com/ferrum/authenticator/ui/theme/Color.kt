@@ -26,4 +26,15 @@ object FerrumColors {
     val Warning = Color(0xFFE0A530)
     val WarningSurface = Color(0xFF2E2612)
     val Danger = Color(0xFFE05A4D)
+
+    /**
+     * S5 addition, read from the live scene graph's "Backup banner" group on `s3` and "Warning"
+     * group on `s8` (both use the exact same amber palette) — not re-derived from [Warning]/
+     * [WarningSurface] above, which were S4's own approximation for inline validation-error text
+     * and don't match these cards' real hex values (`#ffc247`/`#ffd98a`/`#2a2110`/`#5a4515`).
+     */
+    val AmberDot = Color(0xFFFFC247)
+    val AmberText = Color(0xFFFFD98A)
+    val AmberSurface = Color(0xFF2A2110)
+    val AmberBorder = Color(0xFF5A4515)
 }
