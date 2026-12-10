@@ -81,5 +81,35 @@
 			</array>
 		</dict>
 	</array>
+	<!--
+	FR-IM-1: `FerrumVaultImportView.swift`'s `ferrumVaultContentType` has
+	always called `UTType(filenameExtension: "ferrumvault")`, intending to
+	scope its file picker to just `.ferrumvault` files — but that lookup
+	silently returns `nil` for an extension the system has never heard of,
+	so every import until now actually asked for `.data` (the broadest
+	catch-all type), not something `.ferrumvault`-specific. Declaring it
+	here as a real exported UTI is the other half of that fix: it's what
+	makes `UTType(filenameExtension:)` resolve successfully at all.
+	-->
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.ferrumsec.authenticator.ferrumvault</string>
+			<key>UTTypeDescription</key>
+			<string>Ferrum Vault</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>ferrumvault</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
 </dict>
 </plist>

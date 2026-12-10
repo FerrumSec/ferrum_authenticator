@@ -31,6 +31,15 @@ struct FerrumVaultImportView: View {
     @State private var errorMessage: String?
     @State private var isImporting = false
 
+    /// Now resolves to the real `com.ferrumsec.authenticator.ferrumvault`
+    /// type declared in `Info.plist`'s `UTExportedTypeDeclarations` —
+    /// `UTType(filenameExtension:)` used to return `nil` for this
+    /// never-registered extension and fall back to `.data` (the broadest
+    /// possible catch-all), so the picker below was never actually scoped
+    /// to `.ferrumvault` files the way its name implied. The `?? .data`
+    /// here only guards against the lookup somehow failing again (e.g. a
+    /// future Info.plist regression); it is not meant to widen the
+    /// picker's actual allowed types below on purpose.
     private var ferrumVaultContentType: UTType {
         UTType(filenameExtension: "ferrumvault") ?? .data
     }
@@ -90,7 +99,14 @@ struct FerrumVaultImportView: View {
         .navigationBarTitleDisplayMode(.inline)
         .fileImporter(
             isPresented: $showFileImporter,
-            allowedContentTypes: [ferrumVaultContentType, .data],
+            // Scoped to just `.ferrumvault` now that it's a real declared
+            // UTI (see `ferrumVaultContentType`'s own doc comment) — no
+            // `.data` alongside it; unlike `ThirdPartyImportView`'s
+            // deliberately broad `.item` (FR-IM-5's "wrong file for this
+            // row" case), a `.ferrumvault` file always has this extension
+            // since Ferrum itself names it at export time, so there's no
+            // equivalent reason to keep this one maximally permissive.
+            allowedContentTypes: [ferrumVaultContentType],
             allowsMultipleSelection: false,
             onCompletion: handleFilePicked
         )
