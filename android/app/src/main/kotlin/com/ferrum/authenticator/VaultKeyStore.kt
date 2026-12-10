@@ -70,6 +70,31 @@ import kotlinx.coroutines.suspendCancellableCoroutine
  * and then regenerate [DETECTION_KEY_ALIAS] once that passcode re-auth succeeds, re-arming
  * detection against the next enrollment change. [VAULT_KEY_ALIAS] itself is never touched by any
  * of this; it keeps unlocking exactly as it did in S2/S3.
+ *
+ * ## S4 security fix: detection vs. permission-to-regenerate are tracked separately
+ *
+ * A closing `security-invariant-reviewer` review of this sprint found a sequencing bug: the
+ * original code treated "the stale detector key was deleted" and "it's safe to regenerate it" as
+ * the same moment. They are not. [checkBiometricEnrollmentInvalidated] must delete the stale key
+ * the instant it detects invalidation (so a half-regenerated, bound-to-nothing key never lingers),
+ * but *regenerating* [DETECTION_KEY_ALIAS] — which re-arms detection and silences the forced
+ * passcode prompt — must only happen once a passcode [BiometricPrompt] has actually, successfully
+ * completed for that specific event. Without that distinction, a cancelled or failed forced
+ * prompt left no trace: the next call to [checkBiometricEnrollmentInvalidated] found no detector
+ * key, found a (possibly attacker-controlled) biometric enrolled, regenerated the key against
+ * *that* enrollment with zero memory that a passcode was ever required, and the probe against a
+ * freshly-created key trivially succeeded — reporting "no change" and letting a normal biometric
+ * prompt satisfy an attacker's own newly-enrolled fingerprint. No passcode ever required.
+ *
+ * [isEnrollmentChangePending] (persisted, not just an in-memory flag — a killed process must not
+ * reset it for free) is the fix: set the moment invalidation is detected, cleared only by
+ * [resolveEnrollmentChangePending], which [unlockVaultKey]/[unwrapVaultKey] call *after*
+ * [authenticate] returns successfully for the forced passcode-only prompt. While the flag is set,
+ * [checkBiometricEnrollmentInvalidated] reports "changed" unconditionally and
+ * [ensureDetectionKeyExists] refuses to regenerate the key — a cancelled/failed attempt leaves the
+ * system demanding the passcode on every subsequent try, exactly as before the first attempt; a
+ * legitimate user who cancels by accident just retries and succeeds on their own passcode, which
+ * is what actually clears it.
  */
 class VaultKeyStore(private val context: Context) {
 
@@ -89,6 +114,11 @@ class VaultKeyStore(private val context: Context) {
             "${KeyProperties.KEY_ALGORITHM_AES}/${KeyProperties.BLOCK_MODE_GCM}/" +
                 KeyProperties.ENCRYPTION_PADDING_NONE
         const val GCM_TAG_BITS = 128
+
+        // S4 security fix: persists [isEnrollmentChangePending] — not secret material (I2/I5 don't
+        // apply), just a boolean, same pattern as SettingsRepository's own SharedPreferences use.
+        private const val PREFS_NAME = "ferrum_vault_keystore_prefs"
+        private const val KEY_ENROLLMENT_CHANGE_PENDING = "enrollment_change_pending"
     }
 
     /** Outcome of [checkCredentialAvailability] — covers FR-LK-6. */
@@ -121,6 +151,7 @@ class VaultKeyStore(private val context: Context) {
     )
 
     private val keyStore: KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     // The *only* in-memory state this wrapper itself holds: a handle to the last Cipher released
     // by a successful BiometricPrompt authentication, kept only for the unlocked session. This is
@@ -255,11 +286,20 @@ class VaultKeyStore(private val context: Context) {
      * yet, there is nothing for FR-LK-4 to guard, and a key requiring `AUTH_BIOMETRIC_STRONG`
      * alone cannot usually even be generated on a device with no biometric enrolled.
      *
+     * S4 security fix: also refuses to generate one while [isEnrollmentChangePending] is true —
+     * regeneration is only ever allowed from [resolveEnrollmentChangePending], which runs after a
+     * passcode re-auth actually succeeds for that event. Without this guard, merely *checking*
+     * whether the detector key exists (e.g. the next [checkBiometricEnrollmentInvalidated] call
+     * after a cancelled forced prompt) would silently regenerate it against whatever enrollment
+     * happens to be current, with no memory that a passcode was ever required — exactly the
+     * bypass this fix closes. See the class doc's "S4 security fix" section.
+     *
      * Returns whether the detector key exists after this call (i.e. `true` unless no biometric is
-     * enrolled at all).
+     * enrolled at all, or an enrollment-change event is still unresolved).
      */
     fun ensureDetectionKeyExists(): Boolean {
         if (hasDetectionKey()) return true
+        if (isEnrollmentChangePending()) return false
         if (!biometricStrongAvailable()) return false
 
         return try {
@@ -310,19 +350,71 @@ class VaultKeyStore(private val context: Context) {
     }
 
     /**
+     * S4 security fix: true from the moment [checkBiometricEnrollmentInvalidated] catches a
+     * [KeyPermanentlyInvalidatedException] until a passcode re-auth for *that specific event*
+     * actually succeeds (see [resolveEnrollmentChangePending]). Persisted in `SharedPreferences`,
+     * not just an in-memory field: the forced passcode [BiometricPrompt], and a user
+     * cancelling/failing it, can span a process death, and an attacker killing the app in between
+     * must not get this reset to "resolved" for free. Not secret material (I2/I5 don't apply to a
+     * boolean flag) — see the class doc's "S4 security fix" section for the full bug this closes.
+     */
+    fun isEnrollmentChangePending(): Boolean = prefs.getBoolean(KEY_ENROLLMENT_CHANGE_PENDING, false)
+
+    /**
+     * Visible for testing: production's only caller is [checkBiometricEnrollmentInvalidated]'s
+     * `onInvalidated` lambda, right after it deletes the stale [DETECTION_KEY_ALIAS] entry. Exposed
+     * `internal` for the same reason [probeDetectionKey]/[runDetectionProbe] already are — a real
+     * [KeyPermanentlyInvalidatedException] can't be driven on an emulator, so a test wires this in
+     * as that lambda's real production side effect (not a reimplementation of it) to prove the
+     * full state transition, not just the catch logic in isolation.
+     */
+    internal fun markEnrollmentChangePending() {
+        prefs.edit().putBoolean(KEY_ENROLLMENT_CHANGE_PENDING, true).apply()
+    }
+
+    /**
+     * Call only after a forced passcode-only [BiometricPrompt] has returned a successful
+     * [BiometricPrompt.AuthenticationResult] for the event that set [isEnrollmentChangePending].
+     * Clears the flag and regenerates [DETECTION_KEY_ALIAS] against whatever biometric enrollment
+     * is current *now*, re-arming detection for the *next* change. This is the only code path
+     * allowed to do either — see the class doc's "S4 security fix" section.
+     *
+     * Visible for testing: driving a real successful [BiometricPrompt] result needs a live human
+     * tap, the same documented limitation as every other `BiometricPrompt`-adjacent call in this
+     * class — a test calls this directly to simulate "the forced passcode prompt just succeeded"
+     * and prove the recovery half of the S4 security fix.
+     */
+    internal fun resolveEnrollmentChangePending() {
+        prefs.edit().putBoolean(KEY_ENROLLMENT_CHANGE_PENDING, false).apply()
+        ensureDetectionKeyExists()
+    }
+
+    /**
      * FR-LK-4's actual check. Generates the detector key on first call (no-op if it already
      * exists, or if no biometric is enrolled at all — see [ensureDetectionKeyExists]), then runs
      * the real [probeDetectionKey] through [runDetectionProbe]. See that function's doc for why
      * the catch/recovery step is factored out separately.
+     *
+     * S4 security fix: while [isEnrollmentChangePending] is still true from an earlier,
+     * unresolved detection, this reports "changed" unconditionally without even touching
+     * [ensureDetectionKeyExists]/[probeDetectionKey] — a cancelled or failed forced prompt must
+     * not let the *next* call silently see "no detector key, current enrollment looks fine" and
+     * report "no change" again.
      */
     fun checkBiometricEnrollmentInvalidated(): Boolean {
+        if (isEnrollmentChangePending()) {
+            return true
+        }
         if (!ensureDetectionKeyExists()) {
             // No biometric enrolled right now at all — nothing to detect a change against yet.
             return false
         }
         return runDetectionProbe(
             probe = { probeDetectionKey() },
-            onInvalidated = { keyStore.deleteEntry(DETECTION_KEY_ALIAS) },
+            onInvalidated = {
+                keyStore.deleteEntry(DETECTION_KEY_ALIAS)
+                markEnrollmentChangePending()
+            },
         )
     }
 
@@ -331,9 +423,10 @@ class VaultKeyStore(private val context: Context) {
      * exists at all or from what the real [KeyStore] is doing. [probe] is called; a
      * [KeyPermanentlyInvalidatedException] — and *only* that exception, deliberately not a broad
      * catch (I5: don't mask an unrelated Keystore failure as "enrollment changed") — means
-     * [onInvalidated] runs (production: delete the stale [DETECTION_KEY_ALIAS] entry so the next
-     * [ensureDetectionKeyExists] call regenerates it against the current enrollment) and `true` is
-     * returned. This is the exact seam `TwoKeyEnrollmentDetectorInstrumentedTest` uses to prove
+     * [onInvalidated] runs (production: delete the stale [DETECTION_KEY_ALIAS] entry and mark the
+     * change pending — see [markEnrollmentChangePending]/[isEnrollmentChangePending]; regeneration
+     * only happens later, from [resolveEnrollmentChangePending], once a passcode re-auth actually
+     * succeeds) and `true` is returned. This is the exact seam `TwoKeyEnrollmentDetectorInstrumentedTest` uses to prove
      * the catch/recovery logic with an injected probe, since a real
      * `KeyPermanentlyInvalidatedException` from an actual biometric-enrollment change can't be
      * driven on an emulator without a live human tap (see that test's class doc).
@@ -348,11 +441,17 @@ class VaultKeyStore(private val context: Context) {
         }
     }
 
-    /** Test/reset use: removes the detector key without touching [VAULT_KEY_ALIAS]. */
+    /**
+     * Test/reset use: removes the detector key and clears [isEnrollmentChangePending], without
+     * touching [VAULT_KEY_ALIAS]. A full reset of this key's state, not just the Keystore entry —
+     * otherwise a prior unresolved enrollment-change event would survive this call and keep
+     * demanding a passcode even after the detector key itself is gone.
+     */
     fun deleteDetectionKey() {
         if (hasDetectionKey()) {
             keyStore.deleteEntry(DETECTION_KEY_ALIAS)
         }
+        prefs.edit().putBoolean(KEY_ENROLLMENT_CHANGE_PENDING, false).apply()
     }
 
     /**
@@ -404,8 +503,10 @@ class VaultKeyStore(private val context: Context) {
         val authenticated = authenticate(activity, cipher, enrollmentChanged, userRequestedPasscodeOnly)
         if (enrollmentChanged) {
             // The forced passcode prompt above just succeeded (authenticate() would have thrown
-            // otherwise) — re-arm detection against the enrollment that's current *now*.
-            ensureDetectionKeyExists()
+            // otherwise) — only now is it safe to resolve the pending event and re-arm detection
+            // against the enrollment that's current *now* (S4 security fix: see
+            // resolveEnrollmentChangePending's doc for why this must not happen any earlier).
+            resolveEnrollmentChangePending()
         }
         cachedUnlockedCipher = authenticated
         return authenticated
@@ -436,7 +537,9 @@ class VaultKeyStore(private val context: Context) {
 
         val authenticated = authenticate(activity, cipher, enrollmentChanged, userRequestedPasscodeOnly)
         if (enrollmentChanged) {
-            ensureDetectionKeyExists()
+            // Same S4 security fix as unlockVaultKey above: only resolve (and thus regenerate)
+            // once the forced passcode prompt has actually succeeded.
+            resolveEnrollmentChangePending()
         }
         cachedUnlockedCipher = authenticated
         return authenticated
