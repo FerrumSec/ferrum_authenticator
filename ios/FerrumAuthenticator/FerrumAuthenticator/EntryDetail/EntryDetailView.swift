@@ -9,57 +9,31 @@
 //  row), and "Delete account" with its "Deleting can lock you out of
 //  <issuer>." warning underneath.
 //
-//  CORE GAP (reported in this sprint's hand-back): `VaultHandleProtocol`
-//  has no way to (a) update an existing entry's issuer/account/note
-//  (FR-OR-3), (b) set its favorite flag or persist a new order (FR-OR-2),
-//  (c) delete an entry (FR-OR-4), or (d) read a saved entry's secret/
-//  otpauth URI back out for re-display as a QR code (FR-OR-5) —
-//  `FfiEntry` deliberately has no `secret` field (see that type's own doc
-//  comment: "a seed should cross this boundary only on add, import,
-//  export, or show-as-QR" — but no `VaultHandle` method actually
-//  implements that fourth case yet). Per this sprint's task instructions,
-//  building a local-only workaround for any of these (filtering the row
-//  out of `session.entries` to fake a delete, toggling `favorite` in a
-//  `@State` copy, etc.) was deliberately not done — none of those would
-//  survive `refreshEntries()`, a restart, or an export/import round trip,
-//  and would be actively misleading (e.g. a user believing an account was
-//  deleted when its secret is still in the vault).
-//
-//  Instead, every one of those four actions is built *up to* the missing
-//  call: Edit opens a real form (issuer/account/note, never the secret or
-//  generated code, matching FR-OR-3's own acceptance test), Delete shows
-//  the required warning and re-authenticates (FR-OR-4/FR-LK-5), the
-//  Favourite toggle attempts to persist immediately, and Show QR code
-//  re-authenticates (FR-OR-5/FR-LK-5) — and each one's final step reports
-//  `EntryDetailCoreGap`'s specific message instead of pretending to
-//  succeed. This is deliberately more work than disabling the controls
-//  outright, so the re-authentication/warning/form UX this sprint asked
-//  for is actually in place and ready the moment the core gains the
-//  needed call.
+//  Every action below is wired to the real `VaultHandle` call added this
+//  sprint (`updateEntry`/`setFavorite`/`deleteEntry`/`entryOtpauthUri`, all
+//  via `VaultSession`'s thin forwards — see that file's own "Sprint S6 —
+//  Entry detail actions" section): Edit opens a real form (issuer/account/
+//  note, never the secret or generated code, per FR-OR-3's own acceptance
+//  test) and persists on Save; Favourite toggles and persists immediately;
+//  Delete shows the required warning, re-authenticates (FR-OR-4/FR-LK-5),
+//  then actually tombstones the entry — this view's own fallback (`entry ==
+//  nil` once `listEntries()` stops returning it) pops back to the Code
+//  list, so there's no separate "pop after delete" path to keep in sync;
+//  Show QR code re-authenticates (FR-OR-5/FR-LK-5), reads the one sanctioned
+//  seed-exit URI back out, and renders it as a QR code with `CoreImage`'s
+//  `CIQRCodeGenerator` (a standard, on-device, no-new-dependency filter —
+//  the same "no third-party/cloud SDK" discipline `QRScannerView` already
+//  follows for scanning), gated further by a live screen-recording check
+//  (`EntryQrSheet` below) since iOS has no capture-blocking API, only
+//  detection.
 //
 
+import CoreImage
 import SwiftUI
+import UIKit
 
 struct EntryDetailRoute: Hashable {
     let entryID: String
-}
-
-/// The specific, user-facing explanation shown once each blocked action's
-/// own re-authentication/confirmation step has already succeeded — naming
-/// the missing capability precisely rather than a generic "not supported."
-enum EntryDetailCoreGap {
-    static let edit =
-        "Editing an account isn't available in this build yet — the vault core has no call to update "
-        + "a saved entry's issuer, account name, or note."
-    static let favorite =
-        "Marking an account as a favorite isn't available in this build yet — the vault core has no "
-        + "call to update a saved entry's favorite flag."
-    static let delete =
-        "Deleting an account isn't available in this build yet — the vault core has no call to delete "
-        + "a saved entry."
-    static let showQr =
-        "Showing this account as a QR code isn't available in this build yet — the vault core has no "
-        + "way to read a saved entry's secret back out for re-display."
 }
 
 struct EntryDetailView: View {
@@ -76,6 +50,8 @@ struct EntryDetailView: View {
     @State private var showDeleteConfirmation = false
     @State private var actionMessage: String?
     @State private var isPerformingAction = false
+    @State private var qrUri: String?
+    @State private var showQrSheet = false
 
     private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -88,14 +64,16 @@ struct EntryDetailView: View {
             if let entry {
                 content(for: entry)
             } else {
-                // Can legitimately happen once delete exists and this
-                // screen is still on screen when it runs; today it would
-                // only mean the entry vanished from under this screen some
-                // other way (e.g. a fresh import's merge rules touching
-                // the same id) — either way, pop rather than show a blank
-                // detail screen for an id that no longer resolves.
+                // Reached once `listEntries()` stops returning this id —
+                // either this screen's own successful delete (see
+                // `confirmDelete()` below, which doesn't pop manually and
+                // relies on exactly this branch firing instead) or some
+                // other way the entry vanished from under this screen
+                // (e.g. a fresh import's merge rules touching the same
+                // id). Either way, pop rather than show a blank detail
+                // screen for an id that no longer resolves.
                 ProgressView()
-                    .onAppear { path.removeLast() }
+                    .onAppear { if !path.isEmpty { path.removeLast() } }
             }
         }
         .background(FerrumTheme.background.ignoresSafeArea())
@@ -111,7 +89,7 @@ struct EntryDetailView: View {
                     showEditSheet = true
                 }
                 .foregroundStyle(FerrumTheme.accent)
-                .accessibilityHint("Edit isn't available in this build yet.")
+                .disabled(entry == nil)
             }
         }
         .onAppear(perform: refreshCode)
@@ -121,10 +99,13 @@ struct EntryDetailView: View {
         }
         .sheet(isPresented: $showEditSheet) {
             if let entry {
-                EntryEditSheet(entry: entry) { message in
-                    showEditSheet = false
-                    actionMessage = message
-                }
+                EntryEditSheet(entry: entry)
+                    .environmentObject(session)
+            }
+        }
+        .sheet(isPresented: $showQrSheet, onDismiss: { qrUri = nil }) {
+            if let qrUri, let entry {
+                EntryQrSheet(uri: qrUri, title: displayTitle(entry))
             }
         }
         .alert(
@@ -271,14 +252,13 @@ struct EntryDetailView: View {
                 "",
                 isOn: Binding(
                     get: { entry.favorite },
-                    set: { _ in toggleFavorite(entry) }
+                    set: { newValue in toggleFavorite(entry, favorite: newValue) }
                 )
             )
             .labelsHidden()
             .tint(FerrumTheme.accent)
             .disabled(isPerformingAction)
             .accessibilityLabel("Favourite")
-            .accessibilityHint("Not available in this build yet.")
         }
         .padding(16)
     }
@@ -288,7 +268,7 @@ struct EntryDetailView: View {
     private func advancedCard(_ entry: FfiEntry) -> some View {
         VStack(spacing: 0) {
             Button {
-                showQrTapped()
+                showQrTapped(entry)
             } label: {
                 HStack {
                     Text("Show QR code")
@@ -300,7 +280,7 @@ struct EntryDetailView: View {
                 .padding(16)
             }
             .buttonStyle(.plain)
-            .accessibilityHint("Not available in this build yet.")
+            .disabled(isPerformingAction)
 
             Divider().overlay(FerrumTheme.cardStroke)
             detailRow(label: "Parameters", value: parametersDisplay(entry))
@@ -356,23 +336,40 @@ struct EntryDetailView: View {
         }
     }
 
-    /// FR-OR-2: attempts to persist the toggle immediately (no local-only
-    /// state — see file header). Reports `EntryDetailCoreGap.favorite`
-    /// since `VaultHandleProtocol` has no call that could make this stick.
-    private func toggleFavorite(_ entry: FfiEntry) {
-        actionMessage = EntryDetailCoreGap.favorite
+    /// FR-OR-2: persists the toggle immediately via `VaultSession
+    /// .setFavorite`. `entry.favorite` itself always reflects
+    /// `session.entries`' latest value (see the `Binding`'s `get` above),
+    /// so a successful call needs no local `@State` mirror — the next
+    /// `refreshEntries()` inside `setFavorite` already updates it.
+    private func toggleFavorite(_ entry: FfiEntry, favorite: Bool) {
+        isPerformingAction = true
+        actionMessage = nil
+        do {
+            try session.setFavorite(id: entry.id, favorite: favorite)
+        } catch {
+            actionMessage = VaultSessionError.from(error).message
+        }
+        isPerformingAction = false
     }
 
-    /// FR-OR-5/FR-LK-5: re-authenticates first, same as Export/Show-QR
-    /// elsewhere in this shell, then reports the gap — a saved entry's
-    /// secret never reaches this screen to begin with (see file header),
-    /// so there's nothing to actually encode into a QR image yet.
-    private func showQrTapped() {
+    /// FR-OR-5/FR-LK-5: re-authenticates first (same action-scoped gate as
+    /// Export/Show-QR elsewhere in this shell), then reads the one
+    /// sanctioned seed-exit URI back out and hands it to `EntryQrSheet` to
+    /// render — `qrUri` is cleared again as soon as that sheet is
+    /// dismissed (invariant I2: no incidental caching beyond what's needed
+    /// to render the one QR image this action asked for).
+    private func showQrTapped(_ entry: FfiEntry) {
         isPerformingAction = true
+        actionMessage = nil
         Task {
             do {
-                try await session.withFreshAuthentication(reason: "Confirm it's you to show this account as a QR code") {}
-                actionMessage = EntryDetailCoreGap.showQr
+                let uri = try await session.withFreshAuthentication(
+                    reason: "Confirm it's you to show this account as a QR code"
+                ) {
+                    try session.entryOtpauthUri(id: entry.id)
+                }
+                qrUri = uri
+                showQrSheet = true
             } catch {
                 actionMessage = VaultSessionError.from(error).message
             }
@@ -381,15 +378,22 @@ struct EntryDetailView: View {
     }
 
     /// FR-OR-4/FR-LK-5: the warning alert above already ran; this
-    /// re-authenticates (same action-scoped gate as Export/Show-QR) before
-    /// reporting the gap — delete must not happen without re-auth even
-    /// though it can't actually happen at all yet.
+    /// re-authenticates (same action-scoped gate as Export/Show-QR) and
+    /// then actually tombstones the entry. No manual pop here — once
+    /// `deleteEntry` refreshes `session.entries`, this view's own `entry ==
+    /// nil` branch (see `body` above) fires and pops for us, which also
+    /// covers the entry disappearing for any other reason consistently.
     private func confirmDelete() {
+        guard let entry else { return }
         isPerformingAction = true
+        actionMessage = nil
         Task {
             do {
-                try await session.withFreshAuthentication(reason: "Confirm it's you to delete this account") {}
-                actionMessage = EntryDetailCoreGap.delete
+                try await session.withFreshAuthentication(
+                    reason: "Confirm it's you to delete this account"
+                ) {
+                    try session.deleteEntry(id: entry.id)
+                }
             } catch {
                 actionMessage = VaultSessionError.from(error).message
             }
@@ -406,27 +410,31 @@ struct EntryDetailView: View {
 }
 
 /// FR-OR-3's edit form: issuer, account, note — never the secret or the
-/// generated code, matching the acceptance test literally. Attempts to
-/// save immediately on submit and reports `EntryDetailCoreGap.edit`, since
-/// `VaultHandleProtocol` has no update call yet (see `EntryDetailView`'s
-/// header) — built as a real form rather than a disabled link so the
-/// field layout/validation shape is ready the moment that call exists.
+/// generated code, matching the acceptance test literally. Saves via
+/// `VaultSession.updateEntry` on submit; a failure keeps the sheet open
+/// with an inline error rather than dismissing on top of a save that
+/// didn't happen.
 private struct EntryEditSheet: View {
     let entry: FfiEntry
-    let onFinished: (String) -> Void
 
+    @EnvironmentObject private var session: VaultSession
     @Environment(\.dismiss) private var dismiss
 
     @State private var issuer: String
     @State private var account: String
     @State private var note: String
+    @State private var errorMessage: String?
+    @State private var isSaving = false
 
-    init(entry: FfiEntry, onFinished: @escaping (String) -> Void) {
+    init(entry: FfiEntry) {
         self.entry = entry
-        self.onFinished = onFinished
         _issuer = State(initialValue: entry.issuer ?? "")
         _account = State(initialValue: entry.account)
         _note = State(initialValue: entry.note ?? "")
+    }
+
+    private var trimmedAccount: String {
+        account.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     var body: some View {
@@ -441,6 +449,12 @@ private struct EntryEditSheet: View {
                 Section("Note") {
                     TextField("Note", text: $note, axis: .vertical)
                 }
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .foregroundStyle(FerrumTheme.warningText)
+                    }
+                }
                 Section {
                     Text("The secret key and generated code are never changed here.")
                         .font(.footnote)
@@ -454,11 +468,141 @@ private struct EntryEditSheet: View {
                     Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Save") { onFinished(EntryDetailCoreGap.edit) }
+                    Button("Save") { save() }
                         .font(.body.weight(.semibold))
+                        .disabled(isSaving || trimmedAccount.isEmpty)
                 }
             }
         }
+    }
+
+    private func save() {
+        isSaving = true
+        errorMessage = nil
+        do {
+            try session.updateEntry(
+                id: entry.id,
+                issuer: issuer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : issuer,
+                account: account,
+                note: note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : note
+            )
+            isSaving = false
+            dismiss()
+        } catch {
+            isSaving = false
+            errorMessage = VaultSessionError.from(error).message
+        }
+    }
+}
+
+/// Renders one entry's `otpauth://` URI (read back via the FR-OR-5/I2
+/// sanctioned exit, re-authenticated by the caller before this sheet is
+/// ever shown) as a QR code, using `CoreImage`'s own `CIQRCodeGenerator`
+/// filter — the system's on-device generator, matching `QRScannerView`'s
+/// own "no third-party/cloud SDK" discipline for the scanning side (I1/I6).
+///
+/// iOS has no API to block screen recording/mirroring, only to detect it
+/// (`UIScreen.main.isCaptured` / `.capturedDidChangeNotification` — see
+/// `ios-platform-security`). This screen is the one place in the shell
+/// that specifically reacts to that: while a recording/mirror is active,
+/// the QR image is replaced with an explicit warning instead of staying on
+/// screen, and it reappears automatically once the recording stops. This
+/// is detection-and-react, not prevention — the warning says so rather
+/// than implying iOS blocked the capture.
+private struct EntryQrSheet: View {
+    let uri: String
+    let title: String
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var isScreenCaptured = UIScreen.main.isCaptured
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 20) {
+                Text(title)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(FerrumTheme.titleText)
+
+                if isScreenCaptured {
+                    screenRecordingWarning
+                } else if let image = QRCodeImage.image(for: uri) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .interpolation(.none)
+                        .scaledToFit()
+                        .frame(width: 220, height: 220)
+                        .padding(16)
+                        .background(Color.white, in: RoundedRectangle(cornerRadius: 16))
+                        .accessibilityLabel("QR code for \(title). Scan it with another authenticator app to add this account there.")
+                } else {
+                    Text("Ferrum couldn't generate a QR code for this account.")
+                        .foregroundStyle(FerrumTheme.warningText)
+                }
+
+                Text("Anyone who scans this code can generate codes for this account. Keep it private.")
+                    .font(.footnote)
+                    .foregroundStyle(FerrumTheme.secondaryText)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+
+                Spacer()
+            }
+            .padding(.top, 24)
+            .background(FerrumTheme.background.ignoresSafeArea())
+            .navigationTitle("Account QR code")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Done") { dismiss() }
+                        .foregroundStyle(FerrumTheme.accent)
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIScreen.capturedDidChangeNotification)) { _ in
+                isScreenCaptured = UIScreen.main.isCaptured
+            }
+        }
+    }
+
+    private var screenRecordingWarning: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(FerrumTheme.warningText)
+                .font(.title2)
+            Text("Screen recording detected")
+                .font(.headline)
+                .foregroundStyle(FerrumTheme.warningText)
+            Text("This QR code is hidden while your screen is being recorded or mirrored. Stop recording or mirroring to view it.")
+                .font(.footnote)
+                .foregroundStyle(FerrumTheme.warningText)
+                .multilineTextAlignment(.center)
+        }
+        .padding(20)
+        .frame(width: 220, height: 220)
+        .background(FerrumTheme.warningBackground, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(FerrumTheme.warningBorder, lineWidth: 1))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A pure, stateless QR-image generator over `CoreImage`'s system
+/// `CIQRCodeGenerator` filter — not nested inside `EntryQrSheet` so it's
+/// independently testable (`@testable import` only reaches `internal`
+/// declarations, not `private` ones scoped to a different type).
+enum QRCodeImage {
+    static func image(for string: String, scale: CGFloat = 10) -> UIImage? {
+        guard let data = string.data(using: .utf8),
+              let filter = CIFilter(name: "CIQRCodeGenerator")
+        else { return nil }
+
+        filter.setValue(data, forKey: "inputMessage")
+        filter.setValue("Q", forKey: "inputCorrectionLevel")
+
+        guard let outputImage = filter.outputImage else { return nil }
+        let transformed = outputImage.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+
+        let context = CIContext()
+        guard let cgImage = context.createCGImage(transformed, from: transformed.extent) else { return nil }
+        return UIImage(cgImage: cgImage)
     }
 }
 

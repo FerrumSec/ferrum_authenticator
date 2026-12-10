@@ -361,4 +361,84 @@ final class VaultSession: ObservableObject {
         guard let handle else { return FfiCxfExportResult(data: Data(), exported: 0, skippedHotp: 0) }
         return handle.exportCxf()
     }
+
+    // MARK: Sprint S6 — Entry detail actions (FR-OR-2 through FR-OR-5,
+    // FR-AC-6)
+    //
+    // Same thin-forward-and-refresh shape as every other `VaultHandle` call
+    // above — `VaultSession` stays the one place in the shell holding the
+    // handle, and `EntryDetailView`/`CodeListView`/`ConfirmEntryView` go
+    // through it rather than reaching for a handle of their own.
+    // `updateEntry`/`setFavorite`/`deleteEntry`/`reorder` all mutate the
+    // vault, so each refreshes `entries` on success, same as `addEntry`;
+    // `entryOtpauthUri` and `findDuplicate` are read-only and don't.
+
+    /// FR-OR-3: updates issuer/account/note on an existing entry. Never
+    /// touches the secret, algorithm, digits, or period/counter —
+    /// `VaultHandle.updateEntry`'s own signature has no parameter for any
+    /// of those (see that method's doc comment), so there is nothing here
+    /// that could accidentally pass one through either.
+    @discardableResult
+    func updateEntry(id: String, issuer: String?, account: String, note: String?) throws -> FfiEntry {
+        guard let handle else { throw VaultSessionError.notUnlocked }
+        let entry = try handle.updateEntry(id: id, issuer: issuer, account: account, note: note)
+        refreshEntries()
+        return entry
+    }
+
+    /// FR-OR-2: toggles an entry's favorite flag. `refreshEntries()` below
+    /// calls `listEntries()`, which re-derives the favorites-first display
+    /// order itself — this session never re-sorts `entries` on its own.
+    @discardableResult
+    func setFavorite(id: String, favorite: Bool) throws -> FfiEntry {
+        guard let handle else { throw VaultSessionError.notUnlocked }
+        let entry = try handle.setFavorite(id: id, favorite: favorite)
+        refreshEntries()
+        return entry
+    }
+
+    /// FR-OR-2: persists a new display order for the ids in `orderedIds`.
+    /// Sending the full list of every currently-visible id is always a
+    /// safe call — an id omitted from `orderedIds` simply keeps its
+    /// existing `sort`, per `VaultHandle.reorder`'s own doc comment, so a
+    /// caller reordering only part of the list (e.g. a search-filtered
+    /// subset) doesn't corrupt the rest.
+    func reorder(orderedIds: [String]) throws {
+        guard let handle else { throw VaultSessionError.notUnlocked }
+        try handle.reorder(orderedIds: orderedIds)
+        refreshEntries()
+    }
+
+    /// FR-OR-4: tombstones an entry. The caller (`EntryDetailView`) is
+    /// responsible for the "can lock you out" warning and the FR-LK-5
+    /// re-authentication gate *before* calling this, exactly as
+    /// `exportToPassphrase` already documents for itself — this method
+    /// itself does not re-authenticate.
+    func deleteEntry(id: String) throws {
+        guard let handle else { throw VaultSessionError.notUnlocked }
+        try handle.deleteEntry(id: id)
+        refreshEntries()
+    }
+
+    /// FR-OR-5/I2: the fourth sanctioned seed-exit path (alongside add,
+    /// import, export). **The caller must already have re-authenticated
+    /// (FR-LK-5) before calling this** — this method itself does not,
+    /// matching `VaultHandle.entryOtpauthUri`'s own doc comment exactly
+    /// (the same shell/core split `exportToPassphrase` already has). The
+    /// returned URI is read-only here and this method never refreshes
+    /// `entries` or caches the result anywhere beyond returning it.
+    func entryOtpauthUri(id: String) throws -> String {
+        guard let handle else { throw VaultSessionError.notUnlocked }
+        return try handle.entryOtpauthUri(id: id)
+    }
+
+    /// FR-AC-6: checks whether `draft` matches an entry already in this
+    /// vault (secret + issuer + account, entirely compared inside Rust —
+    /// see `VaultHandle.findDuplicate`'s own doc comment). Returns `nil`
+    /// when `handle` is unavailable, same as a vault with no matching
+    /// entry — there's nothing to warn about either way.
+    func findDuplicate(draft: FfiEntryDraft) -> FfiEntry? {
+        guard let handle else { return nil }
+        return handle.findDuplicate(draft: draft)
+    }
 }

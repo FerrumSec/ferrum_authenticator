@@ -61,4 +61,24 @@ final class EntrySearchTests: XCTestCase {
         ]
         XCTAssertEqual(EntrySearch.filter(entries, query: "git").map(\.id), ["1"])
     }
+
+    /// Sprint S6, FR-OR-2: `CodeListView` must render exactly the order
+    /// `VaultHandle.listEntries()` hands back (favorites first, then
+    /// ascending `sort`) rather than re-deriving its own — this feeds
+    /// `EntrySearch.filter` an order that deliberately contradicts a naive
+    /// "alphabetical" or "favorite flag true/false" re-sort (id "3", not a
+    /// favorite and created last, is nonetheless first; id "1", a
+    /// favorite created first, is last) and asserts the filtered output
+    /// keeps that exact order. See `EntryOrderingTests` for the same
+    /// property proven against the real core's own `listEntries`/
+    /// `setFavorite`/`reorder`.
+    func testPreservesTheInputOrderRatherThanReSortingIt() {
+        let entries = [
+            entry(id: "3", issuer: "Zeta", account: "z-account"),
+            entry(id: "2", issuer: "Mid", account: "m-account"),
+            entry(id: "1", issuer: "Alpha", account: "a-account"),
+        ]
+        XCTAssertEqual(EntrySearch.filter(entries, query: "").map(\.id), ["3", "2", "1"])
+        XCTAssertEqual(EntrySearch.filter(entries, query: "account").map(\.id), ["3", "2", "1"])
+    }
 }

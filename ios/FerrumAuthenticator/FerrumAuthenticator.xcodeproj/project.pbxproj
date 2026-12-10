@@ -73,6 +73,9 @@
 		CFE1F09D0ECD4EF0894047D8 /* ImportSummaryTextTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E791DEA9F1EF4F93BA111138 /* ImportSummaryTextTests.swift */; };
 		F738215A967D4B6F9C0C14B4 /* BackupReminderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8C25DDEDD364F418A4EC565 /* BackupReminderTests.swift */; };
 		A5FEFEEFE76149AC9B58E23F /* ExportImportRoundTripTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2282A03071E5434B805A8455 /* ExportImportRoundTripTests.swift */; };
+		DB436E01364E5A04F1777768 /* EntryDetailActionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EAA59269704D0D099FA04CF /* EntryDetailActionsTests.swift */; };
+		F52C059F665D9F35AECA76F8 /* EntryOrderingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E15AF899B72A5E86F2FB1ED /* EntryOrderingTests.swift */; };
+		C510B2A6BE77AFF6F2EA8FF5 /* QRCodeImageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2455C6608341911AB3E2F3B9 /* QRCodeImageTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -157,6 +160,9 @@
 		E791DEA9F1EF4F93BA111138 /* ImportSummaryTextTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportSummaryTextTests.swift; sourceTree = "<group>"; };
 		B8C25DDEDD364F418A4EC565 /* BackupReminderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupReminderTests.swift; sourceTree = "<group>"; };
 		2282A03071E5434B805A8455 /* ExportImportRoundTripTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportImportRoundTripTests.swift; sourceTree = "<group>"; };
+		2EAA59269704D0D099FA04CF /* EntryDetailActionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntryDetailActionsTests.swift; sourceTree = "<group>"; };
+		9E15AF899B72A5E86F2FB1ED /* EntryOrderingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntryOrderingTests.swift; sourceTree = "<group>"; };
+		2455C6608341911AB3E2F3B9 /* QRCodeImageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRCodeImageTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -272,6 +278,9 @@
 					57C6947E297E3E8704AF5CA8 /* VaultFileErrorMessageTests.swift */,
 					AB4F86F63487257255C3E2DD /* DeepLinkCoordinatorTests.swift */,
 					D502C38D9ED2B52ED4ADA8B8 /* ThirdPartyImportRoundTripTests.swift */,
+					2EAA59269704D0D099FA04CF /* EntryDetailActionsTests.swift */,
+					9E15AF899B72A5E86F2FB1ED /* EntryOrderingTests.swift */,
+					2455C6608341911AB3E2F3B9 /* QRCodeImageTests.swift */,
 			);
 			path = FerrumAuthenticatorTests;
 			sourceTree = "<group>";
@@ -457,6 +466,9 @@
 				6053B5D3C85A18F9EFC2559C /* VaultFileErrorMessageTests.swift in Sources */,
 				90EEC24BD28E5C524D62E2FC /* DeepLinkCoordinatorTests.swift in Sources */,
 				6244CFBF701BDFD9C3C90A3A /* ThirdPartyImportRoundTripTests.swift in Sources */,
+				DB436E01364E5A04F1777768 /* EntryDetailActionsTests.swift in Sources */,
+				F52C059F665D9F35AECA76F8 /* EntryOrderingTests.swift in Sources */,
+				C510B2A6BE77AFF6F2EA8FF5 /* QRCodeImageTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -16,16 +16,30 @@
 //
 //  Sprint S6: adds the live `s3_search` field (FR-OR-1 — a pure in-memory
 //  filter, `EntrySearch`, over `session.entries`; no core call) and routes
-//  a tap on a row to `EntryDetailView` (FR-OR-2 through FR-OR-5's new
-//  screen — see that file's own header for which of its affordances are
-//  actually live this sprint vs. blocked on a missing core call). Also
-//  consumes `DeepLinkCoordinator`'s pending draft/error (FR-AC-7): once
-//  this view is on screen (i.e. the vault is unlocked), a tapped
+//  a tap on a row to `EntryDetailView` (FR-OR-2 through FR-OR-5's screen).
+//  Also consumes `DeepLinkCoordinator`'s pending draft/error (FR-AC-7):
+//  once this view is on screen (i.e. the vault is unlocked), a tapped
 //  `otpauth://` link from another app pushes the exact same
 //  `AddAccountRoute.confirm` destination a QR scan does.
 //
+//  FR-OR-2's drag-to-reorder: `VaultHandle.listEntries()` (via
+//  `VaultSession.entries`) already returns entries favorites-first, sorted
+//  ascending by `sort` — this view renders that order as-is and never
+//  re-sorts it itself (`displayOrder` below only *filters* via
+//  `EntrySearch`, exactly like the `filteredEntries` property it replaces
+//  did; see `EntrySearchTests.testPreservesTheInputOrderRatherThanReSortingIt`
+//  and `EntryOrderingTests` for round-trip proof against the real core).
+//  A drag moves rows only inside `displayOrder`, a local mirror kept in
+//  sync with `session.entries`/`searchQuery`; dropping commits the
+//  resulting order with `VaultSession.reorder(orderedIds:)`, sending every
+//  currently-visible id (always a safe call — `VaultHandle.reorder` leaves
+//  any id it isn't given untouched) and then re-syncing from whatever
+//  `session.entries` comes back as, not from the dragged-to state, so a
+//  rejected reorder visibly reverts rather than sticking around as a lie.
+//
 
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct CodeListView: View {
     @EnvironmentObject private var session: VaultSession
@@ -38,6 +52,8 @@ struct CodeListView: View {
     @State private var now = Date()
     @State private var searchQuery = ""
     @State private var deepLinkErrorMessage: String?
+    @State private var displayOrder: [FfiEntry] = []
+    @State private var draggedEntryID: String?
 
     private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -52,7 +68,7 @@ struct CodeListView: View {
                         if showBackupBanner {
                             backupReminderBanner
                         }
-                        if filteredEntries.isEmpty {
+                        if displayOrder.isEmpty {
                             noSearchResultsState
                         } else {
                             entryList
@@ -110,11 +126,16 @@ struct CodeListView: View {
         }
         .onAppear {
             session.refreshEntries()
+            syncDisplayOrder()
             refreshCodes()
             consumePendingDeepLink()
         }
         .onChange(of: session.entries) { _, _ in
+            syncDisplayOrder()
             refreshCodes()
+        }
+        .onChange(of: searchQuery) { _, _ in
+            syncDisplayOrder()
         }
         .onReceive(ticker) { date in
             now = date
@@ -145,14 +166,39 @@ struct CodeListView: View {
         }
     }
 
-    /// FR-OR-1: `session.entries` filtered by `searchQuery`, in-memory
-    /// only — see `EntrySearch`'s own header for why this needs no core
-    /// call. Entries already come back from `VaultHandle.listEntries`
-    /// ordered by their stored `sort`/`favorite` fields; this only removes
-    /// rows, it never reorders what's left (reordering is FR-OR-2, blocked
-    /// on a missing core call — see `EntryDetailView`'s header).
-    private var filteredEntries: [FfiEntry] {
-        EntrySearch.filter(session.entries, query: searchQuery)
+    /// FR-OR-1/FR-OR-2: `session.entries` filtered by `searchQuery`,
+    /// in-memory only — see `EntrySearch`'s own header for why this needs
+    /// no core call. `EntrySearch.filter` only removes rows; it never
+    /// reorders what's left, so this preserves `listEntries()`'s own
+    /// favorites-first/sort-ascending order exactly (this file's own
+    /// header note on trusting that order, and `EntryOrderingTests` for
+    /// the round-trip proof).
+    ///
+    /// `displayOrder` is this value's mutable mirror — the single source
+    /// `entryList` actually renders from, so a drag can reorder it locally
+    /// before `VaultSession.reorder(orderedIds:)` commits anything. Synced
+    /// whenever `session.entries` or `searchQuery` changes (see `body`'s
+    /// `.onChange` handlers) rather than recomputed as a plain computed
+    /// property, which a drag-in-progress would otherwise fight.
+    private func syncDisplayOrder() {
+        displayOrder = EntrySearch.filter(session.entries, query: searchQuery)
+    }
+
+    /// FR-OR-2: persists `displayOrder`'s current id order via
+    /// `VaultSession.reorder`, then re-syncs from whatever
+    /// `session.entries` actually comes back as (not from `displayOrder`
+    /// itself) — a rejected reorder reverts visibly instead of leaving a
+    /// local order the core never agreed to.
+    private func commitReorder() {
+        let orderedIds = displayOrder.map(\.id)
+        do {
+            try session.reorder(orderedIds: orderedIds)
+        } catch {
+            // `session.entries` didn't change, so the `.onChange` above
+            // won't fire on its own — resync explicitly to drop the
+            // rejected local reordering.
+            syncDisplayOrder()
+        }
     }
 
     private var searchField: some View {
@@ -196,7 +242,7 @@ struct CodeListView: View {
     private var entryList: some View {
         ScrollView {
             LazyVStack(spacing: 10) {
-                ForEach(filteredEntries, id: \.id) { entry in
+                ForEach(displayOrder, id: \.id) { entry in
                     let code = codesByEntryID[entry.id]
                     CodeRowView(
                         entry: entry,
@@ -212,6 +258,23 @@ struct CodeListView: View {
                         onShowDetail: {
                             path.append(EntryDetailRoute(entryID: entry.id))
                         }
+                    )
+                    // FR-OR-2: drag-to-reorder. `onDrag` starts a drag
+                    // carrying just this row's id; `onDrop`'s delegate
+                    // reorders `displayOrder` live as the drag crosses
+                    // other rows, then commits on release.
+                    .onDrag {
+                        draggedEntryID = entry.id
+                        return NSItemProvider(object: entry.id as NSString)
+                    }
+                    .onDrop(
+                        of: [.text],
+                        delegate: EntryReorderDropDelegate(
+                            targetEntry: entry,
+                            displayOrder: $displayOrder,
+                            draggedEntryID: $draggedEntryID,
+                            onDropCompleted: commitReorder
+                        )
                     )
                 }
             }
@@ -359,6 +422,44 @@ struct CodeListView: View {
         guard entry.otpType == .totp, let code else { return nil }
         let remaining = Int(code.validUntil) - Int(now.timeIntervalSince1970)
         return max(0, remaining)
+    }
+}
+
+/// FR-OR-2's drag-to-reorder delegate: moves `displayOrder` live while the
+/// drag is over a different row (`dropEntered`), then reports the final
+/// order back to the caller on release (`performDrop`) so `CodeListView`
+/// can commit it via `VaultSession.reorder` — this type does not call the
+/// core itself, keeping all FFI access inside `CodeListView`/`VaultSession`.
+private struct EntryReorderDropDelegate: DropDelegate {
+    let targetEntry: FfiEntry
+    @Binding var displayOrder: [FfiEntry]
+    @Binding var draggedEntryID: String?
+    let onDropCompleted: () -> Void
+
+    func dropEntered(info: DropInfo) {
+        guard let draggedEntryID,
+              draggedEntryID != targetEntry.id,
+              let fromIndex = displayOrder.firstIndex(where: { $0.id == draggedEntryID }),
+              let toIndex = displayOrder.firstIndex(where: { $0.id == targetEntry.id }),
+              fromIndex != toIndex
+        else { return }
+
+        withAnimation(.default) {
+            displayOrder.move(
+                fromOffsets: IndexSet(integer: fromIndex),
+                toOffset: toIndex > fromIndex ? toIndex + 1 : toIndex
+            )
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        draggedEntryID = nil
+        onDropCompleted()
+        return true
     }
 }
 

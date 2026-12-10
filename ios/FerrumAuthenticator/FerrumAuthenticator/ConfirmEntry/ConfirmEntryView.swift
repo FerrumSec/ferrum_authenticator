@@ -24,6 +24,17 @@
 //  border is `#1f2833` in the live design, not a translucent tint of
 //  `secondaryText`.
 //
+//  Sprint S6, FR-AC-6: both routes that reach this screen (a QR scan via
+//  `AddAccountView`, and an `otpauth://` link from another app via
+//  `DeepLinkCoordinator`) funnel through here before anything is saved, so
+//  this is the one place duplicate detection needs wiring. `Save account`
+//  first calls `VaultSession.findDuplicate` (entirely a Rust-side
+//  secret+issuer+account comparison, invariant I3 — this view never
+//  compares secrets itself); on a match it shows "Keep both"/"Cancel"
+//  instead of silently adding a second copy or silently refusing to add
+//  one. "Keep both" runs the exact same `addEntry` call a non-duplicate
+//  save does.
+//
 
 import SwiftUI
 
@@ -36,6 +47,8 @@ struct ConfirmEntryView: View {
     @State private var previewCode: String?
     @State private var saveErrorMessage: String?
     @State private var isSaving = false
+    @State private var duplicateEntry: FfiEntry?
+    @State private var showDuplicateConfirmation = false
 
     private let previewTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -97,6 +110,28 @@ struct ConfirmEntryView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear(perform: refreshPreview)
         .onReceive(previewTimer) { _ in refreshPreview() }
+        .alert(
+            "You may already have this account",
+            isPresented: $showDuplicateConfirmation
+        ) {
+            Button("Cancel", role: .cancel) {
+                duplicateEntry = nil
+            }
+            Button("Keep both") {
+                duplicateEntry = nil
+                performSave()
+            }
+        } message: {
+            Text("An account that looks the same \u{2014} \(duplicateDisplayName) \u{2014} is already in your vault. Add this one as well?")
+        }
+    }
+
+    /// FR-AC-6: the existing entry `findDuplicate` matched, shown by
+    /// issuer/account only — `FfiEntry` has no `secret` field at all, so
+    /// there is nothing sensitive in this label even in principle.
+    private var duplicateDisplayName: String {
+        guard let duplicateEntry else { return "" }
+        return duplicateEntry.issuer?.isEmpty == false ? duplicateEntry.issuer! : duplicateEntry.account
     }
 
     private var header: some View {
@@ -168,7 +203,23 @@ struct ConfirmEntryView: View {
         previewCode = try? generate(params: params, unixTime: now).code
     }
 
+    /// FR-AC-6: checks for a duplicate before anything is written. A
+    /// match pauses here and shows the Keep both/Cancel alert instead of
+    /// calling `performSave()` directly — the check itself is synchronous
+    /// and local (no FFI round trip slower than the rest of this screen's
+    /// already-synchronous `addEntry` call), so there's no separate
+    /// loading state for it.
     private func save() {
+        saveErrorMessage = nil
+        if let duplicate = session.findDuplicate(draft: draft) {
+            duplicateEntry = duplicate
+            showDuplicateConfirmation = true
+            return
+        }
+        performSave()
+    }
+
+    private func performSave() {
         isSaving = true
         saveErrorMessage = nil
         do {
