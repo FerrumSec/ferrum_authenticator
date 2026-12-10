@@ -348,6 +348,11 @@ RustBuffer uniffi_ferrum_ffi_fn_method_vaulthandle_import_twofas(uint64_t ptr, R
 RustBuffer uniffi_ferrum_ffi_fn_method_vaulthandle_list_entries(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_NEXT_CODE
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_NEXT_CODE
+RustBuffer uniffi_ferrum_ffi_fn_method_vaulthandle_next_code(uint64_t ptr, RustBuffer entry_id, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_REORDER
 #define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_REORDER
 void uniffi_ferrum_ffi_fn_method_vaulthandle_reorder(uint64_t ptr, RustBuffer ordered_ids, RustCallStatus *_Nonnull out_status
@@ -784,6 +789,12 @@ uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_import_twofas(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_LIST_ENTRIES
 #define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_LIST_ENTRIES
 uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_list_entries(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_NEXT_CODE
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_NEXT_CODE
+uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_next_code(void
     
 );
 #endif

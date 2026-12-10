@@ -834,6 +834,21 @@ public protocol VaultHandleProtocol: AnyObject, Sendable {
     func listEntries()  -> [FfiEntry]
     
     /**
+     * Generates the code for the TOTP period immediately *after* the
+     * current one (FR-CD-4: "show the next code, labelled, during the
+     * last five seconds of a TOTP period"), using the system time plus
+     * one period.
+     *
+     * TOTP-only: an HOTP code has no "next" value without incrementing
+     * (and persisting) its counter, which is a different, mutating
+     * action this read-only preview must not perform — calling this on
+     * an HOTP entry returns [`FfiVaultError::NotApplicableForHotp`]
+     * rather than silently returning a counter-advanced code the shell
+     * never asked to commit.
+     */
+    func nextCode(entryId: String) throws  -> FfiCode
+    
+    /**
      * Persists a new display order for the live entries named in
      * `ordered_ids` (FR-OR-2): the entry with id `ordered_ids[0]` gets
      * `sort = 0`, `ordered_ids[1]` gets `sort = 1`, and so on, bumping each
@@ -1285,6 +1300,29 @@ open func listEntries() -> [FfiEntry]  {
         uniffiCallStatus in
     uniffi_ferrum_ffi_fn_method_vaulthandle_list_entries(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Generates the code for the TOTP period immediately *after* the
+     * current one (FR-CD-4: "show the next code, labelled, during the
+     * last five seconds of a TOTP period"), using the system time plus
+     * one period.
+     *
+     * TOTP-only: an HOTP code has no "next" value without incrementing
+     * (and persisting) its counter, which is a different, mutating
+     * action this read-only preview must not perform — calling this on
+     * an HOTP entry returns [`FfiVaultError::NotApplicableForHotp`]
+     * rather than silently returning a counter-advanced code the shell
+     * never asked to commit.
+     */
+open func nextCode(entryId: String)throws  -> FfiCode  {
+    return try  FfiConverterTypeFfiCode_lift(try rustCallWithError(FfiConverterTypeFfiVaultError_lift) {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_method_vaulthandle_next_code(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(entryId),uniffiCallStatus
     )
 })
 }
@@ -2830,6 +2868,7 @@ enum FfiVaultError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError 
     case EntryNotFound
     case CodeGeneration(String
     )
+    case NotApplicableForHotp
     case PassphraseTooShort(min: UInt32, got: UInt32
     )
     case MigrationMalformed(String
@@ -2911,41 +2950,42 @@ public struct FfiConverterTypeFfiVaultError: FfiConverterRustBuffer {
         case 12: return .CodeGeneration(
             try FfiConverterString.read(from: &buf)
             )
-        case 13: return .PassphraseTooShort(
+        case 13: return .NotApplicableForHotp
+        case 14: return .PassphraseTooShort(
             min: try FfiConverterUInt32.read(from: &buf), 
             got: try FfiConverterUInt32.read(from: &buf)
             )
-        case 14: return .MigrationMalformed(
+        case 15: return .MigrationMalformed(
             try FfiConverterString.read(from: &buf)
             )
-        case 15: return .MigrationWrongScheme(
+        case 16: return .MigrationWrongScheme(
             try FfiConverterString.read(from: &buf)
             )
-        case 16: return .MigrationMissingData
-        case 17: return .MigrationInvalidBase64(
+        case 17: return .MigrationMissingData
+        case 18: return .MigrationInvalidBase64(
             try FfiConverterString.read(from: &buf)
             )
-        case 18: return .MigrationInvalidProtobuf(
+        case 19: return .MigrationInvalidProtobuf(
             try FfiConverterString.read(from: &buf)
             )
-        case 19: return .CxfMalformed(
+        case 20: return .CxfMalformed(
             try FfiConverterString.read(from: &buf)
             )
-        case 20: return .AegisMalformed(
+        case 21: return .AegisMalformed(
             try FfiConverterString.read(from: &buf)
             )
-        case 21: return .AegisEncrypted
-        case 22: return .TwoFasMalformed(
+        case 22: return .AegisEncrypted
+        case 23: return .TwoFasMalformed(
             try FfiConverterString.read(from: &buf)
             )
-        case 23: return .TwoFasEncrypted
-        case 24: return .ProtonMalformed(
+        case 24: return .TwoFasEncrypted
+        case 25: return .ProtonMalformed(
             try FfiConverterString.read(from: &buf)
             )
-        case 25: return .ProtonUnsupportedVersion(
+        case 26: return .ProtonUnsupportedVersion(
             try FfiConverterUInt64.read(from: &buf)
             )
-        case 26: return .ProtonPasswordProtected
+        case 27: return .ProtonPasswordProtected
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -3014,71 +3054,75 @@ public struct FfiConverterTypeFfiVaultError: FfiConverterRustBuffer {
             FfiConverterString.write(v1, into: &buf)
             
         
-        case let .PassphraseTooShort(min,got):
+        case .NotApplicableForHotp:
             writeInt(&buf, Int32(13))
+        
+        
+        case let .PassphraseTooShort(min,got):
+            writeInt(&buf, Int32(14))
             FfiConverterUInt32.write(min, into: &buf)
             FfiConverterUInt32.write(got, into: &buf)
             
         
         case let .MigrationMalformed(v1):
-            writeInt(&buf, Int32(14))
-            FfiConverterString.write(v1, into: &buf)
-            
-        
-        case let .MigrationWrongScheme(v1):
             writeInt(&buf, Int32(15))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case .MigrationMissingData:
+        case let .MigrationWrongScheme(v1):
             writeInt(&buf, Int32(16))
-        
-        
-        case let .MigrationInvalidBase64(v1):
-            writeInt(&buf, Int32(17))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case let .MigrationInvalidProtobuf(v1):
+        case .MigrationMissingData:
+            writeInt(&buf, Int32(17))
+        
+        
+        case let .MigrationInvalidBase64(v1):
             writeInt(&buf, Int32(18))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case let .CxfMalformed(v1):
+        case let .MigrationInvalidProtobuf(v1):
             writeInt(&buf, Int32(19))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case let .AegisMalformed(v1):
+        case let .CxfMalformed(v1):
             writeInt(&buf, Int32(20))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case .AegisEncrypted:
+        case let .AegisMalformed(v1):
             writeInt(&buf, Int32(21))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case .AegisEncrypted:
+            writeInt(&buf, Int32(22))
         
         
         case let .TwoFasMalformed(v1):
-            writeInt(&buf, Int32(22))
+            writeInt(&buf, Int32(23))
             FfiConverterString.write(v1, into: &buf)
             
         
         case .TwoFasEncrypted:
-            writeInt(&buf, Int32(23))
+            writeInt(&buf, Int32(24))
         
         
         case let .ProtonMalformed(v1):
-            writeInt(&buf, Int32(24))
+            writeInt(&buf, Int32(25))
             FfiConverterString.write(v1, into: &buf)
             
         
         case let .ProtonUnsupportedVersion(v1):
-            writeInt(&buf, Int32(25))
+            writeInt(&buf, Int32(26))
             FfiConverterUInt64.write(v1, into: &buf)
             
         
         case .ProtonPasswordProtected:
-            writeInt(&buf, Int32(26))
+            writeInt(&buf, Int32(27))
         
         }
     }
@@ -3465,6 +3509,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ferrum_ffi_checksum_method_vaulthandle_list_entries() != 54395) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ferrum_ffi_checksum_method_vaulthandle_next_code() != 63187) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ferrum_ffi_checksum_method_vaulthandle_reorder() != 60383) {

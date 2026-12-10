@@ -66,6 +66,8 @@ pub enum FfiVaultError {
     EntryNotFound,
     #[error("{0}")]
     CodeGeneration(String),
+    #[error("next_code is not applicable to an HOTP entry (it would require incrementing and persisting the counter, not just previewing a code)")]
+    NotApplicableForHotp,
     #[error("passphrase must be at least {min} characters, got {got}")]
     PassphraseTooShort { min: u32, got: u32 },
     #[error("not a valid otpauth-migration:// URI: {0}")]
@@ -558,6 +560,48 @@ impl VaultHandle {
         Ok(code)
     }
 
+    /// Generates the code for the TOTP period immediately *after* the
+    /// current one (FR-CD-4: "show the next code, labelled, during the
+    /// last five seconds of a TOTP period"), using the system time plus
+    /// one period.
+    ///
+    /// TOTP-only: an HOTP code has no "next" value without incrementing
+    /// (and persisting) its counter, which is a different, mutating
+    /// action this read-only preview must not perform — calling this on
+    /// an HOTP entry returns [`FfiVaultError::NotApplicableForHotp`]
+    /// rather than silently returning a counter-advanced code the shell
+    /// never asked to commit.
+    pub fn next_code(&self, entry_id: String) -> Result<FfiCode, FfiVaultError> {
+        let state = self.lock();
+        let id = Uuid::parse_str(&entry_id).map_err(|_| FfiVaultError::EntryNotFound)?;
+        let entry = state
+            .entries
+            .iter()
+            .find(|e| e.id == id && e.deleted_at.is_none())
+            .ok_or(FfiVaultError::EntryNotFound)?;
+
+        if entry.entry_type != vault::EntryType::Totp {
+            return Err(FfiVaultError::NotApplicableForHotp);
+        }
+
+        let unix_time = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let period = entry.period.unwrap_or(uri::DEFAULT_PERIOD_SECS);
+
+        let code = compute_code(
+            entry.entry_type.into(),
+            &entry.secret,
+            entry.algorithm.into(),
+            entry.digits,
+            entry.period,
+            entry.counter,
+            unix_time + period,
+        )?;
+        Ok(code)
+    }
+
     // ---- Export / import (FR-EX-1, FR-EX-2, FR-IM-1, FR-IM-2, FR-IM-3) --
 
     /// Exports this handle's *current in-memory* entries as an encrypted
@@ -888,6 +932,87 @@ mod tests {
         let handle = VaultHandle::new(path.to_string_lossy().to_string(), key).unwrap();
         let err = handle
             .current_code(Uuid::new_v4().to_string())
+            .unwrap_err();
+        assert_eq!(err, FfiVaultError::EntryNotFound);
+    }
+
+    #[test]
+    fn next_code_matches_compute_code_for_the_following_totp_period() {
+        let path = unique_temp_path("next-code-totp");
+        let key = vec![0x24u8; 32];
+        let handle = VaultHandle::new(path.to_string_lossy().to_string(), key).unwrap();
+        let saved = handle.add_entry(sample_draft()).unwrap();
+
+        // `next_code` reads the wall clock internally, exactly like
+        // `current_code` — the exact second it lands on isn't under this
+        // test's control, but the formula it must follow is: `compute_code`
+        // at `now + period`, for the *entry's* period (30s, per
+        // `sample_draft`). Rather than pin a single `now` and risk a flake
+        // if the wall clock crosses a period boundary between capturing it
+        // and the call landing, bracket the call with a `before`/`after`
+        // timestamp and accept any period-boundary outcome in that window
+        // — this stays deterministic without needing an injectable clock.
+        let period = sample_draft().period_secs.unwrap();
+        let before = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let next = handle.next_code(saved.id).unwrap();
+        let after = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+
+        let expected_codes: Vec<String> = (before..=after)
+            .map(|t| {
+                compute_code(
+                    FfiOtpType::Totp,
+                    "JBSWY3DPEHPK3PXP",
+                    FfiAlgorithm::Sha1,
+                    6,
+                    Some(period),
+                    None,
+                    t + period,
+                )
+                .unwrap()
+                .code
+            })
+            .collect();
+
+        assert!(
+            expected_codes.contains(&next.code),
+            "next_code must equal compute_code's result at now + period, got {:?}, expected one of {:?}",
+            next.code,
+            expected_codes
+        );
+        assert_eq!(next.code.len(), 6);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn next_code_rejects_hotp_entry_with_a_specific_error() {
+        let path = unique_temp_path("next-code-hotp");
+        let key = vec![0x25u8; 32];
+        let handle = VaultHandle::new(path.to_string_lossy().to_string(), key).unwrap();
+
+        let mut draft = sample_draft();
+        draft.otp_type = FfiOtpType::Hotp;
+        draft.period_secs = None;
+        draft.counter = Some(0);
+        let saved = handle.add_entry(draft).unwrap();
+
+        // HOTP has no "next" code without incrementing (and persisting)
+        // its counter — a distinct, mutating action this read-only
+        // preview must not perform — so this must be a specific error, not
+        // a generic one and not a silently counter-advanced code.
+        let err = handle.next_code(saved.id).unwrap_err();
+        assert_eq!(err, FfiVaultError::NotApplicableForHotp);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn next_code_rejects_unknown_entry_id() {
+        let path = unique_temp_path("next-code-unknown-id");
+        let key = vec![0x26u8; 32];
+        let handle = VaultHandle::new(path.to_string_lossy().to_string(), key).unwrap();
+        let err = handle
+            .next_code(Uuid::new_v4().to_string())
             .unwrap_err();
         assert_eq!(err, FfiVaultError::EntryNotFound);
     }
