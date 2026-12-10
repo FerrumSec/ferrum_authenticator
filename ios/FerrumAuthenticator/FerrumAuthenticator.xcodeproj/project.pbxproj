@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		021D8F0B3F974BE88C11B062 /* ferrum_ffi.swift in Sources */ = {isa = PBXBuildFile; fileRef = 675D6B33D9364F1F97D36C7D /* ferrum_ffi.swift */; };
+		646DBCC37A9F42B596E9C4EE /* Theme/HeroMarkView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CCDECF29A2A4F639CDD07A7 /* Theme/HeroMarkView.swift */; };
 		09356270F57E3E23B1B04740 /* Onboarding/OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4133B0923C79C0C72CD3FD85 /* Onboarding/OnboardingView.swift */; };
 		0964A2D3F634439E9EA34AD6 /* Import/ImportSummaryText.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4A26BAC56784D9ABB0C70CA /* Import/ImportSummaryText.swift */; };
 		0C950C63A0D5455784CA9F59 /* ExportPassphraseValidationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA0C4C547B794B68992C7C2A /* ExportPassphraseValidationTests.swift */; };
@@ -170,6 +171,7 @@
 		CA4ED1476A3247348F11D48C /* Lock/PrivacyOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Lock/PrivacyOverlayView.swift; sourceTree = "<group>"; };
 		CD4B475F8DE2482EB4AC3928 /* EntrySearchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntrySearchTests.swift; sourceTree = "<group>"; };
 		CE333FA7087B55E000D80410 /* Theme/FerrumTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme/FerrumTheme.swift; sourceTree = "<group>"; };
+		8CCDECF29A2A4F639CDD07A7 /* Theme/HeroMarkView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme/HeroMarkView.swift; sourceTree = "<group>"; };
 		CF3414AF08EB91742AA8C7B3 /* BuildInfoTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuildInfoTests.swift; sourceTree = "<group>"; };
 		D502C38D9ED2B52ED4ADA8B8 /* ThirdPartyImportRoundTripTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThirdPartyImportRoundTripTests.swift; sourceTree = "<group>"; };
 		D6A4CACFDBB6A66A5923EA8A /* AddAccount/AddAccountErrorMessage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddAccount/AddAccountErrorMessage.swift; sourceTree = "<group>"; };
@@ -274,6 +276,7 @@
 				3A1B2C3D4E5F60718293A4B5 /* VaultKeyStore.swift */,
 				28AE2D852B8E7C9FDFE644F0 /* Assets.xcassets */,
 				CE333FA7087B55E000D80410 /* Theme/FerrumTheme.swift */,
+				8CCDECF29A2A4F639CDD07A7 /* Theme/HeroMarkView.swift */,
 				287D844D183E71DDAEBFBB54 /* Vault/VaultPaths.swift */,
 				29F52291C3688ABA48E789FC /* Vault/VaultSession.swift */,
 				1A469A29200644AC8DE0670B /* Vault/AutoLockController.swift */,
@@ -443,6 +446,7 @@
 				021D8F0B3F974BE88C11B062 /* ferrum_ffi.swift in Sources */,
 				4B2C3D4E5F60718293A4B5C6 /* VaultKeyStore.swift in Sources */,
 				CE34C086A7C3CECF228A984F /* Theme/FerrumTheme.swift in Sources */,
+				646DBCC37A9F42B596E9C4EE /* Theme/HeroMarkView.swift in Sources */,
 				116B8C90F75A519D926B4EEC /* Vault/VaultPaths.swift in Sources */,
 				16127472C0960BA54E396AF7 /* Vault/VaultSession.swift in Sources */,
 				D8A5827AEE6F2428B7F284EB /* CodeList/CodeFormatting.swift in Sources */,

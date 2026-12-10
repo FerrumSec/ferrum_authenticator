@@ -16,21 +16,23 @@
 //  property wrappers don't guarantee construction order across properties
 //  of the same type otherwise.
 //
-//  Lottie decision carried over from S3, still applicable to S4's Lock
-//  screen (the other place `assets/lottie/hero-mark.json` is used): *not*
-//  wired up with `lottie-ios` this sprint either. Reasoning, stated
-//  explicitly per the task's own instruction not to silently skip it:
-//  adding a remote Swift Package dependency means hand-editing
-//  `project.pbxproj` to add `XCRemoteSwiftPackageReference`/
-//  `XCSwiftPackageProductDependency` entries (there is no interactive
-//  Xcode UI available in this environment to add it the normal way) and
-//  then resolving that package graph over the network during the build —
-//  real integration work, and risk, that neither sprint's actual job
-//  needs. The static PNG mark (`assets/app-icon/ferrum-authenticator-icon-1024.png`,
-//  exported from the same Quar project, not hand-drawn) stands in on both
-//  Onboarding and Lock instead. Wiring the real Lottie animation is a
-//  clean follow-up, ideally done with Xcode's own package UI by someone
-//  with interactive access.
+//  Lottie decision, revisited post-S4 after real on-device user feedback
+//  that the hero mark looked wrong (the app-icon PNG placeholder, square
+//  dark background and all, standing in for a standalone animated mark):
+//  still *not* wired up with `lottie-ios`. This project's `project.pbxproj`
+//  has zero `XCRemoteSwiftPackageReference`/`XCSwiftPackageProductDependency`
+//  entries to date — confirmed directly this pass, not assumed from S3 —
+//  so adding one isn't a small diff on an existing pattern, it's
+//  hand-authoring that whole reference graph plus a `Package.resolved` the
+//  build must satisfy without ever going through Xcode's own resolver UI,
+//  a materially riskier edit than this session's other hand-edited build
+//  settings. `HeroMarkView` (`Theme/HeroMarkView.swift`) is a native
+//  SwiftUI reconstruction instead — same silhouette and motion as the
+//  Quar scene graph's "Hero mark" group (bob, pulsing glow, rotating
+//  ticks), no background square, real `Reduce Motion` fallback — used on
+//  both Onboarding and Lock now that the PNG placeholder is retired from
+//  both. Wiring the real Lottie file remains a clean follow-up for
+//  whoever has interactive Xcode access to add the package the normal way.
 //
 
 import SwiftUI

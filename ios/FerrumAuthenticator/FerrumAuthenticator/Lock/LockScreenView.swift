@@ -21,12 +21,11 @@
 //  here, per `VaultSessionError` — never folded into one generic "try
 //  again."
 //
-//  The hero mark is the same static-PNG placeholder decision S3 made for
-//  Onboarding (see `FerrumAuthenticatorApp.swift`'s header comment) — the
-//  shared `assets/lottie/hero-mark.json` animation still isn't wired up
-//  with a Lottie runtime this sprint, for the same reason (no interactive
-//  Xcode access to add the Swift Package dependency safely in this
-//  environment).
+//  The hero mark is `HeroMarkView` — a native SwiftUI reconstruction of the
+//  same animated mark Onboarding uses (`s2`'s "Hero mark" group is
+//  byte-identical to `s1`'s, per `assets/README.md`), not the Lottie file
+//  directly; see `HeroMarkView`'s own header for the current Lottie-vs-
+//  native decision and why.
 //
 
 import SwiftUI
@@ -134,11 +133,7 @@ struct LockScreenView: View {
     }
 
     private var heroMark: some View {
-        Image("HeroMarkPlaceholder")
-            .resizable()
-            .scaledToFit()
-            .frame(width: 140, height: 140)
-            .accessibilityHidden(true)
+        HeroMarkView()
     }
 
     private func attemptUnlock() {

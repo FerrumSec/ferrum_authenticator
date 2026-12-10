@@ -152,18 +152,15 @@ struct OnboardingView: View {
         }
     }
 
-    /// Sprint S3's Lottie decision: the hero mark (`assets/lottie/hero-mark.json`)
-    /// is *not* wired up with a Lottie runtime this sprint — see
-    /// `FerrumAuthenticatorApp.swift`'s header comment for why — so this is
-    /// a static placeholder (the already-exported brand mark PNG,
-    /// `assets/app-icon/ferrum-authenticator-icon-1024.png`, not a hand-
-    /// drawn substitute) standing in for the animated version.
+    /// The animated mark (`s1`'s "Hero mark" group) — see `HeroMarkView`'s
+    /// own header for the current Lottie-vs-native decision (still native
+    /// SwiftUI, re-checked this pass: this Xcode project still has zero
+    /// Swift Package references to build on). This replaces the earlier
+    /// static-PNG-of-the-app-icon placeholder (S3/S4), which was the actual
+    /// app icon artwork — square, dark background baked in — not a
+    /// standalone hero mark.
     private var heroMark: some View {
-        Image("HeroMarkPlaceholder")
-            .resizable()
-            .scaledToFit()
-            .frame(width: 140, height: 140)
-            .accessibilityHidden(true)
+        HeroMarkView()
     }
 
     private var footer: some View {
