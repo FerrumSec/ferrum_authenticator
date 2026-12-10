@@ -12,17 +12,17 @@ Ferrum Authenticator is a free, offline TOTP authenticator for iOS and Android, 
 - **Why Ferrum builds it:** it puts Ferrum on every customer's phone and becomes the approval device for Ferrum ID in later phases.
 - **Effort:** nine one-week sprints for one developer to a store-ready v1.0. This is a rough estimate.
 
-### Decisions to confirm
+### Decisions (confirmed 2026-12-10)
 
-Every row is a working assumption this document is written on. Changing one changes the sections named in the last column.
+Every row below was a working assumption this document was written on; all eight are now confirmed as final, not placeholders. Changing one after this point is a deliberate re-decision, not a default.
 
-| # | Decision | Working assumption | Main alternative | Sections affected |
+| # | Decision | Confirmed decision | Main alternative (not taken) | Sections affected |
 | --- | --- | --- | --- | --- |
 | D1 | Name | Ferrum Authenticator | Ferrum Auth, Ferrum Key | Release |
 | D2 | Platforms in v1 | iOS and Android together | One platform first | Roadmap |
 | D3 | Stack | Rust core, SwiftUI and Kotlin/Compose shells, UniFFI bindings | One cross-platform shell over the same core | Architecture, Roadmap |
 | D4 | Minimum OS | iOS 17 and Android 9 (API 28) | Lower minimums for reach | Platform |
-| D5 | Licence | Whole app open source, MIT or Apache-2.0 | Open core only, or GPL-3.0 | Release |
+| D5 | Licence | Whole app open source, MIT | Apache-2.0, open core only, or GPL-3.0 | Release |
 | D6 | Price | Free, no ads, no in-app purchases | Paid app | Release |
 | D7 | OS backups | Seeds never ride iCloud or Google backups; export is the only way out | Let seeds follow OS device transfer | Security, UX |
 | D8 | Network in v1 | None; the Android build ships without the INTERNET permission | Allow network for crash reports | Security, Privacy |

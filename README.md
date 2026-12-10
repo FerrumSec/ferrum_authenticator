@@ -8,8 +8,11 @@ build ships without the `INTERNET` permission.
 See `docs/Ferrum Authenticator PRD.md` for the full product spec — this file is orientation, not a
 substitute for it.
 
-Licensed under MIT (see `LICENSE`). The product **name** is still a "to confirm" decision in the
-PRD's decision table (D1) — nothing here should be read as a final choice on it.
+Licensed under MIT (see `LICENSE`). All of the PRD's "decisions to confirm" (D1–D8) are now
+settled: name "Ferrum Authenticator" (D1), iOS + Android together (D2), Rust core with SwiftUI/
+Kotlin-Compose shells over UniFFI (D3), iOS 17 / Android 9 (API 28) minimums (D4), MIT licence
+(D5), free with no ads or in-app purchases (D6), seeds never ride OS backups (D7), no network in
+v1 (D8).
 
 ## Status
 

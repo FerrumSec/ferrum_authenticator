@@ -127,6 +127,7 @@ storage, desktop/browser/watch/widget apps, non-RFC code schemes, and any analyt
 forward phase 2–5 work (transfer, Ferrum ID sync, push approval, passkeys) without the user
 explicitly asking for it — the PRD's phase gates are deliberate.
 
-Decisions marked "to confirm" in the PRD's decision table (name, license, OS minimums, etc.) are
-working assumptions, not settled — flag it if a task depends on one that looks contested rather than
-silently picking a side.
+The PRD's decision table (D1–D8: name, platforms, stack, OS minimums, licence, price, OS backups,
+network) was confirmed final on 2026-12-10 — all eight read as settled decisions now, not working
+assumptions. If a future task seems to depend on reopening one of them, treat that as a deliberate
+re-decision, not a default, and confirm with the user before changing it.
