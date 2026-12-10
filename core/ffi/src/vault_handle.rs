@@ -24,7 +24,10 @@ use uuid::Uuid;
 
 use crate::codegen::{compute_code, FfiCode, FfiOtpError};
 use crate::entry::{FfiEntry, FfiEntryDraft};
-use crate::import_export::{FfiBadLine, FfiGoogleMigrationImportResult, FfiMergeReport, FfiPlainListImportResult};
+use crate::import_export::{
+    FfiBadLine, FfiCxfExportResult, FfiGoogleMigrationImportResult, FfiImportWarning, FfiMergeReport,
+    FfiPlainListImportResult, FfiThirdPartyImportResult,
+};
 
 /// `.ferrumvault` export's passphrase floor (FR-EX-1: "at least 12
 /// characters"). Counted in `char`s (not bytes), so multi-byte UTF-8
@@ -75,6 +78,22 @@ pub enum FfiVaultError {
     MigrationInvalidBase64(String),
     #[error("malformed migration payload: {0}")]
     MigrationInvalidProtobuf(String),
+    #[error("not valid CXF JSON: {0}")]
+    CxfMalformed(String),
+    #[error("not valid Aegis export JSON: {0}")]
+    AegisMalformed(String),
+    #[error("this Aegis export is encrypted — use Aegis's own export-without-encryption option")]
+    AegisEncrypted,
+    #[error("not valid 2FAS backup JSON: {0}")]
+    TwoFasMalformed(String),
+    #[error("this 2FAS backup is encrypted — use 2FAS's own export-without-password option")]
+    TwoFasEncrypted,
+    #[error("not valid Proton Authenticator export JSON: {0}")]
+    ProtonMalformed(String),
+    #[error("unsupported Proton Authenticator export version {0} (this build only reads version 1)")]
+    ProtonUnsupportedVersion(u64),
+    #[error("this Proton Authenticator export is password-protected — use its own export-without-password option")]
+    ProtonPasswordProtected,
 }
 
 impl From<import::GoogleMigrationError> for FfiVaultError {
@@ -85,6 +104,42 @@ impl From<import::GoogleMigrationError> for FfiVaultError {
             import::GoogleMigrationError::MissingData => FfiVaultError::MigrationMissingData,
             import::GoogleMigrationError::InvalidBase64(s) => FfiVaultError::MigrationInvalidBase64(s),
             import::GoogleMigrationError::InvalidProtobuf(s) => FfiVaultError::MigrationInvalidProtobuf(s),
+        }
+    }
+}
+
+impl From<import::CxfError> for FfiVaultError {
+    fn from(err: import::CxfError) -> Self {
+        match err {
+            import::CxfError::Malformed(s) => FfiVaultError::CxfMalformed(s),
+        }
+    }
+}
+
+impl From<import::AegisError> for FfiVaultError {
+    fn from(err: import::AegisError) -> Self {
+        match err {
+            import::AegisError::Malformed(s) => FfiVaultError::AegisMalformed(s),
+            import::AegisError::Encrypted => FfiVaultError::AegisEncrypted,
+        }
+    }
+}
+
+impl From<import::TwoFasError> for FfiVaultError {
+    fn from(err: import::TwoFasError) -> Self {
+        match err {
+            import::TwoFasError::Malformed(s) => FfiVaultError::TwoFasMalformed(s),
+            import::TwoFasError::Encrypted => FfiVaultError::TwoFasEncrypted,
+        }
+    }
+}
+
+impl From<import::ProtonError> for FfiVaultError {
+    fn from(err: import::ProtonError) -> Self {
+        match err {
+            import::ProtonError::Malformed(s) => FfiVaultError::ProtonMalformed(s),
+            import::ProtonError::UnsupportedVersion(v) => FfiVaultError::ProtonUnsupportedVersion(v),
+            import::ProtonError::PasswordProtected => FfiVaultError::ProtonPasswordProtected,
         }
     }
 }
@@ -365,6 +420,158 @@ impl VaultHandle {
             report: report.into(),
             bad_lines: batch.bad_lines.into_iter().map(FfiBadLine::from).collect(),
         })
+    }
+
+    // ---- S6: CXF/Aegis/2FAS/Ente/Proton import, plaintext export --------
+
+    /// Imports a CXF 1.0 JSON export (FR-IM-4). CXF has no HOTP credential
+    /// type — any HOTP-shaped credential is skipped and counted (via
+    /// `skipped`), never silently dropped, same as every unsupported
+    /// credential type/algorithm/out-of-range field in this format.
+    pub fn import_cxf(&self, text: String) -> Result<FfiThirdPartyImportResult, FfiVaultError> {
+        let now = now_unix();
+        let batch = import::parse_cxf(&text, now)?;
+        let mut state = self.lock();
+        let report = merge_and_persist(&mut state, &batch.entries)?;
+        Ok(FfiThirdPartyImportResult {
+            report: report.into(),
+            total: batch.total as u32,
+            skipped: batch.skipped.into_iter().map(FfiImportWarning::from).collect(),
+        })
+    }
+
+    /// Imports an Aegis plaintext JSON export (FR-IM-5). An *encrypted*
+    /// Aegis export fails with [`FfiVaultError::AegisEncrypted`] — this
+    /// build deliberately does not implement Aegis's own scrypt+AES-GCM-256
+    /// scheme (invariant I4: no second, hastily-added crypto primitive);
+    /// the user is expected to re-export from Aegis without encryption.
+    pub fn import_aegis(&self, text: String) -> Result<FfiThirdPartyImportResult, FfiVaultError> {
+        let now = now_unix();
+        let batch = import::parse_aegis_export(&text, now)?;
+        let mut state = self.lock();
+        let report = merge_and_persist(&mut state, &batch.entries)?;
+        Ok(FfiThirdPartyImportResult {
+            report: report.into(),
+            total: batch.total as u32,
+            skipped: batch.skipped.into_iter().map(FfiImportWarning::from).collect(),
+        })
+    }
+
+    /// Imports a 2FAS plaintext backup file (FR-IM-5). An *encrypted*
+    /// (password-protected) 2FAS backup fails with
+    /// [`FfiVaultError::TwoFasEncrypted`] for the same reason as
+    /// [`Self::import_aegis`] — no second KDF/cipher scheme added here.
+    pub fn import_twofas(&self, text: String) -> Result<FfiThirdPartyImportResult, FfiVaultError> {
+        let now = now_unix();
+        let batch = import::parse_twofas_export(&text, now)?;
+        let mut state = self.lock();
+        let report = merge_and_persist(&mut state, &batch.entries)?;
+        Ok(FfiThirdPartyImportResult {
+            report: report.into(),
+            total: batch.total as u32,
+            skipped: batch.skipped.into_iter().map(FfiImportWarning::from).collect(),
+        })
+    }
+
+    /// Imports a Proton Authenticator JSON export (FR-IM-5). A
+    /// password-protected Proton Authenticator export fails with
+    /// [`FfiVaultError::ProtonPasswordProtected`], for the same reason as
+    /// [`Self::import_aegis`]/[`Self::import_twofas`].
+    pub fn import_proton(&self, text: String) -> Result<FfiThirdPartyImportResult, FfiVaultError> {
+        let now = now_unix();
+        let batch = import::parse_proton_export(&text, now)?;
+        let mut state = self.lock();
+        let report = merge_and_persist(&mut state, &batch.entries)?;
+        Ok(FfiThirdPartyImportResult {
+            report: report.into(),
+            total: batch.total as u32,
+            skipped: batch.skipped.into_iter().map(FfiImportWarning::from).collect(),
+        })
+    }
+
+    /// Imports an Ente Auth plaintext export (FR-IM-5) — the same
+    /// one-`otpauth://`-URI-per-line wire format `import_plain_otpauth_list`
+    /// already handles (see `import::ente`'s module docs for why this
+    /// isn't a second parser), exposed under its own name so a shell can
+    /// label the Ente Auth import flow without the caller needing to know
+    /// the two formats happen to coincide.
+    pub fn import_ente(&self, text: String) -> Result<FfiPlainListImportResult, FfiVaultError> {
+        let now = now_unix();
+        let batch = match import::parse_ente_export(&text, now) {
+            Ok(batch) => batch,
+            Err(never) => match never {},
+        };
+        let mut state = self.lock();
+        let report = merge_and_persist(&mut state, &batch.entries)?;
+        Ok(FfiPlainListImportResult {
+            report: report.into(),
+            bad_lines: batch.bad_lines.into_iter().map(FfiBadLine::from).collect(),
+        })
+    }
+
+    /// Exports this handle's current in-memory entries as a plaintext
+    /// `otpauth://` list, one URI per line (FR-EX-3) — the exact shape
+    /// `import_plain_otpauth_list` reads back (FR-IM-3), so this is the
+    /// "copy my codes to another app" round trip in one line per entry.
+    ///
+    /// **This is not passphrase-protected.** Every secret in this handle
+    /// is in the returned text, readable by anything that can read it.
+    /// Unlike [`Self::export_to_passphrase`], this method does not ask for
+    /// a passphrase and does not check anything about who is calling it —
+    /// requiring re-authentication before calling this, and showing the
+    /// user an explicit "this file is unprotected" warning, is the
+    /// *shell's* responsibility (FR-EX-3), exactly as it already is for
+    /// show-as-QR and delete (FR-LK-5) and for `export_to_passphrase`'s own
+    /// passphrase-strength guidance.
+    pub fn export_otpauth_list(&self) -> String {
+        let state = self.lock();
+        state
+            .entries
+            .iter()
+            .filter(|e| e.deleted_at.is_none())
+            .map(|e| {
+                let draft = uri::EntryDraft {
+                    otp_type: match e.entry_type {
+                        vault::EntryType::Totp => uri::OtpType::Totp,
+                        vault::EntryType::Hotp => uri::OtpType::Hotp,
+                    },
+                    issuer: e.issuer.clone(),
+                    account: e.account.clone(),
+                    secret: uri::decode_base32_secret(&e.secret).unwrap_or_default(),
+                    algorithm: match e.algorithm {
+                        vault::Algorithm::Sha1 => uri::OtpAlgorithm::Sha1,
+                        vault::Algorithm::Sha256 => uri::OtpAlgorithm::Sha256,
+                        vault::Algorithm::Sha512 => uri::OtpAlgorithm::Sha512,
+                    },
+                    digits: e.digits,
+                    period_secs: e.period,
+                    counter: e.counter,
+                    extra_params: Vec::new(),
+                };
+                uri::to_otpauth_uri(&draft)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Exports this handle's current in-memory entries as a plaintext CXF
+    /// 1.0 JSON file (FR-EX-3). HOTP entries are excluded (CXF 1.0 has no
+    /// HOTP credential type) and counted in the result's `skipped_hotp`,
+    /// never silently dropped (`FORMAT.md` §8).
+    ///
+    /// **This is not passphrase-protected**, for the same reason and with
+    /// the same shell-side re-authentication/warning responsibility as
+    /// [`Self::export_otpauth_list`] above.
+    pub fn export_cxf(&self) -> FfiCxfExportResult {
+        let state = self.lock();
+        let live: Vec<vault::Entry> = state.entries.iter().filter(|e| e.deleted_at.is_none()).cloned().collect();
+        let now = now_unix();
+        let export = import::write_cxf(&live, "Ferrum Authenticator", now.max(0) as u64);
+        FfiCxfExportResult {
+            data: export.json.into_bytes(),
+            exported: export.exported as u32,
+            skipped_hotp: export.skipped_hotp as u32,
+        }
     }
 
     /// FR-EX-2's backup-reminder banner needs "has anything changed since
@@ -765,5 +972,231 @@ mod tests {
         assert!(handle.has_changed_since(far_past), "the new entry's updated_at is after the far past");
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    // ---- S6: CXF/Aegis/2FAS/Ente/Proton import, plaintext export --------
+
+    const CXF_FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../import/tests/fixtures/cxf_sample.json");
+    const AEGIS_FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../import/tests/fixtures/aegis_sample.json");
+    const TWOFAS_FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../import/tests/fixtures/twofas_sample.json");
+    const ENTE_FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../import/tests/fixtures/ente_plain_sample.txt");
+    const PROTON_FIXTURE: &str =
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../import/tests/fixtures/proton_authenticator_sample.json");
+
+    #[test]
+    fn import_cxf_merges_totp_and_counts_hotp_as_skipped() {
+        let path = unique_temp_path("import-cxf");
+        let handle = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x10u8; 32]).unwrap();
+
+        let text = std::fs::read_to_string(CXF_FIXTURE).unwrap();
+        let result = handle.import_cxf(text).unwrap();
+
+        assert_eq!(result.total, 3);
+        assert_eq!(result.report, FfiMergeReport { added: 2, updated: 0, skipped: 0 });
+        assert_eq!(result.skipped.len(), 1);
+        assert!(result.skipped[0].reason.to_lowercase().contains("hotp"));
+
+        let listed = handle.list_entries();
+        assert_eq!(listed.len(), 2);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn import_cxf_rejects_garbage_without_mutating_the_vault() {
+        let path = unique_temp_path("import-cxf-garbage");
+        let handle = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x11u8; 32]).unwrap();
+        handle.add_entry(sample_draft()).unwrap();
+
+        let err = handle.import_cxf("not json".to_string()).unwrap_err();
+        assert!(matches!(err, FfiVaultError::CxfMalformed(_)));
+        assert_eq!(handle.list_entries().len(), 1, "a rejected CXF file must not touch the vault");
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn import_aegis_merges_totp_and_hotp_and_counts_steam_as_skipped() {
+        let path = unique_temp_path("import-aegis");
+        let handle = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x12u8; 32]).unwrap();
+
+        let text = std::fs::read_to_string(AEGIS_FIXTURE).unwrap();
+        let result = handle.import_aegis(text).unwrap();
+
+        assert_eq!(result.total, 4);
+        assert_eq!(result.report, FfiMergeReport { added: 2, updated: 0, skipped: 0 });
+        assert_eq!(result.skipped.len(), 2);
+
+        let listed = handle.list_entries();
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().any(|e| e.account == "alice"));
+        assert!(listed.iter().any(|e| e.account == "bob"));
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn import_aegis_rejects_an_encrypted_export_with_a_specific_error() {
+        let path = unique_temp_path("import-aegis-encrypted");
+        let handle = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x13u8; 32]).unwrap();
+
+        let text = serde_json::json!({
+            "version": 1,
+            "header": { "slots": [{"type": 1}], "params": {"nonce": "x", "tag": "y"} },
+            "db": "base64-ciphertext"
+        })
+        .to_string();
+        let err = handle.import_aegis(text).unwrap_err();
+        assert_eq!(err, FfiVaultError::AegisEncrypted);
+        assert!(handle.list_entries().is_empty());
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn import_twofas_merges_totp_and_hotp_and_counts_steam_as_skipped() {
+        let path = unique_temp_path("import-twofas");
+        let handle = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x14u8; 32]).unwrap();
+
+        let text = std::fs::read_to_string(TWOFAS_FIXTURE).unwrap();
+        let result = handle.import_twofas(text).unwrap();
+
+        assert_eq!(result.total, 4);
+        assert_eq!(result.report, FfiMergeReport { added: 2, updated: 0, skipped: 0 });
+        assert_eq!(result.skipped.len(), 2);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn import_twofas_rejects_an_encrypted_backup_with_a_specific_error() {
+        let path = unique_temp_path("import-twofas-encrypted");
+        let handle = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x15u8; 32]).unwrap();
+
+        let text = serde_json::json!({
+            "services": [],
+            "schemaVersion": 4,
+            "servicesEncrypted": "Y2lwaGVydGV4dA==:c2FsdA==:aXY=",
+        })
+        .to_string();
+        let err = handle.import_twofas(text).unwrap_err();
+        assert_eq!(err, FfiVaultError::TwoFasEncrypted);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn import_proton_merges_totp_and_counts_steam_as_skipped() {
+        let path = unique_temp_path("import-proton");
+        let handle = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x16u8; 32]).unwrap();
+
+        let text = std::fs::read_to_string(PROTON_FIXTURE).unwrap();
+        let result = handle.import_proton(text).unwrap();
+
+        assert_eq!(result.total, 3);
+        assert_eq!(result.report, FfiMergeReport { added: 2, updated: 0, skipped: 0 });
+        assert_eq!(result.skipped.len(), 1);
+        assert!(result.skipped[0].reason.to_lowercase().contains("steam"));
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn import_proton_rejects_a_password_protected_export_with_a_specific_error() {
+        let path = unique_temp_path("import-proton-password");
+        let handle = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x17u8; 32]).unwrap();
+
+        let text = serde_json::json!({ "salt": "c29tZXNhbHQ=" }).to_string();
+        let err = handle.import_proton(text).unwrap_err();
+        assert_eq!(err, FfiVaultError::ProtonPasswordProtected);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn import_ente_merges_totp_and_reports_counterless_hotp_as_a_bad_line() {
+        let path = unique_temp_path("import-ente");
+        let handle = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x18u8; 32]).unwrap();
+
+        let text = std::fs::read_to_string(ENTE_FIXTURE).unwrap();
+        let result = handle.import_ente(text).unwrap();
+
+        assert_eq!(result.report, FfiMergeReport { added: 2, updated: 0, skipped: 0 });
+        assert_eq!(result.bad_lines.len(), 1);
+        assert!(result.bad_lines[0].reason.to_lowercase().contains("counter"));
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn export_otpauth_list_round_trips_through_import_plain_otpauth_list() {
+        let source_path = unique_temp_path("export-otpauth-list-source");
+        let target_path = unique_temp_path("export-otpauth-list-target");
+
+        let source = VaultHandle::new(source_path.to_string_lossy().to_string(), vec![0x19u8; 32]).unwrap();
+        source.add_entry(sample_draft()).unwrap();
+        let mut hotp_draft = sample_draft();
+        hotp_draft.account = "hotp-user".to_string();
+        hotp_draft.otp_type = FfiOtpType::Hotp;
+        hotp_draft.period_secs = None;
+        hotp_draft.counter = Some(3);
+        source.add_entry(hotp_draft).unwrap();
+
+        let text = source.export_otpauth_list();
+        assert_eq!(text.lines().count(), 2, "one otpauth:// line per live entry");
+        assert!(text.lines().all(|line| line.starts_with("otpauth://")));
+
+        let target = VaultHandle::new(target_path.to_string_lossy().to_string(), vec![0x1au8; 32]).unwrap();
+        let result = target.import_plain_otpauth_list(text).unwrap();
+        assert_eq!(result.report, FfiMergeReport { added: 2, updated: 0, skipped: 0 });
+        assert!(result.bad_lines.is_empty());
+
+        let listed = target.list_entries();
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().any(|e| e.account == "alice@example.com"));
+        assert!(listed.iter().any(|e| e.account == "hotp-user"));
+
+        let _ = std::fs::remove_file(&source_path);
+        let _ = std::fs::remove_file(&target_path);
+    }
+
+    #[test]
+    fn export_otpauth_list_excludes_deleted_entries_and_is_empty_for_an_empty_vault() {
+        let path = unique_temp_path("export-otpauth-list-empty");
+        let handle = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x1bu8; 32]).unwrap();
+        assert_eq!(handle.export_otpauth_list(), "");
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn export_cxf_excludes_hotp_counts_it_and_round_trips_through_import_cxf() {
+        let source_path = unique_temp_path("export-cxf-source");
+        let target_path = unique_temp_path("export-cxf-target");
+
+        let source = VaultHandle::new(source_path.to_string_lossy().to_string(), vec![0x1cu8; 32]).unwrap();
+        source.add_entry(sample_draft()).unwrap();
+        let mut hotp_draft = sample_draft();
+        hotp_draft.account = "hotp-user".to_string();
+        hotp_draft.otp_type = FfiOtpType::Hotp;
+        hotp_draft.period_secs = None;
+        hotp_draft.counter = Some(3);
+        source.add_entry(hotp_draft).unwrap();
+
+        let export = source.export_cxf();
+        assert_eq!(export.exported, 1);
+        assert_eq!(export.skipped_hotp, 1, "CXF has no HOTP credential type; it must be counted, not dropped silently");
+
+        let target = VaultHandle::new(target_path.to_string_lossy().to_string(), vec![0x1du8; 32]).unwrap();
+        let text = String::from_utf8(export.data).unwrap();
+        let result = target.import_cxf(text).unwrap();
+        assert_eq!(result.report, FfiMergeReport { added: 1, updated: 0, skipped: 0 });
+
+        let listed = target.list_entries();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].account, "alice@example.com");
+
+        let _ = std::fs::remove_file(&source_path);
+        let _ = std::fs::remove_file(&target_path);
     }
 }

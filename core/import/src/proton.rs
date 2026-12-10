@@ -1,0 +1,256 @@
+//! Proton Authenticator's own JSON export format (FR-IM-5).
+//!
+//! Verified against Proton Authenticator's own open-source Rust core
+//! (`proton-pass-common`'s `proton-authenticator` crate,
+//! `src/entry/exporter.rs`):
+//!
+//! ```json
+//! {
+//!   "version": 1,
+//!   "entries": [
+//!     {
+//!       "id": "...",
+//!       "content": {
+//!         "uri": "otpauth://totp/Label?secret=...&issuer=...&algorithm=SHA256&digits=8&period=15",
+//!         "entry_type": "Totp",
+//!         "name": "Label"
+//!       },
+//!       "note": "A note"
+//!     }
+//!   ]
+//! }
+//! ```
+//!
+//! `content.uri` is itself a complete `otpauth://` URI, so this module
+//! hands it straight to `uri::parse_otpauth` (invariant I3's one parser)
+//! rather than re-deriving `secret`/`algorithm`/`digits`/`period` from any
+//! other field. `content.entry_type` is `"Totp"` for a real TOTP/HOTP
+//! credential or `"Steam"` for Proton Authenticator's Steam-Guard support
+//! — Steam is a non-RFC scheme outside this product's scope and is
+//! counted as skipped, with a reason, same as every other importer here.
+//! (Proton Authenticator's own app has no HOTP support at all — its
+//! importer's test suite shows an Aegis HOTP entry being rejected as
+//! `Unsupported` — but a `"Totp"`-tagged entry whose `uri` happens to be an
+//! `otpauth://hotp/...` URI, e.g. hand-edited or produced by some other
+//! exporter reusing this shape, still imports as HOTP here: Ferrum's own
+//! vault format supports it natively, so there's no reason to refuse it.)
+//!
+//! Proton Authenticator also has its own password-protected export
+//! variant (`salt` present, `entries` absent — confirmed against the same
+//! source's `ensure_json_format` check). Per this sprint's brief, this
+//! module supports the plaintext export only, for the same reason as
+//! [`crate::aegis`]/[`crate::twofas`] (invariant I4) — a password-protected
+//! export is rejected with [`ProtonError::PasswordProtected`].
+
+use std::collections::BTreeMap;
+
+use serde_json::Value as JsonValue;
+use uuid::Uuid;
+
+use crate::ImportWarning;
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ProtonError {
+    #[error("not valid Proton Authenticator export JSON: {0}")]
+    Malformed(String),
+    #[error("unsupported Proton Authenticator export version {0} (this build only reads version 1)")]
+    UnsupportedVersion(u64),
+    #[error("this export is password-protected — use Proton Authenticator's own export-without-password option")]
+    PasswordProtected,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ProtonBatch {
+    pub entries: Vec<vault::Entry>,
+    pub total: usize,
+    pub skipped: Vec<ImportWarning>,
+}
+
+const KNOWN_ENTRY_FIELDS: &[&str] = &["id", "content", "note"];
+const KNOWN_CONTENT_FIELDS: &[&str] = &["uri", "entry_type", "name"];
+
+fn build_entry(entry_val: &JsonValue, unix_time: i64) -> Result<vault::Entry, String> {
+    let entry_obj = entry_val.as_object().ok_or_else(|| "entry is not a JSON object".to_string())?;
+    let content = entry_obj
+        .get("content")
+        .and_then(JsonValue::as_object)
+        .ok_or_else(|| "missing \"content\" object".to_string())?;
+    let entry_type = content
+        .get("entry_type")
+        .and_then(JsonValue::as_str)
+        .ok_or_else(|| "missing \"content.entry_type\" field".to_string())?;
+
+    if entry_type != "Totp" {
+        return Err(format!("unsupported Proton Authenticator entry type {entry_type:?}"));
+    }
+
+    let uri_text = content
+        .get("uri")
+        .and_then(JsonValue::as_str)
+        .ok_or_else(|| "missing \"content.uri\" field".to_string())?;
+    let draft = uri::parse_otpauth(uri_text).map_err(|e| e.to_string())?;
+
+    let note = entry_obj
+        .get("note")
+        .and_then(JsonValue::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let mut ext: BTreeMap<String, JsonValue> = entry_obj
+        .iter()
+        .filter(|(k, _)| !KNOWN_ENTRY_FIELDS.contains(&k.as_str()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    for (k, v) in content.iter().filter(|(k, _)| !KNOWN_CONTENT_FIELDS.contains(&k.as_str())) {
+        ext.insert(k.clone(), v.clone());
+    }
+
+    Ok(vault::Entry {
+        id: Uuid::new_v4(),
+        entry_type: match draft.otp_type {
+            uri::OtpType::Totp => vault::EntryType::Totp,
+            uri::OtpType::Hotp => vault::EntryType::Hotp,
+        },
+        issuer: draft.issuer,
+        account: draft.account,
+        secret: uri::encode_base32_secret(&draft.secret),
+        algorithm: match draft.algorithm {
+            uri::OtpAlgorithm::Sha1 => vault::Algorithm::Sha1,
+            uri::OtpAlgorithm::Sha256 => vault::Algorithm::Sha256,
+            uri::OtpAlgorithm::Sha512 => vault::Algorithm::Sha512,
+        },
+        digits: draft.digits,
+        period: draft.period_secs,
+        counter: draft.counter,
+        note,
+        favorite: false,
+        sort: 0,
+        created_at: unix_time,
+        updated_at: unix_time,
+        deleted_at: None,
+        ext,
+    })
+}
+
+/// Parses `text` as a Proton Authenticator JSON export. Never panics.
+pub fn parse_proton_export(text: &str, unix_time: i64) -> Result<ProtonBatch, ProtonError> {
+    let root: JsonValue = serde_json::from_str(text).map_err(|e| ProtonError::Malformed(e.to_string()))?;
+    let obj = root
+        .as_object()
+        .ok_or_else(|| ProtonError::Malformed("top-level value is not a JSON object".to_string()))?;
+
+    let has_salt = obj.contains_key("salt");
+    let has_entries = obj.contains_key("entries");
+    if has_salt && !has_entries {
+        return Err(ProtonError::PasswordProtected);
+    }
+    if !has_entries {
+        return Err(ProtonError::Malformed("missing \"entries\" field".to_string()));
+    }
+
+    let version = obj
+        .get("version")
+        .and_then(JsonValue::as_u64)
+        .ok_or_else(|| ProtonError::Malformed("missing or invalid \"version\" field".to_string()))?;
+    if version != 1 {
+        return Err(ProtonError::UnsupportedVersion(version));
+    }
+
+    let entries_arr = obj
+        .get("entries")
+        .and_then(JsonValue::as_array)
+        .cloned()
+        .ok_or_else(|| ProtonError::Malformed("\"entries\" is not an array".to_string()))?;
+
+    let mut entries = Vec::new();
+    let mut skipped = Vec::new();
+    for (idx, entry_val) in entries_arr.iter().enumerate() {
+        let context = format!("entry {idx}");
+        match build_entry(entry_val, unix_time) {
+            Ok(entry) => entries.push(entry),
+            Err(reason) => skipped.push(ImportWarning { context, reason }),
+        }
+    }
+
+    Ok(ProtonBatch { entries, total: entries_arr.len(), skipped })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn fixture_text() -> String {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/proton_authenticator_sample.json");
+        fs::read_to_string(path).unwrap()
+    }
+
+    #[test]
+    fn fixture_imports_totp_and_hotp_skips_steam_and_preserves_unknown_field() {
+        let batch = parse_proton_export(&fixture_text(), 1_700_000_000).unwrap();
+
+        assert_eq!(batch.total, 3);
+        assert_eq!(batch.entries.len(), 2, "the Totp-tagged hotp-shaped uri and the plain totp uri both import");
+        assert_eq!(batch.skipped.len(), 1, "the Steam entry must be skipped, not dropped");
+
+        let totp = batch.entries.iter().find(|e| e.entry_type == vault::EntryType::Totp).expect("totp entry");
+        assert_eq!(totp.issuer, Some("MYISSUER".to_string()));
+        assert_eq!(totp.algorithm, vault::Algorithm::Sha256);
+        assert_eq!(totp.digits, 8);
+        assert_eq!(totp.note, Some("A note".to_string()));
+        assert_eq!(
+            totp.ext.get("futureProtonField"),
+            Some(&serde_json::json!("preserved")),
+            "an unrecognized field on the entry object must be preserved (I9)"
+        );
+
+        let hotp = batch.entries.iter().find(|e| e.entry_type == vault::EntryType::Hotp).expect("hotp entry");
+        assert_eq!(hotp.counter, Some(7));
+
+        assert!(batch.skipped[0].reason.to_lowercase().contains("steam"));
+    }
+
+    #[test]
+    fn detects_password_protected_export_and_fails_with_a_specific_error() {
+        let text = serde_json::json!({
+            "salt": "c29tZXNhbHQ=",
+            "encryptedData": "...",
+        })
+        .to_string();
+        let err = parse_proton_export(&text, 0).unwrap_err();
+        assert_eq!(err, ProtonError::PasswordProtected);
+    }
+
+    #[test]
+    fn rejects_unsupported_version() {
+        let text = serde_json::json!({ "version": 2, "entries": [] }).to_string();
+        let err = parse_proton_export(&text, 0).unwrap_err();
+        assert_eq!(err, ProtonError::UnsupportedVersion(2));
+    }
+
+    #[test]
+    fn garbage_input_never_panics() {
+        for sample in ["", "not json", "{", "null", "[]", "{\"entries\": \"nope\"}"] {
+            let _ = parse_proton_export(sample, 0);
+        }
+    }
+
+    #[test]
+    fn an_entry_with_an_already_valid_secret_never_leaks_it_in_a_skip_reason() {
+        let text = serde_json::json!({
+            "version": 1,
+            "entries": [{
+                "id": "e1",
+                "content": {
+                    "uri": "otpauth://totp/Label?secret=JBSWY3DPEHPK3PXP&digits=42",
+                    "entry_type": "Totp"
+                }
+            }]
+        })
+        .to_string();
+        let batch = parse_proton_export(&text, 0).unwrap();
+        assert!(batch.entries.is_empty());
+        assert_eq!(batch.skipped.len(), 1);
+        assert!(!batch.skipped[0].reason.contains("JBSWY3DPEHPK3PXP"));
+    }
+}

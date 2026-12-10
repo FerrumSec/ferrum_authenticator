@@ -747,15 +747,29 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_current_code(
     ): Int
+    external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_export_cxf(
+    ): Int
+    external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_export_otpauth_list(
+    ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_export_to_passphrase(
     ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_has_changed_since(
+    ): Int
+    external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_import_aegis(
+    ): Int
+    external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_import_cxf(
+    ): Int
+    external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_import_ente(
     ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_import_ferrumvault(
     ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_import_google_migration(
     ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_import_plain_otpauth_list(
+    ): Int
+    external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_import_proton(
+    ): Int
+    external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_import_twofas(
     ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_list_entries(
     ): Int
@@ -792,15 +806,29 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_current_code(`ptr`: Long,`entryId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_ferrum_ffi_fn_method_vaulthandle_export_cxf(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ferrum_ffi_fn_method_vaulthandle_export_otpauth_list(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_export_to_passphrase(`ptr`: Long,`passphrase`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_has_changed_since(`ptr`: Long,`unixTime`: Long,uniffi_out_err: Pointer, 
     ): Byte
+    external fun uniffi_ferrum_ffi_fn_method_vaulthandle_import_aegis(`ptr`: Long,`text`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ferrum_ffi_fn_method_vaulthandle_import_cxf(`ptr`: Long,`text`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ferrum_ffi_fn_method_vaulthandle_import_ente(`ptr`: Long,`text`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_import_ferrumvault(`ptr`: Long,`bytes`: RustBuffer.ByValue,`passphrase`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_import_google_migration(`ptr`: Long,`migrationUri`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_import_plain_otpauth_list(`ptr`: Long,`text`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ferrum_ffi_fn_method_vaulthandle_import_proton(`ptr`: Long,`text`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ferrum_ffi_fn_method_vaulthandle_import_twofas(`ptr`: Long,`text`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_list_entries(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -954,10 +982,25 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_current_code() and 0xFFFF) != 25139) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_export_cxf() and 0xFFFF) != 38002) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_export_otpauth_list() and 0xFFFF) != 48181) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_export_to_passphrase() and 0xFFFF) != 63577) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_has_changed_since() and 0xFFFF) != 24608) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_aegis() and 0xFFFF) != 63453) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_cxf() and 0xFFFF) != 5615) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_ente() and 0xFFFF) != 47620) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_ferrumvault() and 0xFFFF) != 6601) {
@@ -967,6 +1010,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_plain_otpauth_list() and 0xFFFF) != 43688) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_proton() and 0xFFFF) != 25362) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_twofas() and 0xFFFF) != 29147) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_list_entries() and 0xFFFF) != 57273) {
@@ -1418,6 +1467,36 @@ public interface VaultHandleInterface {
     fun `currentCode`(`entryId`: kotlin.String): FfiCode
     
     /**
+     * Exports this handle's current in-memory entries as a plaintext CXF
+     * 1.0 JSON file (FR-EX-3). HOTP entries are excluded (CXF 1.0 has no
+     * HOTP credential type) and counted in the result's `skipped_hotp`,
+     * never silently dropped (`FORMAT.md` §8).
+     *
+     * **This is not passphrase-protected**, for the same reason and with
+     * the same shell-side re-authentication/warning responsibility as
+     * [`Self::export_otpauth_list`] above.
+     */
+    fun `exportCxf`(): FfiCxfExportResult
+    
+    /**
+     * Exports this handle's current in-memory entries as a plaintext
+     * `otpauth://` list, one URI per line (FR-EX-3) — the exact shape
+     * `import_plain_otpauth_list` reads back (FR-IM-3), so this is the
+     * "copy my codes to another app" round trip in one line per entry.
+     *
+     * **This is not passphrase-protected.** Every secret in this handle
+     * is in the returned text, readable by anything that can read it.
+     * Unlike [`Self::export_to_passphrase`], this method does not ask for
+     * a passphrase and does not check anything about who is calling it —
+     * requiring re-authentication before calling this, and showing the
+     * user an explicit "this file is unprotected" warning, is the
+     * *shell's* responsibility (FR-EX-3), exactly as it already is for
+     * show-as-QR and delete (FR-LK-5) and for `export_to_passphrase`'s own
+     * passphrase-strength guidance.
+     */
+    fun `exportOtpauthList`(): kotlin.String
+    
+    /**
      * Exports this handle's *current in-memory* entries as an encrypted
      * `.ferrumvault` file, wrapped under `passphrase` (FR-EX-1) — not a
      * re-read of the on-device file, so an export always reflects
@@ -1442,6 +1521,33 @@ public interface VaultHandleInterface {
      * last export is stale.
      */
     fun `hasChangedSince`(`unixTime`: kotlin.Long): kotlin.Boolean
+    
+    /**
+     * Imports an Aegis plaintext JSON export (FR-IM-5). An *encrypted*
+     * Aegis export fails with [`FfiVaultError::AegisEncrypted`] — this
+     * build deliberately does not implement Aegis's own scrypt+AES-GCM-256
+     * scheme (invariant I4: no second, hastily-added crypto primitive);
+     * the user is expected to re-export from Aegis without encryption.
+     */
+    fun `importAegis`(`text`: kotlin.String): FfiThirdPartyImportResult
+    
+    /**
+     * Imports a CXF 1.0 JSON export (FR-IM-4). CXF has no HOTP credential
+     * type — any HOTP-shaped credential is skipped and counted (via
+     * `skipped`), never silently dropped, same as every unsupported
+     * credential type/algorithm/out-of-range field in this format.
+     */
+    fun `importCxf`(`text`: kotlin.String): FfiThirdPartyImportResult
+    
+    /**
+     * Imports an Ente Auth plaintext export (FR-IM-5) — the same
+     * one-`otpauth://`-URI-per-line wire format `import_plain_otpauth_list`
+     * already handles (see `import::ente`'s module docs for why this
+     * isn't a second parser), exposed under its own name so a shell can
+     * label the Ente Auth import flow without the caller needing to know
+     * the two formats happen to coincide.
+     */
+    fun `importEnte`(`text`: kotlin.String): FfiPlainListImportResult
     
     /**
      * Imports a `.ferrumvault` export file (FR-IM-1): opens `bytes` with
@@ -1473,6 +1579,22 @@ public interface VaultHandleInterface {
      * their line number and the specific parse failure.
      */
     fun `importPlainOtpauthList`(`text`: kotlin.String): FfiPlainListImportResult
+    
+    /**
+     * Imports a Proton Authenticator JSON export (FR-IM-5). A
+     * password-protected Proton Authenticator export fails with
+     * [`FfiVaultError::ProtonPasswordProtected`], for the same reason as
+     * [`Self::import_aegis`]/[`Self::import_twofas`].
+     */
+    fun `importProton`(`text`: kotlin.String): FfiThirdPartyImportResult
+    
+    /**
+     * Imports a 2FAS plaintext backup file (FR-IM-5). An *encrypted*
+     * (password-protected) 2FAS backup fails with
+     * [`FfiVaultError::TwoFasEncrypted`] for the same reason as
+     * [`Self::import_aegis`] — no second KDF/cipher scheme added here.
+     */
+    fun `importTwofas`(`text`: kotlin.String): FfiThirdPartyImportResult
     
     /**
      * Every live (non-tombstoned) entry, for the Code list screen
@@ -1654,6 +1776,58 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
 
     
     /**
+     * Exports this handle's current in-memory entries as a plaintext CXF
+     * 1.0 JSON file (FR-EX-3). HOTP entries are excluded (CXF 1.0 has no
+     * HOTP credential type) and counted in the result's `skipped_hotp`,
+     * never silently dropped (`FORMAT.md` §8).
+     *
+     * **This is not passphrase-protected**, for the same reason and with
+     * the same shell-side re-authentication/warning responsibility as
+     * [`Self::export_otpauth_list`] above.
+     */override fun `exportCxf`(): FfiCxfExportResult {
+            return FfiConverterTypeFfiCxfExportResult.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_export_cxf(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Exports this handle's current in-memory entries as a plaintext
+     * `otpauth://` list, one URI per line (FR-EX-3) — the exact shape
+     * `import_plain_otpauth_list` reads back (FR-IM-3), so this is the
+     * "copy my codes to another app" round trip in one line per entry.
+     *
+     * **This is not passphrase-protected.** Every secret in this handle
+     * is in the returned text, readable by anything that can read it.
+     * Unlike [`Self::export_to_passphrase`], this method does not ask for
+     * a passphrase and does not check anything about who is calling it —
+     * requiring re-authentication before calling this, and showing the
+     * user an explicit "this file is unprotected" warning, is the
+     * *shell's* responsibility (FR-EX-3), exactly as it already is for
+     * show-as-QR and delete (FR-LK-5) and for `export_to_passphrase`'s own
+     * passphrase-strength guidance.
+     */override fun `exportOtpauthList`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_export_otpauth_list(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Exports this handle's *current in-memory* entries as an encrypted
      * `.ferrumvault` file, wrapped under `passphrase` (FR-EX-1) — not a
      * re-read of the on-device file, so an export always reflects
@@ -1697,6 +1871,72 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
         it,
         
         FfiConverterLong.lower(`unixTime`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Imports an Aegis plaintext JSON export (FR-IM-5). An *encrypted*
+     * Aegis export fails with [`FfiVaultError::AegisEncrypted`] — this
+     * build deliberately does not implement Aegis's own scrypt+AES-GCM-256
+     * scheme (invariant I4: no second, hastily-added crypto primitive);
+     * the user is expected to re-export from Aegis without encryption.
+     */
+    @Throws(FfiVaultException::class)override fun `importAegis`(`text`: kotlin.String): FfiThirdPartyImportResult {
+            return FfiConverterTypeFfiThirdPartyImportResult.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiVaultException) { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_import_aegis(
+        it,
+        
+        FfiConverterString.lower(`text`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Imports a CXF 1.0 JSON export (FR-IM-4). CXF has no HOTP credential
+     * type — any HOTP-shaped credential is skipped and counted (via
+     * `skipped`), never silently dropped, same as every unsupported
+     * credential type/algorithm/out-of-range field in this format.
+     */
+    @Throws(FfiVaultException::class)override fun `importCxf`(`text`: kotlin.String): FfiThirdPartyImportResult {
+            return FfiConverterTypeFfiThirdPartyImportResult.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiVaultException) { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_import_cxf(
+        it,
+        
+        FfiConverterString.lower(`text`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Imports an Ente Auth plaintext export (FR-IM-5) — the same
+     * one-`otpauth://`-URI-per-line wire format `import_plain_otpauth_list`
+     * already handles (see `import::ente`'s module docs for why this
+     * isn't a second parser), exposed under its own name so a shell can
+     * label the Ente Auth import flow without the caller needing to know
+     * the two formats happen to coincide.
+     */
+    @Throws(FfiVaultException::class)override fun `importEnte`(`text`: kotlin.String): FfiPlainListImportResult {
+            return FfiConverterTypeFfiPlainListImportResult.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiVaultException) { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_import_ente(
+        it,
+        
+        FfiConverterString.lower(`text`),_status)
 }
     }
     )
@@ -1765,6 +2005,48 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
     callWithHandle {
     uniffiRustCallWithError(FfiVaultException) { _status ->
     UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_import_plain_otpauth_list(
+        it,
+        
+        FfiConverterString.lower(`text`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Imports a Proton Authenticator JSON export (FR-IM-5). A
+     * password-protected Proton Authenticator export fails with
+     * [`FfiVaultError::ProtonPasswordProtected`], for the same reason as
+     * [`Self::import_aegis`]/[`Self::import_twofas`].
+     */
+    @Throws(FfiVaultException::class)override fun `importProton`(`text`: kotlin.String): FfiThirdPartyImportResult {
+            return FfiConverterTypeFfiThirdPartyImportResult.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiVaultException) { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_import_proton(
+        it,
+        
+        FfiConverterString.lower(`text`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Imports a 2FAS plaintext backup file (FR-IM-5). An *encrypted*
+     * (password-protected) 2FAS backup fails with
+     * [`FfiVaultError::TwoFasEncrypted`] for the same reason as
+     * [`Self::import_aegis`] — no second KDF/cipher scheme added here.
+     */
+    @Throws(FfiVaultException::class)override fun `importTwofas`(`text`: kotlin.String): FfiThirdPartyImportResult {
+            return FfiConverterTypeFfiThirdPartyImportResult.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiVaultException) { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_import_twofas(
         it,
         
         FfiConverterString.lower(`text`),_status)
@@ -2002,6 +2284,61 @@ public object FfiConverterTypeFfiCodeParams: FfiConverterRustBuffer<FfiCodeParam
             FfiConverterUInt.write(value.`digits`, buf)
             FfiConverterOptionalULong.write(value.`periodSecs`, buf)
             FfiConverterOptionalULong.write(value.`counter`, buf)
+    }
+}
+
+
+
+/**
+ * The result of a plaintext CXF export (FR-EX-3): the file's bytes, how
+ * many entries made it in, and how many HOTP entries were excluded and
+ * counted rather than silently dropped (CXF 1.0 has no HOTP credential
+ * type — `FORMAT.md` §8). Mirrors `import::CxfExport`.
+ *
+ * **This file is never passphrase-protected** — anyone who opens it can
+ * read every secret in it. Requiring re-authentication before calling
+ * [`crate::VaultHandle::export_cxf`] and warning the user the resulting
+ * file is unprotected are the *shell's* job (FR-EX-3); this type and the
+ * method that produces it do not enforce either.
+ */
+data class FfiCxfExportResult (
+    var `data`: kotlin.ByteArray
+    , 
+    var `exported`: kotlin.UInt
+    , 
+    var `skippedHotp`: kotlin.UInt
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiCxfExportResult: FfiConverterRustBuffer<FfiCxfExportResult> {
+    override fun read(buf: ByteBuffer): FfiCxfExportResult {
+        return FfiCxfExportResult(
+            FfiConverterByteArray.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiCxfExportResult) = (
+            FfiConverterByteArray.allocationSize(value.`data`) +
+            FfiConverterUInt.allocationSize(value.`exported`) +
+            FfiConverterUInt.allocationSize(value.`skippedHotp`)
+    )
+
+    override fun write(value: FfiCxfExportResult, buf: ByteBuffer) {
+            FfiConverterByteArray.write(value.`data`, buf)
+            FfiConverterUInt.write(value.`exported`, buf)
+            FfiConverterUInt.write(value.`skippedHotp`, buf)
     }
 }
 
@@ -2266,6 +2603,51 @@ public object FfiConverterTypeFfiGoogleMigrationImportResult: FfiConverterRustBu
 
 
 /**
+ * One record (an entry, a credential, a service) from a CXF/Aegis/2FAS/
+ * Proton Authenticator import that didn't become an entry, with enough
+ * context for a result screen to show why. Mirrors `import::ImportWarning`
+ * — deliberately never carries the record's own secret (see that type's
+ * doc comment for why a seemingly-"bad" record can still contain one).
+ */
+data class FfiImportWarning (
+    var `context`: kotlin.String
+    , 
+    var `reason`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiImportWarning: FfiConverterRustBuffer<FfiImportWarning> {
+    override fun read(buf: ByteBuffer): FfiImportWarning {
+        return FfiImportWarning(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiImportWarning) = (
+            FfiConverterString.allocationSize(value.`context`) +
+            FfiConverterString.allocationSize(value.`reason`)
+    )
+
+    override fun write(value: FfiImportWarning, buf: ByteBuffer) {
+            FfiConverterString.write(value.`context`, buf)
+            FfiConverterString.write(value.`reason`, buf)
+    }
+}
+
+
+
+/**
  * Counts reported back to an import flow's result screen (`FORMAT.md`
  * merge rule 5), carried across the FFI boundary. Mirrors
  * `vault::MergeReport` field-for-field.
@@ -2350,6 +2732,61 @@ public object FfiConverterTypeFfiPlainListImportResult: FfiConverterRustBuffer<F
     override fun write(value: FfiPlainListImportResult, buf: ByteBuffer) {
             FfiConverterTypeFfiMergeReport.write(value.`report`, buf)
             FfiConverterSequenceTypeFfiBadLine.write(value.`badLines`, buf)
+    }
+}
+
+
+
+/**
+ * The result of importing a CXF 1.0, Aegis, 2FAS, or Proton Authenticator
+ * export (FR-IM-4, FR-IM-5): the merge counts, how many records this
+ * format exposed in total, and every record this build couldn't use
+ * (wrong/unsupported type, out-of-range field, missing required field),
+ * each with a reason. Shared by all four of
+ * [`crate::VaultHandle::import_cxf`], [`crate::VaultHandle::import_aegis`],
+ * [`crate::VaultHandle::import_twofas`], and
+ * [`crate::VaultHandle::import_proton`] — their underlying formats differ,
+ * but the shape of "what happened" doesn't, so this is one type rather
+ * than four near-identical ones (keeping the `ffi` surface small).
+ */
+data class FfiThirdPartyImportResult (
+    var `report`: FfiMergeReport
+    , 
+    var `total`: kotlin.UInt
+    , 
+    var `skipped`: List<FfiImportWarning>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiThirdPartyImportResult: FfiConverterRustBuffer<FfiThirdPartyImportResult> {
+    override fun read(buf: ByteBuffer): FfiThirdPartyImportResult {
+        return FfiThirdPartyImportResult(
+            FfiConverterTypeFfiMergeReport.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterSequenceTypeFfiImportWarning.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiThirdPartyImportResult) = (
+            FfiConverterTypeFfiMergeReport.allocationSize(value.`report`) +
+            FfiConverterUInt.allocationSize(value.`total`) +
+            FfiConverterSequenceTypeFfiImportWarning.allocationSize(value.`skipped`)
+    )
+
+    override fun write(value: FfiThirdPartyImportResult, buf: ByteBuffer) {
+            FfiConverterTypeFfiMergeReport.write(value.`report`, buf)
+            FfiConverterUInt.write(value.`total`, buf)
+            FfiConverterSequenceTypeFfiImportWarning.write(value.`skipped`, buf)
     }
 }
 
@@ -3073,6 +3510,64 @@ sealed class FfiVaultException: kotlin.Exception() {
             get() = "v1=${ v1 }"
     }
     
+    class CxfMalformed(
+        
+        val v1: kotlin.String
+        ) : FfiVaultException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    class AegisMalformed(
+        
+        val v1: kotlin.String
+        ) : FfiVaultException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    class AegisEncrypted(
+        ) : FfiVaultException() {
+        override val message
+            get() = ""
+    }
+    
+    class TwoFasMalformed(
+        
+        val v1: kotlin.String
+        ) : FfiVaultException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    class TwoFasEncrypted(
+        ) : FfiVaultException() {
+        override val message
+            get() = ""
+    }
+    
+    class ProtonMalformed(
+        
+        val v1: kotlin.String
+        ) : FfiVaultException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    class ProtonUnsupportedVersion(
+        
+        val v1: kotlin.ULong
+        ) : FfiVaultException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    class ProtonPasswordProtected(
+        ) : FfiVaultException() {
+        override val message
+            get() = ""
+    }
+    
 
     
 
@@ -3137,6 +3632,24 @@ public object FfiConverterTypeFfiVaultError : FfiConverterRustBuffer<FfiVaultExc
             18 -> FfiVaultException.MigrationInvalidProtobuf(
                 FfiConverterString.read(buf),
                 )
+            19 -> FfiVaultException.CxfMalformed(
+                FfiConverterString.read(buf),
+                )
+            20 -> FfiVaultException.AegisMalformed(
+                FfiConverterString.read(buf),
+                )
+            21 -> FfiVaultException.AegisEncrypted()
+            22 -> FfiVaultException.TwoFasMalformed(
+                FfiConverterString.read(buf),
+                )
+            23 -> FfiVaultException.TwoFasEncrypted()
+            24 -> FfiVaultException.ProtonMalformed(
+                FfiConverterString.read(buf),
+                )
+            25 -> FfiVaultException.ProtonUnsupportedVersion(
+                FfiConverterULong.read(buf),
+                )
+            26 -> FfiVaultException.ProtonPasswordProtected()
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
     }
@@ -3229,6 +3742,43 @@ public object FfiConverterTypeFfiVaultError : FfiConverterRustBuffer<FfiVaultExc
                 4UL
                 + FfiConverterString.allocationSize(value.v1)
             )
+            is FfiVaultException.CxfMalformed -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+            is FfiVaultException.AegisMalformed -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+            is FfiVaultException.AegisEncrypted -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is FfiVaultException.TwoFasMalformed -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+            is FfiVaultException.TwoFasEncrypted -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is FfiVaultException.ProtonMalformed -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+            is FfiVaultException.ProtonUnsupportedVersion -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterULong.allocationSize(value.v1)
+            )
+            is FfiVaultException.ProtonPasswordProtected -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
         }
     }
 
@@ -3318,6 +3868,43 @@ public object FfiConverterTypeFfiVaultError : FfiConverterRustBuffer<FfiVaultExc
             is FfiVaultException.MigrationInvalidProtobuf -> {
                 buf.putInt(18)
                 FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is FfiVaultException.CxfMalformed -> {
+                buf.putInt(19)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is FfiVaultException.AegisMalformed -> {
+                buf.putInt(20)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is FfiVaultException.AegisEncrypted -> {
+                buf.putInt(21)
+                Unit
+            }
+            is FfiVaultException.TwoFasMalformed -> {
+                buf.putInt(22)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is FfiVaultException.TwoFasEncrypted -> {
+                buf.putInt(23)
+                Unit
+            }
+            is FfiVaultException.ProtonMalformed -> {
+                buf.putInt(24)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is FfiVaultException.ProtonUnsupportedVersion -> {
+                buf.putInt(25)
+                FfiConverterULong.write(value.v1, buf)
+                Unit
+            }
+            is FfiVaultException.ProtonPasswordProtected -> {
+                buf.putInt(26)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -3473,6 +4060,34 @@ public object FfiConverterSequenceTypeFfiEntry: FfiConverterRustBuffer<List<FfiE
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeFfiEntry.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFfiImportWarning: FfiConverterRustBuffer<List<FfiImportWarning>> {
+    override fun read(buf: ByteBuffer): List<FfiImportWarning> {
+        val len = buf.getInt()
+        return List<FfiImportWarning>(len) {
+            FfiConverterTypeFfiImportWarning.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiImportWarning>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiImportWarning.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiImportWarning>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiImportWarning.write(it, buf)
         }
     }
 }

@@ -19,12 +19,19 @@
 //!   object wrapping `vault::open_vault`/`vault::seal_vault` so entries
 //!   persist across app restarts.
 //!
-//! Sprint S5 adds `.ferrumvault` export/import and two third-party import
+//! Sprint S5 added `.ferrumvault` export/import and two third-party import
 //! flows, all as further [`VaultHandle`] methods (`export_to_passphrase`,
 //! `import_ferrumvault`, `import_google_migration`,
 //! `import_plain_otpauth_list`), plus [`passphrase_strength`] and the
-//! result types in the `import_export` module. CXF and the remaining
-//! third-party formats (Aegis, 2FAS, Ente, Proton) are S6's job.
+//! result types in the `import_export` module.
+//!
+//! Sprint S6 adds CXF 1.0 and the Aegis/2FAS/Ente/Proton Authenticator
+//! importers (`import_cxf`, `import_aegis`, `import_twofas`,
+//! `import_proton`, `import_ente`), and plaintext export as either an
+//! `otpauth://` list or a CXF file (`export_otpauth_list`, `export_cxf`) —
+//! deliberately *not* passphrase-protected, unlike `export_to_passphrase`;
+//! see those two methods' doc comments for the shell's re-authentication
+//! and warning responsibility.
 
 mod codegen;
 mod entry;
@@ -37,8 +44,9 @@ pub use entry::{
     FfiParseError,
 };
 pub use import_export::{
-    passphrase_strength, FfiBadLine, FfiGoogleMigrationImportResult, FfiMergeReport,
-    FfiPassphraseStrength, FfiPlainListImportResult,
+    passphrase_strength, FfiBadLine, FfiCxfExportResult, FfiGoogleMigrationImportResult,
+    FfiImportWarning, FfiMergeReport, FfiPassphraseStrength, FfiPlainListImportResult,
+    FfiThirdPartyImportResult,
 };
 pub use vault_handle::{FfiVaultError, VaultHandle};
 

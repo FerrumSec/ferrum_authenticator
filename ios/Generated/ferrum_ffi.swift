@@ -645,6 +645,36 @@ public protocol VaultHandleProtocol: AnyObject, Sendable {
     func currentCode(entryId: String) throws  -> FfiCode
     
     /**
+     * Exports this handle's current in-memory entries as a plaintext CXF
+     * 1.0 JSON file (FR-EX-3). HOTP entries are excluded (CXF 1.0 has no
+     * HOTP credential type) and counted in the result's `skipped_hotp`,
+     * never silently dropped (`FORMAT.md` §8).
+     *
+     * **This is not passphrase-protected**, for the same reason and with
+     * the same shell-side re-authentication/warning responsibility as
+     * [`Self::export_otpauth_list`] above.
+     */
+    func exportCxf()  -> FfiCxfExportResult
+    
+    /**
+     * Exports this handle's current in-memory entries as a plaintext
+     * `otpauth://` list, one URI per line (FR-EX-3) — the exact shape
+     * `import_plain_otpauth_list` reads back (FR-IM-3), so this is the
+     * "copy my codes to another app" round trip in one line per entry.
+     *
+     * **This is not passphrase-protected.** Every secret in this handle
+     * is in the returned text, readable by anything that can read it.
+     * Unlike [`Self::export_to_passphrase`], this method does not ask for
+     * a passphrase and does not check anything about who is calling it —
+     * requiring re-authentication before calling this, and showing the
+     * user an explicit "this file is unprotected" warning, is the
+     * *shell's* responsibility (FR-EX-3), exactly as it already is for
+     * show-as-QR and delete (FR-LK-5) and for `export_to_passphrase`'s own
+     * passphrase-strength guidance.
+     */
+    func exportOtpauthList()  -> String
+    
+    /**
      * Exports this handle's *current in-memory* entries as an encrypted
      * `.ferrumvault` file, wrapped under `passphrase` (FR-EX-1) — not a
      * re-read of the on-device file, so an export always reflects
@@ -669,6 +699,33 @@ public protocol VaultHandleProtocol: AnyObject, Sendable {
      * last export is stale.
      */
     func hasChangedSince(unixTime: Int64)  -> Bool
+    
+    /**
+     * Imports an Aegis plaintext JSON export (FR-IM-5). An *encrypted*
+     * Aegis export fails with [`FfiVaultError::AegisEncrypted`] — this
+     * build deliberately does not implement Aegis's own scrypt+AES-GCM-256
+     * scheme (invariant I4: no second, hastily-added crypto primitive);
+     * the user is expected to re-export from Aegis without encryption.
+     */
+    func importAegis(text: String) throws  -> FfiThirdPartyImportResult
+    
+    /**
+     * Imports a CXF 1.0 JSON export (FR-IM-4). CXF has no HOTP credential
+     * type — any HOTP-shaped credential is skipped and counted (via
+     * `skipped`), never silently dropped, same as every unsupported
+     * credential type/algorithm/out-of-range field in this format.
+     */
+    func importCxf(text: String) throws  -> FfiThirdPartyImportResult
+    
+    /**
+     * Imports an Ente Auth plaintext export (FR-IM-5) — the same
+     * one-`otpauth://`-URI-per-line wire format `import_plain_otpauth_list`
+     * already handles (see `import::ente`'s module docs for why this
+     * isn't a second parser), exposed under its own name so a shell can
+     * label the Ente Auth import flow without the caller needing to know
+     * the two formats happen to coincide.
+     */
+    func importEnte(text: String) throws  -> FfiPlainListImportResult
     
     /**
      * Imports a `.ferrumvault` export file (FR-IM-1): opens `bytes` with
@@ -700,6 +757,22 @@ public protocol VaultHandleProtocol: AnyObject, Sendable {
      * their line number and the specific parse failure.
      */
     func importPlainOtpauthList(text: String) throws  -> FfiPlainListImportResult
+    
+    /**
+     * Imports a Proton Authenticator JSON export (FR-IM-5). A
+     * password-protected Proton Authenticator export fails with
+     * [`FfiVaultError::ProtonPasswordProtected`], for the same reason as
+     * [`Self::import_aegis`]/[`Self::import_twofas`].
+     */
+    func importProton(text: String) throws  -> FfiThirdPartyImportResult
+    
+    /**
+     * Imports a 2FAS plaintext backup file (FR-IM-5). An *encrypted*
+     * (password-protected) 2FAS backup fails with
+     * [`FfiVaultError::TwoFasEncrypted`] for the same reason as
+     * [`Self::import_aegis`] — no second KDF/cipher scheme added here.
+     */
+    func importTwofas(text: String) throws  -> FfiThirdPartyImportResult
     
     /**
      * Every live (non-tombstoned) entry, for the Code list screen
@@ -815,6 +888,50 @@ open func currentCode(entryId: String)throws  -> FfiCode  {
 }
     
     /**
+     * Exports this handle's current in-memory entries as a plaintext CXF
+     * 1.0 JSON file (FR-EX-3). HOTP entries are excluded (CXF 1.0 has no
+     * HOTP credential type) and counted in the result's `skipped_hotp`,
+     * never silently dropped (`FORMAT.md` §8).
+     *
+     * **This is not passphrase-protected**, for the same reason and with
+     * the same shell-side re-authentication/warning responsibility as
+     * [`Self::export_otpauth_list`] above.
+     */
+open func exportCxf() -> FfiCxfExportResult  {
+    return try!  FfiConverterTypeFfiCxfExportResult_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_method_vaulthandle_export_cxf(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Exports this handle's current in-memory entries as a plaintext
+     * `otpauth://` list, one URI per line (FR-EX-3) — the exact shape
+     * `import_plain_otpauth_list` reads back (FR-IM-3), so this is the
+     * "copy my codes to another app" round trip in one line per entry.
+     *
+     * **This is not passphrase-protected.** Every secret in this handle
+     * is in the returned text, readable by anything that can read it.
+     * Unlike [`Self::export_to_passphrase`], this method does not ask for
+     * a passphrase and does not check anything about who is calling it —
+     * requiring re-authentication before calling this, and showing the
+     * user an explicit "this file is unprotected" warning, is the
+     * *shell's* responsibility (FR-EX-3), exactly as it already is for
+     * show-as-QR and delete (FR-LK-5) and for `export_to_passphrase`'s own
+     * passphrase-strength guidance.
+     */
+open func exportOtpauthList() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_method_vaulthandle_export_otpauth_list(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Exports this handle's *current in-memory* entries as an encrypted
      * `.ferrumvault` file, wrapped under `passphrase` (FR-EX-1) — not a
      * re-read of the on-device file, so an export always reflects
@@ -852,6 +969,57 @@ open func hasChangedSince(unixTime: Int64) -> Bool  {
     uniffi_ferrum_ffi_fn_method_vaulthandle_has_changed_since(
             self.uniffiCloneHandle(),
         FfiConverterInt64.lower(unixTime),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Imports an Aegis plaintext JSON export (FR-IM-5). An *encrypted*
+     * Aegis export fails with [`FfiVaultError::AegisEncrypted`] — this
+     * build deliberately does not implement Aegis's own scrypt+AES-GCM-256
+     * scheme (invariant I4: no second, hastily-added crypto primitive);
+     * the user is expected to re-export from Aegis without encryption.
+     */
+open func importAegis(text: String)throws  -> FfiThirdPartyImportResult  {
+    return try  FfiConverterTypeFfiThirdPartyImportResult_lift(try rustCallWithError(FfiConverterTypeFfiVaultError_lift) {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_method_vaulthandle_import_aegis(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(text),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Imports a CXF 1.0 JSON export (FR-IM-4). CXF has no HOTP credential
+     * type — any HOTP-shaped credential is skipped and counted (via
+     * `skipped`), never silently dropped, same as every unsupported
+     * credential type/algorithm/out-of-range field in this format.
+     */
+open func importCxf(text: String)throws  -> FfiThirdPartyImportResult  {
+    return try  FfiConverterTypeFfiThirdPartyImportResult_lift(try rustCallWithError(FfiConverterTypeFfiVaultError_lift) {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_method_vaulthandle_import_cxf(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(text),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Imports an Ente Auth plaintext export (FR-IM-5) — the same
+     * one-`otpauth://`-URI-per-line wire format `import_plain_otpauth_list`
+     * already handles (see `import::ente`'s module docs for why this
+     * isn't a second parser), exposed under its own name so a shell can
+     * label the Ente Auth import flow without the caller needing to know
+     * the two formats happen to coincide.
+     */
+open func importEnte(text: String)throws  -> FfiPlainListImportResult  {
+    return try  FfiConverterTypeFfiPlainListImportResult_lift(try rustCallWithError(FfiConverterTypeFfiVaultError_lift) {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_method_vaulthandle_import_ente(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(text),uniffiCallStatus
     )
 })
 }
@@ -906,6 +1074,38 @@ open func importPlainOtpauthList(text: String)throws  -> FfiPlainListImportResul
     return try  FfiConverterTypeFfiPlainListImportResult_lift(try rustCallWithError(FfiConverterTypeFfiVaultError_lift) {
         uniffiCallStatus in
     uniffi_ferrum_ffi_fn_method_vaulthandle_import_plain_otpauth_list(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(text),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Imports a Proton Authenticator JSON export (FR-IM-5). A
+     * password-protected Proton Authenticator export fails with
+     * [`FfiVaultError::ProtonPasswordProtected`], for the same reason as
+     * [`Self::import_aegis`]/[`Self::import_twofas`].
+     */
+open func importProton(text: String)throws  -> FfiThirdPartyImportResult  {
+    return try  FfiConverterTypeFfiThirdPartyImportResult_lift(try rustCallWithError(FfiConverterTypeFfiVaultError_lift) {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_method_vaulthandle_import_proton(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(text),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Imports a 2FAS plaintext backup file (FR-IM-5). An *encrypted*
+     * (password-protected) 2FAS backup fails with
+     * [`FfiVaultError::TwoFasEncrypted`] for the same reason as
+     * [`Self::import_aegis`] — no second KDF/cipher scheme added here.
+     */
+open func importTwofas(text: String)throws  -> FfiThirdPartyImportResult  {
+    return try  FfiConverterTypeFfiThirdPartyImportResult_lift(try rustCallWithError(FfiConverterTypeFfiVaultError_lift) {
+        uniffiCallStatus in
+    uniffi_ferrum_ffi_fn_method_vaulthandle_import_twofas(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(text),uniffiCallStatus
     )
@@ -1200,6 +1400,76 @@ public func FfiConverterTypeFfiCodeParams_lift(_ buf: RustBuffer) throws -> FfiC
 #endif
 @Sendable public func FfiConverterTypeFfiCodeParams_lower(_ value: FfiCodeParams) -> RustBuffer {
     return FfiConverterTypeFfiCodeParams.lower(value)
+}
+
+
+/**
+ * The result of a plaintext CXF export (FR-EX-3): the file's bytes, how
+ * many entries made it in, and how many HOTP entries were excluded and
+ * counted rather than silently dropped (CXF 1.0 has no HOTP credential
+ * type — `FORMAT.md` §8). Mirrors `import::CxfExport`.
+ *
+ * **This file is never passphrase-protected** — anyone who opens it can
+ * read every secret in it. Requiring re-authentication before calling
+ * [`crate::VaultHandle::export_cxf`] and warning the user the resulting
+ * file is unprotected are the *shell's* job (FR-EX-3); this type and the
+ * method that produces it do not enforce either.
+ */
+public struct FfiCxfExportResult: Equatable, Hashable {
+    public var data: Data
+    public var exported: UInt32
+    public var skippedHotp: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(data: Data, exported: UInt32, skippedHotp: UInt32) {
+        self.data = data
+        self.exported = exported
+        self.skippedHotp = skippedHotp
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FfiCxfExportResult: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiCxfExportResult: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiCxfExportResult {
+        return
+            try FfiCxfExportResult(
+                data: FfiConverterData.read(from: &buf), 
+                exported: FfiConverterUInt32.read(from: &buf), 
+                skippedHotp: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FfiCxfExportResult, into buf: inout [UInt8]) {
+        FfiConverterData.write(value.data, into: &buf)
+        FfiConverterUInt32.write(value.exported, into: &buf)
+        FfiConverterUInt32.write(value.skippedHotp, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiCxfExportResult_lift(_ buf: RustBuffer) throws -> FfiCxfExportResult {
+    return try FfiConverterTypeFfiCxfExportResult.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiCxfExportResult_lower(_ value: FfiCxfExportResult) -> RustBuffer {
+    return FfiConverterTypeFfiCxfExportResult.lower(value)
 }
 
 
@@ -1500,6 +1770,67 @@ public func FfiConverterTypeFfiGoogleMigrationImportResult_lift(_ buf: RustBuffe
 
 
 /**
+ * One record (an entry, a credential, a service) from a CXF/Aegis/2FAS/
+ * Proton Authenticator import that didn't become an entry, with enough
+ * context for a result screen to show why. Mirrors `import::ImportWarning`
+ * — deliberately never carries the record's own secret (see that type's
+ * doc comment for why a seemingly-"bad" record can still contain one).
+ */
+public struct FfiImportWarning: Equatable, Hashable {
+    public var context: String
+    public var reason: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(context: String, reason: String) {
+        self.context = context
+        self.reason = reason
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FfiImportWarning: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiImportWarning: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiImportWarning {
+        return
+            try FfiImportWarning(
+                context: FfiConverterString.read(from: &buf), 
+                reason: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FfiImportWarning, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.context, into: &buf)
+        FfiConverterString.write(value.reason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiImportWarning_lift(_ buf: RustBuffer) throws -> FfiImportWarning {
+    return try FfiConverterTypeFfiImportWarning.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiImportWarning_lower(_ value: FfiImportWarning) -> RustBuffer {
+    return FfiConverterTypeFfiImportWarning.lower(value)
+}
+
+
+/**
  * Counts reported back to an import flow's result screen (`FORMAT.md`
  * merge rule 5), carried across the FFI boundary. Mirrors
  * `vault::MergeReport` field-for-field.
@@ -1617,6 +1948,76 @@ public func FfiConverterTypeFfiPlainListImportResult_lift(_ buf: RustBuffer) thr
 #endif
 @Sendable public func FfiConverterTypeFfiPlainListImportResult_lower(_ value: FfiPlainListImportResult) -> RustBuffer {
     return FfiConverterTypeFfiPlainListImportResult.lower(value)
+}
+
+
+/**
+ * The result of importing a CXF 1.0, Aegis, 2FAS, or Proton Authenticator
+ * export (FR-IM-4, FR-IM-5): the merge counts, how many records this
+ * format exposed in total, and every record this build couldn't use
+ * (wrong/unsupported type, out-of-range field, missing required field),
+ * each with a reason. Shared by all four of
+ * [`crate::VaultHandle::import_cxf`], [`crate::VaultHandle::import_aegis`],
+ * [`crate::VaultHandle::import_twofas`], and
+ * [`crate::VaultHandle::import_proton`] — their underlying formats differ,
+ * but the shape of "what happened" doesn't, so this is one type rather
+ * than four near-identical ones (keeping the `ffi` surface small).
+ */
+public struct FfiThirdPartyImportResult: Equatable, Hashable {
+    public var report: FfiMergeReport
+    public var total: UInt32
+    public var skipped: [FfiImportWarning]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(report: FfiMergeReport, total: UInt32, skipped: [FfiImportWarning]) {
+        self.report = report
+        self.total = total
+        self.skipped = skipped
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FfiThirdPartyImportResult: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiThirdPartyImportResult: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiThirdPartyImportResult {
+        return
+            try FfiThirdPartyImportResult(
+                report: FfiConverterTypeFfiMergeReport.read(from: &buf), 
+                total: FfiConverterUInt32.read(from: &buf), 
+                skipped: FfiConverterSequenceTypeFfiImportWarning.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FfiThirdPartyImportResult, into buf: inout [UInt8]) {
+        FfiConverterTypeFfiMergeReport.write(value.report, into: &buf)
+        FfiConverterUInt32.write(value.total, into: &buf)
+        FfiConverterSequenceTypeFfiImportWarning.write(value.skipped, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiThirdPartyImportResult_lift(_ buf: RustBuffer) throws -> FfiThirdPartyImportResult {
+    return try FfiConverterTypeFfiThirdPartyImportResult.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiThirdPartyImportResult_lower(_ value: FfiThirdPartyImportResult) -> RustBuffer {
+    return FfiConverterTypeFfiThirdPartyImportResult.lower(value)
 }
 
 
@@ -2214,6 +2615,19 @@ enum FfiVaultError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError 
     )
     case MigrationInvalidProtobuf(String
     )
+    case CxfMalformed(String
+    )
+    case AegisMalformed(String
+    )
+    case AegisEncrypted
+    case TwoFasMalformed(String
+    )
+    case TwoFasEncrypted
+    case ProtonMalformed(String
+    )
+    case ProtonUnsupportedVersion(UInt64
+    )
+    case ProtonPasswordProtected
 
     
 
@@ -2288,6 +2702,24 @@ public struct FfiConverterTypeFfiVaultError: FfiConverterRustBuffer {
         case 18: return .MigrationInvalidProtobuf(
             try FfiConverterString.read(from: &buf)
             )
+        case 19: return .CxfMalformed(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 20: return .AegisMalformed(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 21: return .AegisEncrypted
+        case 22: return .TwoFasMalformed(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 23: return .TwoFasEncrypted
+        case 24: return .ProtonMalformed(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 25: return .ProtonUnsupportedVersion(
+            try FfiConverterUInt64.read(from: &buf)
+            )
+        case 26: return .ProtonPasswordProtected
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -2385,6 +2817,43 @@ public struct FfiConverterTypeFfiVaultError: FfiConverterRustBuffer {
             writeInt(&buf, Int32(18))
             FfiConverterString.write(v1, into: &buf)
             
+        
+        case let .CxfMalformed(v1):
+            writeInt(&buf, Int32(19))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .AegisMalformed(v1):
+            writeInt(&buf, Int32(20))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case .AegisEncrypted:
+            writeInt(&buf, Int32(21))
+        
+        
+        case let .TwoFasMalformed(v1):
+            writeInt(&buf, Int32(22))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case .TwoFasEncrypted:
+            writeInt(&buf, Int32(23))
+        
+        
+        case let .ProtonMalformed(v1):
+            writeInt(&buf, Int32(24))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .ProtonUnsupportedVersion(v1):
+            writeInt(&buf, Int32(25))
+            FfiConverterUInt64.write(v1, into: &buf)
+            
+        
+        case .ProtonPasswordProtected:
+            writeInt(&buf, Int32(26))
+        
         }
     }
 }
@@ -2525,6 +2994,31 @@ fileprivate struct FfiConverterSequenceTypeFfiEntry: FfiConverterRustBuffer {
         return seq
     }
 }
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeFfiImportWarning: FfiConverterRustBuffer {
+    typealias SwiftType = [FfiImportWarning]
+
+    public static func write(_ value: [FfiImportWarning], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeFfiImportWarning.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [FfiImportWarning] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [FfiImportWarning]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeFfiImportWarning.read(from: &buf))
+        }
+        return seq
+    }
+}
 /**
  * Returns this crate's version string (`CARGO_PKG_VERSION`).
  *
@@ -2650,10 +3144,25 @@ private let initializationResult: InitializationResult = {
     if (uniffi_ferrum_ffi_checksum_method_vaulthandle_current_code() != 25139) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_ferrum_ffi_checksum_method_vaulthandle_export_cxf() != 38002) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ferrum_ffi_checksum_method_vaulthandle_export_otpauth_list() != 48181) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_ferrum_ffi_checksum_method_vaulthandle_export_to_passphrase() != 63577) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ferrum_ffi_checksum_method_vaulthandle_has_changed_since() != 24608) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ferrum_ffi_checksum_method_vaulthandle_import_aegis() != 63453) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ferrum_ffi_checksum_method_vaulthandle_import_cxf() != 5615) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ferrum_ffi_checksum_method_vaulthandle_import_ente() != 47620) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ferrum_ffi_checksum_method_vaulthandle_import_ferrumvault() != 6601) {
@@ -2663,6 +3172,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ferrum_ffi_checksum_method_vaulthandle_import_plain_otpauth_list() != 43688) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ferrum_ffi_checksum_method_vaulthandle_import_proton() != 25362) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ferrum_ffi_checksum_method_vaulthandle_import_twofas() != 29147) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ferrum_ffi_checksum_method_vaulthandle_list_entries() != 57273) {

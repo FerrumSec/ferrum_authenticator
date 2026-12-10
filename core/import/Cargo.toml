@@ -20,6 +20,11 @@ vault = { path = "../vault" }
 # this crate handles are untrusted input, per invariant I3 handled only in
 # Rust.
 uri = { path = "../uri" }
+# RFC-defined digit/period ranges (`MIN_DIGITS`/`MAX_DIGITS`/`MIN_PERIOD_SECS`/
+# `MAX_PERIOD_SECS`), reused by the CXF/Aegis/2FAS importers below so their
+# out-of-range checks stay in exactly one place rather than redefining the
+# same bounds `uri::parse_otpauth` already enforces.
+otp = { path = "../otp" }
 # WHATWG URL parsing for `otpauth-migration://offline?data=...` (the same
 # crate `uri` already uses for `otpauth://`; no networking is performed —
 # pure string parsing, invariant I1).
@@ -29,3 +34,9 @@ base64 = "0.23"
 # Fresh ids for every entry produced from a non-Ferrum source (merge rule 4).
 uuid = { version = "1", features = ["v4"] }
 thiserror = "1"
+# JSON parsing for CXF 1.0, Aegis, 2FAS, and Proton Authenticator's export
+# formats (Ente Auth's plaintext export is a plain `otpauth://` list, the
+# same wire shape as `plain_list`/FR-IM-3 — no JSON involved there).
+# Untrusted input, handled only in Rust per invariant I3.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

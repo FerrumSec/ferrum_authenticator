@@ -1,0 +1,470 @@
+//! FIDO Alliance Credential Exchange Format (CXF) 1.0 JSON import (FR-IM-4).
+//!
+//! CXF is a general-purpose credential export format (passwords, passkeys,
+//! payment cards, TOTP, and more) organized as `accounts[].items[].
+//! credentials[]`, where each credential is a JSON object discriminated by
+//! its own `"type"` field. This module only looks at `"totp"` credentials —
+//! **CXF 1.0 has no HOTP credential type at all** (confirmed against the
+//! format's own `CredentialType` constants: `totp` exists, `hotp` does
+//! not). Any credential whose `"type"` isn't `"totp"` is counted as
+//! skipped, with a reason, rather than silently dropped — this explicitly
+//! includes a hypothetical/non-conformant `"type": "hotp"` credential, so a
+//! producer that doesn't follow the spec strictly still gets an honest
+//! "this wasn't imported" instead of nothing.
+//!
+//! Field mapping follows `FORMAT.md` §8 / the `vault-format` skill's
+//! "Mapping to other formats" table: `secret` (Base32), `algorithm`
+//! (lower-case `sha1`/`sha256`/`sha512`), `digits`, `period`, `issuer`,
+//! and `username` (-> `account`). Any other key on a `totp` credential
+//! object is preserved verbatim into the produced [`vault::Entry::ext`]
+//! (I9's "unknown fields survive a round trip" rule, applied here to CXF's
+//! own documented extensibility model rather than a parallel mechanism).
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+use serde_json::Value as JsonValue;
+use uuid::Uuid;
+
+use crate::ImportWarning;
+
+/// Everything that can go wrong turning a CXF export file into accounts.
+/// Every variant is a clean rejection of the *whole file* — malformed
+/// individual credentials are reported per-credential in
+/// [`CxfBatch::skipped`] instead, exactly like `plain_list`'s bad lines.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CxfError {
+    #[error("not valid CXF JSON: {0}")]
+    Malformed(String),
+}
+
+/// The result of importing one CXF export file: every `totp` credential
+/// that converted cleanly, plus every credential this version couldn't use
+/// (wrong type — including HOTP — unsupported algorithm, out-of-range
+/// digits/period, or a missing required field), each with a reason.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CxfBatch {
+    pub entries: Vec<vault::Entry>,
+    /// Total credentials seen across every item in every account,
+    /// regardless of type — `entries.len() + skipped.len() == total`.
+    pub total: usize,
+    pub skipped: Vec<ImportWarning>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CxfHeader {
+    #[serde(default)]
+    accounts: Vec<CxfAccount>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CxfAccount {
+    #[serde(default)]
+    items: Vec<CxfItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CxfItem {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    credentials: Vec<JsonValue>,
+}
+
+/// Field names this module recognizes on a `totp` credential object —
+/// everything else on that object is preserved into `Entry::ext` (I9).
+const KNOWN_TOTP_FIELDS: &[&str] =
+    &["type", "secret", "period", "digits", "username", "algorithm", "issuer"];
+
+fn build_totp_entry(cred: &JsonValue, item_title: &str, unix_time: i64) -> Result<vault::Entry, String> {
+    let obj = cred.as_object().ok_or_else(|| "credential is not a JSON object".to_string())?;
+
+    let secret_text = obj
+        .get("secret")
+        .and_then(JsonValue::as_str)
+        .ok_or_else(|| "missing \"secret\" field".to_string())?;
+    let secret_bytes = uri::decode_base32_secret(secret_text).map_err(|e| format!("invalid secret: {e}"))?;
+    let secret = uri::encode_base32_secret(&secret_bytes);
+
+    let algorithm = match obj.get("algorithm").and_then(JsonValue::as_str) {
+        None => uri::DEFAULT_ALGORITHM,
+        Some("sha1") => uri::OtpAlgorithm::Sha1,
+        Some("sha256") => uri::OtpAlgorithm::Sha256,
+        Some("sha512") => uri::OtpAlgorithm::Sha512,
+        Some(other) => return Err(format!("unsupported algorithm {other:?}")),
+    };
+
+    let digits: u32 = match obj.get("digits") {
+        None => uri::DEFAULT_DIGITS,
+        Some(v) => {
+            let n = v.as_u64().ok_or_else(|| "invalid \"digits\" value".to_string())?;
+            let n: u32 = n.try_into().map_err(|_| "\"digits\" value out of range".to_string())?;
+            if !(otp::MIN_DIGITS..=otp::MAX_DIGITS).contains(&n) {
+                return Err(format!("digits must be between {} and {}, got {n}", otp::MIN_DIGITS, otp::MAX_DIGITS));
+            }
+            n
+        }
+    };
+
+    let period: u64 = match obj.get("period") {
+        None => uri::DEFAULT_PERIOD_SECS,
+        Some(v) => {
+            let n = v.as_u64().ok_or_else(|| "invalid \"period\" value".to_string())?;
+            if !(otp::MIN_PERIOD_SECS..=otp::MAX_PERIOD_SECS).contains(&n) {
+                return Err(format!(
+                    "period must be between {} and {} seconds, got {n}",
+                    otp::MIN_PERIOD_SECS,
+                    otp::MAX_PERIOD_SECS
+                ));
+            }
+            n
+        }
+    };
+
+    let issuer = obj
+        .get("issuer")
+        .and_then(JsonValue::as_str)
+        .map(str::to_string)
+        .filter(|s| !s.is_empty());
+
+    let account = obj
+        .get("username")
+        .and_then(JsonValue::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| if item_title.is_empty() { None } else { Some(item_title.to_string()) })
+        .unwrap_or_else(|| "imported".to_string());
+
+    let mut ext: BTreeMap<String, JsonValue> = BTreeMap::new();
+    for (key, value) in obj {
+        if !KNOWN_TOTP_FIELDS.contains(&key.as_str()) {
+            ext.insert(key.clone(), value.clone());
+        }
+    }
+
+    Ok(vault::Entry {
+        id: Uuid::new_v4(),
+        entry_type: vault::EntryType::Totp,
+        issuer,
+        account,
+        secret,
+        algorithm: match algorithm {
+            uri::OtpAlgorithm::Sha1 => vault::Algorithm::Sha1,
+            uri::OtpAlgorithm::Sha256 => vault::Algorithm::Sha256,
+            uri::OtpAlgorithm::Sha512 => vault::Algorithm::Sha512,
+        },
+        digits,
+        period: Some(period),
+        counter: None,
+        note: None,
+        favorite: false,
+        sort: 0,
+        created_at: unix_time,
+        updated_at: unix_time,
+        deleted_at: None,
+        ext,
+    })
+}
+
+/// Parses `text` as a CXF 1.0 export file. Never panics: every credential
+/// is handled defensively (a malformed one is skipped with a reason, never
+/// a crash), and the only whole-file rejection is invalid top-level JSON.
+pub fn parse_cxf(text: &str, unix_time: i64) -> Result<CxfBatch, CxfError> {
+    let header: CxfHeader = serde_json::from_str(text).map_err(|e| CxfError::Malformed(e.to_string()))?;
+
+    let mut entries = Vec::new();
+    let mut skipped = Vec::new();
+    let mut total = 0usize;
+
+    for (account_idx, account) in header.accounts.iter().enumerate() {
+        for (item_idx, item) in account.items.iter().enumerate() {
+            for (cred_idx, cred) in item.credentials.iter().enumerate() {
+                total += 1;
+                let context = if item.title.is_empty() {
+                    format!("account {account_idx}, item {item_idx}, credential {cred_idx}")
+                } else {
+                    format!("account {account_idx}, item {item_idx:?} ({:?}), credential {cred_idx}", item.title)
+                };
+
+                let cred_type = cred.get("type").and_then(JsonValue::as_str);
+                match cred_type {
+                    Some("totp") => match build_totp_entry(cred, &item.title, unix_time) {
+                        Ok(entry) => entries.push(entry),
+                        Err(reason) => skipped.push(ImportWarning { context, reason }),
+                    },
+                    Some("hotp") => skipped.push(ImportWarning {
+                        context,
+                        reason: "CXF 1.0 has no HOTP credential type; this entry was skipped, not imported"
+                            .to_string(),
+                    }),
+                    Some(other) => skipped.push(ImportWarning {
+                        context,
+                        reason: format!("unsupported CXF credential type {other:?}"),
+                    }),
+                    None => skipped.push(ImportWarning {
+                        context,
+                        reason: "credential has no \"type\" field".to_string(),
+                    }),
+                }
+            }
+        }
+    }
+
+    Ok(CxfBatch { entries, total, skipped })
+}
+
+/// The result of [`write_cxf`]: the export's JSON text, how many entries
+/// made it in, and how many were excluded for being HOTP (CXF 1.0 has no
+/// HOTP credential type — `FORMAT.md` §8 requires this count be reported,
+/// not silently dropped, the export-side mirror of this module's own
+/// import-side skip-and-count rule).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CxfExport {
+    pub json: String,
+    pub exported: usize,
+    pub skipped_hotp: usize,
+}
+
+/// Builds a plaintext (unencrypted) CXF 1.0 JSON export of `entries`
+/// (FR-EX-3). Tombstoned entries are never exported. HOTP entries are
+/// excluded (counted in [`CxfExport::skipped_hotp`]) since CXF 1.0 has no
+/// credential type for them.
+///
+/// **This file is not passphrase-protected** — every secret in `entries`
+/// is readable by anyone who opens it. Unlike `vault::seal_vault_for_export`
+/// (S5's `.ferrumvault` export), this function does not ask for or check
+/// anything; requiring re-authentication before calling this and warning
+/// the user the resulting file is unprotected are the *shell's*
+/// responsibility (FR-EX-3), exactly as `export_to_passphrase` already
+/// leaves re-auth to the shell for the encrypted case.
+pub fn write_cxf(entries: &[vault::Entry], exporter_display_name: &str, timestamp: u64) -> CxfExport {
+    let mut items = Vec::new();
+    let mut exported = 0usize;
+    let mut skipped_hotp = 0usize;
+
+    for entry in entries {
+        if entry.deleted_at.is_some() {
+            continue;
+        }
+        if entry.entry_type == vault::EntryType::Hotp {
+            skipped_hotp += 1;
+            continue;
+        }
+
+        let algorithm = match entry.algorithm {
+            vault::Algorithm::Sha1 => "sha1",
+            vault::Algorithm::Sha256 => "sha256",
+            vault::Algorithm::Sha512 => "sha512",
+        };
+        let mut credential = serde_json::json!({
+            "type": "totp",
+            "secret": entry.secret,
+            "period": entry.period.unwrap_or(uri::DEFAULT_PERIOD_SECS),
+            "digits": entry.digits,
+            "algorithm": algorithm,
+            "username": entry.account,
+        });
+        if let Some(issuer) = &entry.issuer {
+            credential["issuer"] = serde_json::json!(issuer);
+        }
+
+        let title = match &entry.issuer {
+            Some(issuer) if !issuer.is_empty() => format!("{issuer}: {}", entry.account),
+            _ => entry.account.clone(),
+        };
+
+        items.push(serde_json::json!({
+            "id": entry.id.to_string(),
+            "title": title,
+            "credentials": [credential],
+        }));
+        exported += 1;
+    }
+
+    let header = serde_json::json!({
+        "version": { "major": 1, "minor": 0 },
+        "exporterRpId": "ferrum-authenticator.app",
+        "exporterDisplayName": exporter_display_name,
+        "timestamp": timestamp,
+        "accounts": [{
+            "id": Uuid::new_v4().to_string(),
+            "username": "",
+            "email": "",
+            "collections": [],
+            "items": items,
+        }],
+    });
+
+    CxfExport { json: header.to_string(), exported, skipped_hotp }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn fixture_text() -> String {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/cxf_sample.json");
+        fs::read_to_string(path).unwrap()
+    }
+
+    #[test]
+    fn fixture_imports_totp_skips_hotp_and_preserves_unknown_field() {
+        let batch = parse_cxf(&fixture_text(), 1_700_000_000).unwrap();
+
+        assert_eq!(batch.total, 3, "one totp, one hotp-shaped, one totp-with-unknown-field");
+        assert_eq!(batch.entries.len(), 2, "the HOTP-shaped credential must be skipped, not imported");
+        assert_eq!(batch.skipped.len(), 1);
+        assert!(
+            batch.skipped[0].reason.to_lowercase().contains("hotp"),
+            "the skip reason must say why: {}",
+            batch.skipped[0].reason
+        );
+
+        let alice = batch
+            .entries
+            .iter()
+            .find(|e| e.account == "alice@example.com")
+            .expect("alice's totp credential must import");
+        assert_eq!(alice.entry_type, vault::EntryType::Totp);
+        assert_eq!(alice.issuer, Some("Example".to_string()));
+        assert_eq!(alice.algorithm, vault::Algorithm::Sha1);
+        assert_eq!(alice.digits, 6);
+        assert_eq!(alice.period, Some(30));
+
+        let bob = batch
+            .entries
+            .iter()
+            .find(|e| e.account == "bob@example.com")
+            .expect("bob's totp credential (with an unknown field) must still import");
+        assert_eq!(bob.algorithm, vault::Algorithm::Sha256);
+        assert_eq!(bob.digits, 8);
+        assert_eq!(
+            bob.ext.get("futureVendorField"),
+            Some(&serde_json::json!("some value this version doesn't know about")),
+            "an unrecognized field on the credential object must be preserved, not dropped (I9)"
+        );
+
+        // Every produced entry gets a fresh id (merge rule 4).
+        let mut ids: Vec<_> = batch.entries.iter().map(|e| e.id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), batch.entries.len());
+    }
+
+    #[test]
+    fn rejects_malformed_json_without_panicking() {
+        for sample in ["", "not json", "{", "[]", "null", "{\"accounts\": \"not an array\"}"] {
+            let result = parse_cxf(sample, 0);
+            // Either a clean error, or (for inputs that happen to satisfy
+            // the minimal shape, e.g. `{}`) zero entries — never a panic.
+            if let Ok(batch) = result {
+                assert!(batch.entries.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn credential_missing_secret_is_skipped_not_a_panic() {
+        let text = serde_json::json!({
+            "accounts": [{
+                "items": [{
+                    "title": "No secret",
+                    "credentials": [{ "type": "totp" }]
+                }]
+            }]
+        })
+        .to_string();
+        let batch = parse_cxf(&text, 0).unwrap();
+        assert!(batch.entries.is_empty());
+        assert_eq!(batch.skipped.len(), 1);
+        assert!(batch.skipped[0].reason.contains("secret"));
+    }
+
+    #[test]
+    fn a_credential_with_an_already_valid_secret_never_leaks_it_in_a_skip_reason() {
+        // The secret decodes fine; digits is what's out of range. The skip
+        // reason must talk about digits, never echo the secret text.
+        let text = serde_json::json!({
+            "accounts": [{
+                "items": [{
+                    "title": "Bad digits",
+                    "credentials": [{
+                        "type": "totp",
+                        "secret": "JBSWY3DPEHPK3PXP",
+                        "digits": 42
+                    }]
+                }]
+            }]
+        })
+        .to_string();
+        let batch = parse_cxf(&text, 0).unwrap();
+        assert!(batch.entries.is_empty());
+        assert_eq!(batch.skipped.len(), 1);
+        assert!(!batch.skipped[0].reason.contains("JBSWY3DPEHPK3PXP"));
+        assert!(batch.skipped[0].reason.contains("digits"));
+    }
+
+    #[test]
+    fn empty_accounts_list_is_not_an_error() {
+        let batch = parse_cxf("{\"accounts\": []}", 0).unwrap();
+        assert_eq!(batch.total, 0);
+        assert!(batch.entries.is_empty());
+        assert!(batch.skipped.is_empty());
+    }
+
+    // ---- write_cxf (FR-EX-3) --------------------------------------------
+
+    fn sample_entry(entry_type: vault::EntryType, account: &str) -> vault::Entry {
+        vault::Entry {
+            id: Uuid::new_v4(),
+            entry_type,
+            issuer: Some("Example".to_string()),
+            account: account.to_string(),
+            secret: "JBSWY3DPEHPK3PXP".to_string(),
+            algorithm: vault::Algorithm::Sha256,
+            digits: 8,
+            period: if entry_type == vault::EntryType::Totp { Some(45) } else { None },
+            counter: if entry_type == vault::EntryType::Hotp { Some(5) } else { None },
+            note: None,
+            favorite: false,
+            sort: 0,
+            created_at: 1,
+            updated_at: 1,
+            deleted_at: None,
+            ext: Default::default(),
+        }
+    }
+
+    #[test]
+    fn write_cxf_excludes_hotp_and_counts_it_then_round_trips_through_parse_cxf() {
+        let totp = sample_entry(vault::EntryType::Totp, "alice@example.com");
+        let hotp = sample_entry(vault::EntryType::Hotp, "bob@example.com");
+        let mut tombstoned = sample_entry(vault::EntryType::Totp, "carol@example.com");
+        tombstoned.deleted_at = Some(2);
+
+        let export = write_cxf(&[totp.clone(), hotp, tombstoned], "Ferrum Authenticator", 1_700_000_000);
+        assert_eq!(export.exported, 1);
+        assert_eq!(export.skipped_hotp, 1, "the HOTP entry must be counted, not silently dropped (FORMAT.md §8)");
+
+        let batch = parse_cxf(&export.json, 1_700_000_001).unwrap();
+        assert_eq!(batch.total, 1);
+        assert_eq!(batch.entries.len(), 1);
+        let round_tripped = &batch.entries[0];
+        assert_eq!(round_tripped.account, "alice@example.com");
+        assert_eq!(round_tripped.issuer, Some("Example".to_string()));
+        assert_eq!(round_tripped.secret, totp.secret);
+        assert_eq!(round_tripped.algorithm, vault::Algorithm::Sha256);
+        assert_eq!(round_tripped.digits, 8);
+        assert_eq!(round_tripped.period, Some(45));
+    }
+
+    #[test]
+    fn write_cxf_of_no_entries_is_a_valid_empty_export() {
+        let export = write_cxf(&[], "Ferrum Authenticator", 0);
+        assert_eq!(export.exported, 0);
+        assert_eq!(export.skipped_hotp, 0);
+        let batch = parse_cxf(&export.json, 0).unwrap();
+        assert!(batch.entries.is_empty());
+    }
+}

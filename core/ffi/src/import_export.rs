@@ -59,6 +59,40 @@ pub struct FfiPlainListImportResult {
     pub bad_lines: Vec<FfiBadLine>,
 }
 
+/// One record (an entry, a credential, a service) from a CXF/Aegis/2FAS/
+/// Proton Authenticator import that didn't become an entry, with enough
+/// context for a result screen to show why. Mirrors `import::ImportWarning`
+/// — deliberately never carries the record's own secret (see that type's
+/// doc comment for why a seemingly-"bad" record can still contain one).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiImportWarning {
+    pub context: String,
+    pub reason: String,
+}
+
+impl From<import::ImportWarning> for FfiImportWarning {
+    fn from(w: import::ImportWarning) -> Self {
+        FfiImportWarning { context: w.context, reason: w.reason }
+    }
+}
+
+/// The result of importing a CXF 1.0, Aegis, 2FAS, or Proton Authenticator
+/// export (FR-IM-4, FR-IM-5): the merge counts, how many records this
+/// format exposed in total, and every record this build couldn't use
+/// (wrong/unsupported type, out-of-range field, missing required field),
+/// each with a reason. Shared by all four of
+/// [`crate::VaultHandle::import_cxf`], [`crate::VaultHandle::import_aegis`],
+/// [`crate::VaultHandle::import_twofas`], and
+/// [`crate::VaultHandle::import_proton`] — their underlying formats differ,
+/// but the shape of "what happened" doesn't, so this is one type rather
+/// than four near-identical ones (keeping the `ffi` surface small).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiThirdPartyImportResult {
+    pub report: FfiMergeReport,
+    pub total: u32,
+    pub skipped: Vec<FfiImportWarning>,
+}
+
 /// The result of importing one Google Authenticator migration QR batch
 /// (FR-IM-2): the merge counts, how many of the batch's accounts this
 /// build could not convert (e.g. MD5), and Google's own batch-position
@@ -72,6 +106,23 @@ pub struct FfiGoogleMigrationImportResult {
     pub unsupported: u32,
     pub batch_size: Option<u32>,
     pub batch_index: Option<u32>,
+}
+
+/// The result of a plaintext CXF export (FR-EX-3): the file's bytes, how
+/// many entries made it in, and how many HOTP entries were excluded and
+/// counted rather than silently dropped (CXF 1.0 has no HOTP credential
+/// type — `FORMAT.md` §8). Mirrors `import::CxfExport`.
+///
+/// **This file is never passphrase-protected** — anyone who opens it can
+/// read every secret in it. Requiring re-authentication before calling
+/// [`crate::VaultHandle::export_cxf`] and warning the user the resulting
+/// file is unprotected are the *shell's* job (FR-EX-3); this type and the
+/// method that produces it do not enforce either.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiCxfExportResult {
+    pub data: Vec<u8>,
+    pub exported: u32,
+    pub skipped_hotp: u32,
 }
 
 /// A coarse, non-cryptographic passphrase-strength bucket for the export
