@@ -22,4 +22,31 @@ object EntryReorder {
         mutable.add(to, item)
         return mutable
     }
+
+    /**
+     * FR-AX-1/FR-OR-2: the TalkBack-accessible alternative to the long-press-and-drag gesture,
+     * flagged as a gap by the S6 building agent and closed here (see this sprint's brief). Each
+     * row in [ui.CodeListScreen] exposes a "Move up"/"Move down"
+     * `androidx.compose.ui.semantics.CustomAccessibilityAction` that calls [moveUp]/[moveDown]
+     * instead of requiring a drag a screen-reader user can't perform — both go through this exact
+     * same [moved] arithmetic the drag gesture's `onDrag` callback uses, so there is only ever one
+     * "move one id" implementation, not a parallel one for the accessible path.
+     *
+     * Returns `null` (rather than [ids] unchanged) when [id] is already at the top/bottom or isn't
+     * found, so a caller can tell "nothing to do, don't bother calling `reorder`" apart from "moved
+     * to the same list by coincidence" — [moved] itself can't distinguish those two cases on its
+     * own since a no-op and a real move can both return structurally-equal lists.
+     */
+    fun moveUp(ids: List<String>, id: String): List<String>? {
+        val index = ids.indexOf(id)
+        if (index <= 0) return null
+        return moved(ids, index, index - 1)
+    }
+
+    /** The downward counterpart to [moveUp] — see its doc comment. */
+    fun moveDown(ids: List<String>, id: String): List<String>? {
+        val index = ids.indexOf(id)
+        if (index < 0 || index >= ids.lastIndex) return null
+        return moved(ids, index, index + 1)
+    }
 }

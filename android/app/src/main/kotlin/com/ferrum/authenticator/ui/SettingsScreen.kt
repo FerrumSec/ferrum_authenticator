@@ -27,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -61,6 +62,9 @@ fun SettingsScreen(
     onExport: () -> Unit,
     onImport: () -> Unit,
     onDone: () -> Unit,
+    onAbout: () -> Unit,
+    onOfflineExplanation: () -> Unit,
+    onClockDriftHelp: () -> Unit,
 ) {
     val settings = viewModel.settingsRepository
     var showAutoLockPicker by remember { mutableStateOf(false) }
@@ -151,15 +155,32 @@ fun SettingsScreen(
                 }
 
                 item {
+                    // FR-CD-5: a row the Quar design file predates — added for the same reason
+                    // S5's backup-banner dismiss "×" was (see that section's own doc comment):
+                    // a literal PRD requirement with no existing row to carry it.
+                    SettingsSection(title = "HELP") {
+                        SettingsRow(label = "Why was my code rejected?", chevron = true, onClick = onClockDriftHelp)
+                    }
+                }
+
+                item {
                     SettingsSection(title = "ABOUT") {
-                        // Inert rows — Export/Import/About screens are a later sprint (see class doc).
-                        SettingsRow(label = "Why this app is offline", chevron = true)
+                        // S7: wired for real — see AboutScreen/OfflineExplanationScreen's own doc
+                        // comments for why there's no dedicated Quar artboard for either.
+                        SettingsRow(label = "Why this app is offline", chevron = true, onClick = onOfflineExplanation)
                         SettingsDivider()
-                        SettingsRow(label = "Open-source licences", chevron = true)
+                        SettingsRow(label = "Open-source licences", chevron = true, onClick = onAbout)
                         SettingsDivider()
-                        SettingsRow(label = "Version", value = "0.1.0", chevron = false)
+                        SettingsRow(
+                            label = "Version",
+                            value = com.ferrum.authenticator.AppVersionInfo.versionLabel(
+                                com.ferrum.authenticator.BuildConfig.VERSION_NAME,
+                                com.ferrum.authenticator.BuildConfig.GIT_COMMIT_HASH,
+                            ),
+                            chevron = false,
+                        )
                         SettingsDivider()
-                        SettingsRow(label = "Source code", chevron = true)
+                        SettingsRow(label = "Source code", chevron = true, onClick = onAbout)
                     }
                 }
 
@@ -262,7 +283,14 @@ private fun SettingsRow(
 @Composable
 private fun SettingsToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            // FR-AX-1: merge the label and the Switch into one TalkBack stop (otherwise the
+            // Switch alone reads "Not checked, switch" with no "Hide codes until tapped" context)
+            // and let the whole row toggle it, not just the Switch's own small hit target.
+            .semantics(mergeDescendants = true) {}
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {

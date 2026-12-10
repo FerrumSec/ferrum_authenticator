@@ -51,6 +51,9 @@ private object Routes {
     const val IMPORT_OTHER_APPS = "import/otherApps"
     const val PLAINTEXT_EXPORT = "export/plaintext"
     const val ENTRY_DETAIL = "entryDetail/{entryId}"
+    const val ABOUT = "about"
+    const val OFFLINE_EXPLANATION = "offlineExplanation"
+    const val CLOCK_DRIFT_HELP = "clockDriftHelp"
 
     fun entryDetail(entryId: String) = "entryDetail/$entryId"
 }
@@ -158,7 +161,19 @@ fun FerrumApp(viewModel: AppViewModel) {
                         onExport = { navController.navigate(Routes.EXPORT) },
                         onImport = { navController.navigate(Routes.IMPORT) },
                         onDone = { navController.popBackStack() },
+                        onAbout = { navController.navigate(Routes.ABOUT) },
+                        onOfflineExplanation = { navController.navigate(Routes.OFFLINE_EXPLANATION) },
+                        onClockDriftHelp = { navController.navigate(Routes.CLOCK_DRIFT_HELP) },
                     )
+                }
+                composable(Routes.ABOUT) {
+                    AboutScreen(onBack = { navController.popBackStack() })
+                }
+                composable(Routes.OFFLINE_EXPLANATION) {
+                    OfflineExplanationScreen(onBack = { navController.popBackStack() })
+                }
+                composable(Routes.CLOCK_DRIFT_HELP) {
+                    ClockDriftHelpScreen(onBack = { navController.popBackStack() })
                 }
                 composable(Routes.EXPORT) {
                     ExportScreen(

@@ -40,12 +40,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
+import com.ferrum.authenticator.CodeAccessibility
 import com.ferrum.authenticator.EntryDetailActions
 import com.ferrum.authenticator.FfiErrorMessages
 import com.ferrum.authenticator.QrCodeGenerator
@@ -369,6 +372,10 @@ private fun CodeCard(entry: FfiEntry, code: uniffi.ferrum_ffi.FfiCode?) {
             fontSize = 40.sp,
             fontWeight = FontWeight.SemiBold,
             fontFamily = FontFamily.Monospace,
+            // FR-AX-1: digit by digit, same formatter every other code screen uses.
+            modifier = Modifier.semantics {
+                contentDescription = code?.code?.let { CodeAccessibility.digitsContentDescription(it) } ?: "no code"
+            },
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(text = entry.account, color = FerrumColors.TextSecondary, fontSize = 14.sp)
@@ -389,9 +396,25 @@ private fun CodeCard(entry: FfiEntry, code: uniffi.ferrum_ffi.FfiCode?) {
                 )
             }
             Spacer(modifier = Modifier.height(8.dp))
-            Text(text = "New code in $secondsLeft s", color = FerrumColors.TextTertiary, fontSize = 12.sp)
+            Text(
+                text = "New code in $secondsLeft s",
+                color = FerrumColors.TextTertiary,
+                fontSize = 12.sp,
+                // FR-AX-1: time-left as a full sentence, same wording the Code list uses, not
+                // just this abbreviated on-screen label.
+                modifier = Modifier.semantics {
+                    contentDescription = CodeAccessibility.secondsRemainingContentDescription(secondsLeft)
+                },
+            )
         } else {
-            Text(text = "Counter ${entry.counter ?: 0}", color = FerrumColors.TextTertiary, fontSize = 12.sp)
+            Text(
+                text = "Counter ${entry.counter ?: 0}",
+                color = FerrumColors.TextTertiary,
+                fontSize = 12.sp,
+                modifier = Modifier.semantics {
+                    contentDescription = CodeAccessibility.COUNTER_BASED_CONTENT_DESCRIPTION
+                },
+            )
         }
     }
 }
@@ -425,7 +448,16 @@ private fun DetailsCard(entry: FfiEntry, onToggleFavorite: () -> Unit) {
         DetailRow("Account", entry.account)
         HorizontalDivider()
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                // FR-AX-1: without `mergeDescendants`, TalkBack focuses the Switch and the
+                // "Favourite" label as two separate stops — the Switch alone reads only
+                // "Not checked, switch," with no label. Merging the row (and making the whole
+                // row, not just the Switch's own small hit target, toggle it) matches the same
+                // fix applied to `SettingsScreen`'s `SettingsToggleRow`.
+                .semantics(mergeDescendants = true) {}
+                .clickable { onToggleFavorite() }
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {

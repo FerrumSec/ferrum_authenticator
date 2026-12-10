@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -30,9 +31,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ferrum.authenticator.CodeAccessibility
 import com.ferrum.authenticator.ui.theme.FerrumColors
 import uniffi.ferrum_ffi.FfiCodeParams
 import uniffi.ferrum_ffi.FfiEntryDraft
@@ -139,6 +143,12 @@ fun ConfirmEntryScreen(
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                // FR-AX-1: read digit by digit, same as every other code this app
+                                // shows (CodeListScreen's CodeRow, EntryDetailScreen's CodeCard) —
+                                // not just left to TalkBack's own number-parsing heuristics.
+                                modifier = Modifier.semantics {
+                                    contentDescription = CodeAccessibility.digitsContentDescription(previewCode)
+                                },
                             )
                         }
                     }
@@ -154,7 +164,7 @@ fun ConfirmEntryScreen(
                 Spacer(modifier = Modifier.height(24.dp))
                 Button(
                     onClick = onSave,
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = FerrumColors.Accent,
@@ -166,7 +176,7 @@ fun ConfirmEntryScreen(
                 Spacer(modifier = Modifier.height(12.dp))
                 OutlinedButton(
                     onClick = onCancel,
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = FerrumColors.TextPrimary),
                 ) {

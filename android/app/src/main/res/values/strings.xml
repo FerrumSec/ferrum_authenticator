@@ -1,4 +1,45 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Ferrum Authenticator</string>
+
+    <!--
+        S7/FR-LO-1: strings for the three screens this sprint adds (About, offline explanation,
+        clock-drift help) are externalized here from the start, following standard Android
+        practice. The much larger, pre-existing body of hardcoded Kotlin string literals across
+        S0-S6's screens (Code list, Settings, Entry detail, Confirm entry, Export/Import, etc.) is
+        NOT retrofitted in this change — see this sprint's final report for the exact inventory and
+        why a full retrofit was treated as a separate, explicitly-flagged scope decision rather than
+        silently done or silently skipped.
+    -->
+
+    <!-- About screen (FR-ST-2) -->
+    <string name="about_title">About</string>
+    <string name="about_version_label">Version</string>
+    <string name="about_build_hash_label">Build</string>
+    <string name="about_source_heading">Source code</string>
+    <string name="about_source_body">Ferrum Authenticator is open source. Read every line that runs on this device, or build it yourself from the same commit this build hash names.</string>
+    <string name="about_source_link">github.com/FunwayHQ/ferrum_authenticator</string>
+    <string name="about_licences_heading">Open-source licences</string>
+    <string name="about_licences_intro">This app is built on these open-source projects, used under their own licences.</string>
+
+    <!-- Offline-explanation screen (FR-ST-3) -->
+    <string name="offline_title">Why this app is offline</string>
+    <string name="offline_body_1">Ferrum Authenticator never opens a network connection. There is no account, no sign-in, and nothing to sync — every code is generated on this device from a secret stored only on this device.</string>
+    <string name="offline_body_2">This isn\'t just a setting that could be switched back on later. The Android build of this app is compiled without the INTERNET permission at all, so it has no way to reach the network even if something inside it tried to.</string>
+    <string name="offline_how_to_check_heading">How to check this yourself</string>
+    <string name="offline_how_to_check_settings">Open Android Settings → Apps → Ferrum Authenticator → Permissions. You won\'t find a network or Wi-Fi permission listed, because the app never requests one.</string>
+    <string name="offline_how_to_check_adb">If you have Android\'s developer tools installed on a computer, run: adb shell dumpsys package com.ferrum.authenticator | grep INTERNET — this app\'s package has no match, because the permission was never requested at build time.</string>
+    <string name="offline_open_settings_button">Open app permissions</string>
+
+    <!-- Clock-drift help (FR-CD-5) -->
+    <string name="clock_drift_title">Why was my code rejected?</string>
+    <string name="clock_drift_body_1">Time-based codes (TOTP) are only valid for a short window because they\'re generated from the current time, not sent anywhere to be checked. If your device\'s clock has drifted — even by a minute — a code it shows as current can already look wrong to whatever you\'re signing in to.</string>
+    <string name="clock_drift_body_2">This app never asks the network what time it is — it only ever uses the clock Android itself keeps. The fix lives in Android\'s own date and time settings, not in this app.</string>
+    <string name="clock_drift_fix_heading">What to check</string>
+    <string name="clock_drift_fix_body">Turn on \"Automatic date &amp; time\" (and \"Automatic time zone\", if shown) in Android Settings → System → Date &amp; time. That lets Android correct its own clock, which is what every code in this app is generated from.</string>
+    <string name="clock_drift_open_settings_button">Open date &amp; time settings</string>
+
+    <!-- Reorder accessibility actions (FR-AX-1/FR-OR-2) -->
+    <string name="reorder_move_up">Move up</string>
+    <string name="reorder_move_down">Move down</string>
 </resources>

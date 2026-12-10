@@ -47,6 +47,17 @@ tasks.named("preBuild") {
     dependsOn(cargoNdkBuildFfi)
 }
 
+// FR-ST-2: "a build hash that matches the tagged commit." Read at configuration time, not baked
+// in by hand — `git rev-parse --short HEAD` against this checkout, with an explicit fallback
+// string (never a fabricated hash) if `git` isn't on PATH or this isn't a git checkout at all
+// (e.g. a source tarball), so the About screen can say plainly "unknown" rather than lie.
+val gitShortHash = providers.exec {
+    workingDir = rootProject.projectDir
+    commandLine("git", "rev-parse", "--short", "HEAD")
+    isIgnoreExitValue = true
+}.standardOutput.asText.map { it.trim() }.orElse("unknown").get()
+    .ifBlank { "unknown" }
+
 android {
     namespace = "com.ferrum.authenticator"
     compileSdk = 34
@@ -57,6 +68,11 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "0.1.0"
+
+        // About screen (FR-ST-2): BuildConfig.VERSION_NAME/VERSION_CODE already exist for free
+        // from the fields above; GIT_COMMIT_HASH is the one addition, so the screen never
+        // hardcodes or fakes either value.
+        buildConfigField("String", "GIT_COMMIT_HASH", "\"$gitShortHash\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -84,6 +100,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     composeOptions {

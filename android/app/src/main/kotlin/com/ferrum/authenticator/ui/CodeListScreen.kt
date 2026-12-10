@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -43,7 +44,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -51,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.ferrum.authenticator.ClipboardHelper
+import com.ferrum.authenticator.CodeAccessibility
 import com.ferrum.authenticator.EntryReorder
 import com.ferrum.authenticator.R
 import com.ferrum.authenticator.SettingsRepository
@@ -97,6 +101,8 @@ fun CodeListScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var tick by remember { mutableLongStateOf(0L) }
+    val moveUpLabel = androidx.compose.ui.res.stringResource(R.string.reorder_move_up)
+    val moveDownLabel = androidx.compose.ui.res.stringResource(R.string.reorder_move_down)
 
     LaunchedEffectOneSecondTicker { tick = it }
 
@@ -236,6 +242,19 @@ fun CodeListScreen(
                 var draggingId by remember { mutableStateOf<String?>(null) }
                 var dragOffsetPx by remember { mutableStateOf(0f) }
 
+                // Shared by the drag gesture's onDragEnd and the TalkBack custom actions below —
+                // one "persist this order" implementation, not two, so there's only ever one path
+                // that calls `VaultHandle.reorder`.
+                fun persistOrder(order: List<String>) {
+                    scope.launch {
+                        if (vaultRepository.isOpen()) {
+                            withContext(Dispatchers.IO) {
+                                vaultRepository.requireHandle().reorder(order)
+                            }
+                        }
+                    }
+                }
+
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(
@@ -302,18 +321,47 @@ fun CodeListScreen(
                                                 onDragEnd = {
                                                     draggingId = null
                                                     dragOffsetPx = 0f
-                                                    val finalOrder = localOrder
-                                                    scope.launch {
-                                                        if (vaultRepository.isOpen()) {
-                                                            withContext(Dispatchers.IO) {
-                                                                vaultRepository.requireHandle().reorder(finalOrder)
-                                                            }
-                                                        }
-                                                    }
+                                                    persistOrder(localOrder)
                                                 },
                                                 onDragCancel = {
                                                     draggingId = null
                                                     dragOffsetPx = 0f
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                                .let { base ->
+                                    // FR-AX-1/FR-OR-2: the TalkBack-accessible alternative to the
+                                    // drag gesture above — flagged as a gap at the end of S6 and
+                                    // closed here. Same `EntryReorder` arithmetic and the same
+                                    // `persistOrder` call the drag gesture's `onDragEnd` uses, so
+                                    // there's exactly one "move and persist" implementation behind
+                                    // both the gesture and the accessible action.
+                                    if (!reorderEnabled) {
+                                        base
+                                    } else {
+                                        base.semantics {
+                                            customActions = listOf(
+                                                CustomAccessibilityAction(moveUpLabel) {
+                                                    val newOrder = EntryReorder.moveUp(localOrder, id)
+                                                    if (newOrder != null) {
+                                                        localOrder = newOrder
+                                                        persistOrder(newOrder)
+                                                        true
+                                                    } else {
+                                                        false
+                                                    }
+                                                },
+                                                CustomAccessibilityAction(moveDownLabel) {
+                                                    val newOrder = EntryReorder.moveDown(localOrder, id)
+                                                    if (newOrder != null) {
+                                                        localOrder = newOrder
+                                                        persistOrder(newOrder)
+                                                        true
+                                                    } else {
+                                                        false
+                                                    }
                                                 },
                                             )
                                         }
@@ -395,11 +443,16 @@ private fun BackupBanner(accountCount: Int, onExport: () -> Unit, onDismiss: () 
 private fun SearchField(value: String, onValueChange: (String) -> Unit, modifier: Modifier = Modifier) {
     Row(
         modifier = modifier
-            .height(44.dp)
+            // FR-AX-2: a fixed `.height(44.dp)` clipped this row's own placeholder/typed text at
+            // the largest system font scale (confirmed by rendering at `fontScale = 2.0` — see
+            // this sprint's report) since 15sp text needs more than 44dp once scaled. `heightIn
+            // (min = ...)` keeps the normal-scale look identical but lets the row grow instead of
+            // clipping when the system font is larger.
+            .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(FerrumColors.Surface)
             .border(1.dp, FerrumColors.Border, RoundedCornerShape(12.dp))
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
@@ -511,9 +564,9 @@ private fun CodeRow(
     val showCode = !hideUntilTapped || revealed
 
     val grouped = code?.code?.chunked(3)?.joinToString(" ") ?: "------"
-    val spacedForA11y = code?.code?.toCharArray()?.joinToString(" ") ?: "no code"
+    val spacedForA11y = code?.code?.let { CodeAccessibility.digitsContentDescription(it) } ?: "no code"
     val displayedText = if (showCode) grouped else "• • •  • • •"
-    val displayedA11y = if (showCode) spacedForA11y else "hidden, double tap to reveal"
+    val displayedA11y = if (showCode) spacedForA11y else CodeAccessibility.HIDDEN_CODE_CONTENT_DESCRIPTION
 
     val timeLeftText = remember(code, entry.otpType) {
         if (code == null) {
@@ -531,11 +584,11 @@ private fun CodeRow(
         if (code == null) {
             ""
         } else if (entry.otpType == FfiOtpType.HOTP) {
-            "counter-based code, does not expire by time"
+            CodeAccessibility.COUNTER_BASED_CONTENT_DESCRIPTION
         } else {
             val now = System.currentTimeMillis() / 1000L
             val secondsLeft = (code.validUntil.toLong() - now).coerceAtLeast(0)
-            "$secondsLeft seconds remaining"
+            CodeAccessibility.secondsRemainingContentDescription(secondsLeft)
         }
     }
 
