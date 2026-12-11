@@ -146,8 +146,9 @@ struct CxfImportView: View {
         do {
             // I3: this shell only reads raw bytes off disk and decodes them
             // as UTF-8 text — parsing the CXF JSON happens entirely inside
-            // `importCxf`, in Rust.
-            let data = try Data(contentsOf: url)
+            // `importCxf`, in Rust. The read refuses a file over the import
+            // limit before loading it (`ImportSizeLimit`).
+            let data = try ImportSizeLimit.read(contentsOf: url)
             guard let text = String(data: data, encoding: .utf8) else {
                 isImporting = false
                 errorMessage = "That file isn't readable text."
@@ -159,6 +160,9 @@ struct CxfImportView: View {
         } catch let error as FfiVaultError {
             isImporting = false
             errorMessage = VaultFileErrorMessage.message(for: error)
+        } catch is ImportSizeLimit.TooLarge {
+            isImporting = false
+            errorMessage = ImportSizeLimit.tooLargeMessage
         } catch {
             isImporting = false
             errorMessage = "Couldn't read that file (\(error.localizedDescription))."

@@ -15,19 +15,28 @@
 //  convention (label in `titleText`), so this screen gets its own row type
 //  rather than reusing that one.
 //
-//  FR-LK-5: per `ios-platform-security`, this is a fresh,
-//  action-scoped `evaluatePolicy` call, independent of whether the app is
-//  already unlocked — done once, right when this screen appears, via
-//  `VaultSession.withFreshAuthentication`, before any of the screen's own
-//  content (the passphrase fields, the Export button) is reachable at
-//  all. This is that mechanism's first real caller.
+//  FR-LK-5, as changed on 2026-12-11 (owner's decision: every export asks
+//  for authentication again). Each tap on "Export encrypted file" goes
+//  through a fresh, action-scoped authentication — independent of whether
+//  the app is already unlocked — before anything is sealed:
+//  `VaultSession.exportToPassphrase` does it itself, so there is no way to
+//  reach the sealing without it. Until then this screen authenticated
+//  once, when it appeared, and "Export encrypted file" could then be
+//  tapped any number of times by whoever held the phone.
+//
+//  The prompt on opening the screen is gone. It no longer protected
+//  anything — the form shows no secret (the account count is on the code
+//  list too), and the one thing worth protecting now has its own prompt —
+//  and keeping both would have asked a user who exports once to
+//  authenticate twice.
 //
 //  Sprint S6, FR-EX-3: `s8`'s "Plain-text export" row is now wired up —
 //  tapping it presents `PlainTextExportView` as a sheet (its own
-//  re-authentication, its own distinctly-worded unprotected-file warning,
-//  its own `otpauth://`-list/CXF choice). A sheet rather than a push
-//  because this screen has no `NavigationPath` of its own to push onto
-//  (unlike the Import screen's sub-screens, which share one).
+//  authentication on each export, its own distinctly-worded
+//  unprotected-file warning, its own `otpauth://`-list/CXF choice). A
+//  sheet rather than a push because this screen has no `NavigationPath`
+//  of its own to push onto (unlike the Import screen's sub-screens, which
+//  share one).
 //
 
 import SwiftUI
@@ -36,14 +45,6 @@ import UniformTypeIdentifiers
 struct ExportView: View {
     @EnvironmentObject private var session: VaultSession
     @EnvironmentObject private var settings: AppSettings
-
-    private enum Stage {
-        case authorizing
-        case authorizationFailed(String)
-        case ready
-    }
-
-    @State private var stage: Stage = .authorizing
 
     @State private var passphrase = ""
     @State private var repeatPassphrase = ""
@@ -58,65 +59,24 @@ struct ExportView: View {
     private enum Field { case passphrase, repeatPassphrase }
 
     var body: some View {
-        Group {
-            switch stage {
-            case .authorizing:
-                ProgressView()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .authorizationFailed(let message):
-                authorizationFailedState(message)
-            case .ready:
-                formContent
+        formContent
+            .background(FerrumTheme.background.ignoresSafeArea())
+            .navigationTitle("Export backup")
+            .navigationBarTitleDisplayMode(.inline)
+            .fileExporter(
+                isPresented: $showFileExporter,
+                document: FerrumVaultDocument(data: exportedData ?? Data()),
+                contentType: .data,
+                defaultFilename: "ferrum-backup.ferrumvault",
+                onCompletion: handleSaveCompletion
+            )
+            .sheet(isPresented: $showPlainTextExport) {
+                PlainTextExportView()
+                    .environmentObject(session)
             }
-        }
-        .background(FerrumTheme.background.ignoresSafeArea())
-        .navigationTitle("Export backup")
-        .navigationBarTitleDisplayMode(.inline)
-        .task { await authorize() }
-        .fileExporter(
-            isPresented: $showFileExporter,
-            document: FerrumVaultDocument(data: exportedData ?? Data()),
-            contentType: .data,
-            defaultFilename: "ferrum-backup.ferrumvault",
-            onCompletion: handleSaveCompletion
-        )
-        .sheet(isPresented: $showPlainTextExport) {
-            PlainTextExportView()
-                .environmentObject(session)
-        }
     }
 
-    // MARK: Re-authentication gate (FR-LK-5)
-
-    private func authorize() async {
-        do {
-            try await session.withFreshAuthentication(reason: "Confirm it's you to export your vault") {}
-            stage = .ready
-        } catch {
-            stage = .authorizationFailed(VaultSessionError.from(error).message)
-        }
-    }
-
-    private func authorizationFailedState(_ message: String) -> some View {
-        VStack(spacing: 16) {
-            Image(systemName: "lock.fill")
-                .font(.largeTitle)
-                .foregroundStyle(FerrumTheme.secondaryText)
-            Text(message)
-                .font(.subheadline)
-                .foregroundStyle(FerrumTheme.secondaryText)
-                .multilineTextAlignment(.center)
-            Button("Try again") {
-                stage = .authorizing
-                Task { await authorize() }
-            }
-            .buttonStyle(FerrumPrimaryButtonStyle())
-        }
-        .padding(32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    // MARK: Ready state — the real `s8` form
+    // MARK: The `s8` form
 
     private var formContent: some View {
         ScrollView {
@@ -283,6 +243,12 @@ struct ExportView: View {
     // MARK: Actions
 
     private func exportTapped() {
+        // One export at a time: a second tap while the prompt is up must
+        // not queue a second export behind it.
+        guard !isExporting else { return }
+
+        // Checked before the prompt — there is no reason to ask for Face
+        // ID over a passphrase that will be refused anyway.
         let validation = ExportPassphraseValidation.validate(passphrase: passphrase, repeated: repeatPassphrase)
         guard validation == .ok else {
             exportErrorMessage = validation.message
@@ -292,19 +258,21 @@ struct ExportView: View {
         isExporting = true
         exportErrorMessage = nil
         saveConfirmationMessage = nil
-        do {
-            // FR-EX-1 / invariant I3: the passphrase is handed straight to
-            // the core; nothing in this shell derives a key or encrypts
-            // anything itself.
-            let data = try session.exportToPassphrase(passphrase: passphrase)
-            exportedData = data
-            showFileExporter = true
-        } catch let error as FfiVaultError {
-            exportErrorMessage = VaultFileErrorMessage.message(for: error)
-        } catch {
-            exportErrorMessage = error.localizedDescription
+        let passphrase = passphrase
+        Task {
+            defer { isExporting = false }
+            do {
+                // FR-LK-5: `exportToPassphrase` authenticates afresh on
+                // every call and seals only after that succeeded.
+                // FR-EX-1 / invariant I3: the passphrase is handed straight
+                // to the core; nothing in this shell derives a key or
+                // encrypts anything itself.
+                exportedData = try await session.exportToPassphrase(passphrase: passphrase)
+                showFileExporter = true
+            } catch {
+                exportErrorMessage = ExportFailureMessage.message(for: error)
+            }
         }
-        isExporting = false
     }
 
     private func handleSaveCompletion(_ result: Result<URL, Error>) {

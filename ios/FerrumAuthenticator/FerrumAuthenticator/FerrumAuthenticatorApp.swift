@@ -46,6 +46,14 @@ struct FerrumAuthenticatorApp: App {
 
     init() {
         let session = VaultSession()
+        // Before the first screen is chosen: what is actually on this
+        // device? A phone with no vault file and no key material is a
+        // first run even if a restore brought the "onboarding done" flag
+        // along (the session clears it, and the stale biometric baseline
+        // with it), and a vault that can no longer be opened is reported
+        // on the Lock screen straight away. Two Keychain existence queries
+        // and one file lookup — nothing is prompted for or released.
+        session.assessDevice()
         let settings = AppSettings()
         _session = StateObject(wrappedValue: session)
         _settings = StateObject(wrappedValue: settings)

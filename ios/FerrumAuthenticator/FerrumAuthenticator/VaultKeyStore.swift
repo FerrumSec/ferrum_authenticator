@@ -62,6 +62,24 @@
 //    already exists is never regenerated — doing so would make whatever it
 //    already wrapped unrecoverable (irreversible data loss).
 //
+//  2026-12-11 (a vault that can no longer be opened needs a way out):
+//
+//  - `keyMaterialPresence()` reports which of the two Keychain items exist
+//    without creating, releasing or prompting for anything. `VaultSession`
+//    reads it before every unlock and at launch (`DeviceVaultFacts`).
+//  - A wrapped vault key whose wrapping key is gone is reported as
+//    `inconsistentKeyState` on *every* unlock. It used to be reported once:
+//    the unlock created a new wrapping key before it noticed, so from the
+//    second attempt on both items existed, the unwrap could only fail, and
+//    that failure looked exactly like a cancelled authentication. No
+//    wrapping key is created any more while a wrapped key exists.
+//  - `unlockVaultKey` says whether the key it returns was unwrapped (which
+//    means the user authenticated) or newly generated (which means there
+//    was no vault key before this call).
+//  - `removeKeyMaterial()` and `clearBiometryEnrollmentBaseline()` are the
+//    Keychain and baseline halves of `VaultEraser`. They delete; they do
+//    not weaken anything about how a key is created or released (I5).
+//
 
 import Foundation
 import Security
@@ -93,10 +111,10 @@ enum VaultKeyStoreError: Error, Equatable {
     /// not return `errSecSuccess`.
     case keychainFailed(OSStatus)
 
-    /// Found a Secure Enclave wrapping key but no wrapped vault key blob
-    /// (or vice versa) — an inconsistent on-disk state this wrapper refuses
-    /// to paper over by regenerating, since that would make whatever the
-    /// existing key already wrapped permanently unrecoverable.
+    /// Found a wrapped vault key blob but no Secure Enclave wrapping key
+    /// for it. The blob can never be unwrapped again, and this wrapper
+    /// refuses to paper over that by generating a new wrapping key beside
+    /// it. Thrown on every unlock while the state lasts, before any prompt.
     case inconsistentKeyState
 
     /// The OS CSPRNG, the ECIES wrap, or the ECIES unwrap failed outright.
@@ -178,6 +196,37 @@ struct SystemBiometryEnrollmentState: BiometryEnrollmentState {
     }
 }
 
+// MARK: - What an unlock hands back
+
+/// The vault key for one unlocked session, and where it came from.
+struct ReleasedVaultKey: Sendable {
+    enum Origin: Equatable, Sendable {
+        /// Unwrapped from the Keychain by the Secure Enclave key, which the
+        /// system only allows after Face ID, Touch ID or the passcode.
+        case unwrappedExisting
+        /// There was no vault key: this one was generated, wrapped and
+        /// stored by this very call.
+        case newlyGenerated
+    }
+
+    let key: Data
+    let origin: Origin
+}
+
+// MARK: - The seam `VaultSession` uses
+
+/// Everything `VaultSession` asks of the key store. `VaultKeyStore` is the
+/// only production implementation; tests substitute one that hands back a
+/// fixed key, which is what lets the real session be unlocked against the
+/// real core without a device's authentication.
+protocol VaultKeyProviding: AnyObject, Sendable {
+    func unlockVaultKey(reason: String, acknowledgingEnrollmentChange: Bool) async throws -> ReleasedVaultKey
+    func wipeVaultKey()
+    func keyMaterialPresence() -> KeyMaterialPresence
+    func removeKeyMaterial() throws
+    func clearBiometryEnrollmentBaseline()
+}
+
 // MARK: - VaultKeyStore
 
 /// Wraps the one hardware-backed vault key this device ever has. Knows
@@ -190,7 +239,7 @@ struct SystemBiometryEnrollmentState: BiometryEnrollmentState {
 /// `NSLock`. `@unchecked Sendable` reflects that this type's own mutable
 /// state is manually synchronized; everything it hands to Security/
 /// LocalAuthentication APIs is otherwise ordinary value data.
-final class VaultKeyStore: @unchecked Sendable {
+final class VaultKeyStore: VaultKeyProviding, @unchecked Sendable {
 
     /// Tag identifying this app's Secure Enclave wrapping key in the
     /// Keychain. Scoped to the bundle so a reused Simulator/device doesn't
@@ -248,35 +297,45 @@ final class VaultKeyStore: @unchecked Sendable {
     /// the actual unwrap below still succeeds via the access control's
     /// `.devicePasscode` branch, so this acknowledgment never leaves the
     /// vault permanently unreadable.
+    ///
+    /// Throws `VaultKeyStoreError.inconsistentKeyState` — every time, and
+    /// before any prompt — when a wrapped vault key exists and its
+    /// wrapping key does not.
     func unlockVaultKey(
         reason: String = "Unlock your Ferrum vault",
         acknowledgingEnrollmentChange: Bool = false
-    ) async throws -> Data {
+    ) async throws -> ReleasedVaultKey {
         try Self.assertDeviceAuthenticationAvailable(using: authenticationAvailability)
 
         if !acknowledgingEnrollmentChange, checkBiometryEnrollmentChanged() {
             throw VaultKeyStoreError.biometryEnrollmentChanged
         }
 
-        let (wrappingKey, wasFreshlyGenerated) = try ensureWrappingKeyExists()
         let existingWrapped = try readWrappedVaultKey()
+        let existingWrappingKey = try fetchWrappingKey()
 
-        if wasFreshlyGenerated, existingWrapped != nil {
-            // A wrapped blob survived but its wrapping key didn't (or some
-            // other partial-write happened) — refuse to guess rather than
-            // attempt a decrypt that can only fail, or silently overwrite
-            // data that might still matter.
+        if existingWrapped != nil, existingWrappingKey == nil {
+            // A wrapped blob survived and its wrapping key did not. Nothing
+            // can unwrap it. Say so — and create nothing: a new wrapping
+            // key here would leave two halves that do not belong together,
+            // which no later attempt could tell apart from an
+            // authentication that simply failed.
             throw VaultKeyStoreError.inconsistentKeyState
         }
 
+        let wrappingKey = try existingWrappingKey ?? generateWrappingKey()
+
         let plaintext: [UInt8]
+        let origin: ReleasedVaultKey.Origin
         if let wrapped = existingWrapped {
             plaintext = try await unwrap(wrapped, using: wrappingKey, reason: reason)
+            origin = .unwrappedExisting
         } else {
             let fresh = try Self.generateRandomVaultKeyBytes()
             let wrapped = try wrapForStorage(fresh, using: wrappingKey)
             try storeWrappedVaultKey(wrapped)
             plaintext = fresh
+            origin = .newlyGenerated
         }
 
         guard plaintext.count == 32 else {
@@ -290,7 +349,7 @@ final class VaultKeyStore: @unchecked Sendable {
         recordCurrentBiometryEnrollmentState()
 
         setSessionKey(plaintext)
-        return Data(plaintext)
+        return ReleasedVaultKey(key: Data(plaintext), origin: origin)
     }
 
     /// Overwrites and releases the shell's in-memory copy of the vault key.
@@ -298,6 +357,72 @@ final class VaultKeyStore: @unchecked Sendable {
     /// (I2/I5).
     func wipeVaultKey() {
         setSessionKey(nil)
+    }
+
+    /// Which of the two Keychain items exist. Looks; never creates,
+    /// releases or prompts. Any Keychain answer other than "found" or "not
+    /// found" — a locked device, for one — is `.unknown`, not "absent".
+    func keyMaterialPresence() -> KeyMaterialPresence {
+        let hasWrappingKey: Bool
+        let hasWrappedKey: Bool
+        do {
+            hasWrappingKey = try fetchWrappingKey() != nil
+            hasWrappedKey = try readWrappedVaultKey() != nil
+        } catch {
+            return .unknown
+        }
+        switch (hasWrappingKey, hasWrappedKey) {
+        case (false, false): return .none
+        case (true, false): return .wrappingKeyOnly
+        case (false, true): return .wrappedKeyOnly
+        case (true, true): return .complete
+        }
+    }
+
+    /// Deletes the wrapped vault key and the Secure Enclave wrapping key,
+    /// and drops the in-memory copy. For `VaultEraser` only: after this,
+    /// whatever the vault key sealed can never be opened again. An item
+    /// that is already gone is not an error; any other Keychain failure is
+    /// thrown, and leaves whatever was not yet deleted in place.
+    func removeKeyMaterial() throws {
+        wipeVaultKey()
+        try deleteKeychainItems(matching: wrappedVaultKeyQuery)
+        try deleteKeychainItems(matching: wrappingKeyQuery)
+    }
+
+    /// Forgets the recorded Face ID / Touch ID enrolment. The baseline is
+    /// an ordinary preference, so it arrives on a new iPhone with a
+    /// restore, where it describes the old phone's enrolment and reads as
+    /// "your Face ID changed". It means something only next to the key it
+    /// was recorded for: `VaultSession` clears it when there is no key
+    /// material at all, and `VaultEraser` when the key is removed. The
+    /// wrapping key's own access control (`.biometryCurrentSet`) is
+    /// enforced by the Secure Enclave and does not depend on it.
+    func clearBiometryEnrollmentBaseline() {
+        defaults.removeObject(forKey: enrollmentStateDefaultsKey)
+    }
+
+    private var wrappingKeyQuery: [String: Any] {
+        [
+            kSecClass as String: kSecClassKey,
+            kSecAttrApplicationTag as String: wrappingKeyTag,
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+        ]
+    }
+
+    private var wrappedVaultKeyQuery: [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: wrappedVaultKeyService,
+            kSecAttrAccount as String: wrappedVaultKeyAccount,
+        ]
+    }
+
+    private func deleteKeychainItems(matching query: [String: Any]) throws {
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw VaultKeyStoreError.keychainFailed(status)
+        }
     }
 
     // MARK: FR-LK-6 gate
@@ -602,21 +727,16 @@ final class VaultKeyStore: @unchecked Sendable {
     /// Deletes every Keychain item this instance's tag/service identify.
     /// Test teardown only — never called from production code.
     func deleteAllKeychainState() {
-        let keyQuery: [String: Any] = [
-            kSecClass as String: kSecClassKey,
-            kSecAttrApplicationTag as String: wrappingKeyTag,
-            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
-        ]
-        SecItemDelete(keyQuery as CFDictionary)
+        SecItemDelete(wrappingKeyQuery as CFDictionary)
+        SecItemDelete(wrappedVaultKeyQuery as CFDictionary)
+        clearBiometryEnrollmentBaseline()
+    }
 
-        let blobQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: wrappedVaultKeyService,
-            kSecAttrAccount as String: wrappedVaultKeyAccount,
-        ]
-        SecItemDelete(blobQuery as CFDictionary)
-
-        defaults.removeObject(forKey: enrollmentStateDefaultsKey)
+    /// Stores `data` as the wrapped vault key, exactly as a real first
+    /// unlock would — so a test can build the "wrapped key without its
+    /// wrapping key" state, which no sequence of public calls produces.
+    func debugStoreWrappedVaultKey(_ data: Data) throws {
+        try storeWrappedVaultKey(data)
     }
     #endif
 }

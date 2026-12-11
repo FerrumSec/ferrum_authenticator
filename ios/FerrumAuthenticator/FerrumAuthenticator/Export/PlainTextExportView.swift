@@ -9,16 +9,20 @@
 //  (which has no `NavigationPath` of its own to push onto, unlike the
 //  Import screen's sub-screens) with its own `NavigationStack` inside.
 //
-//  FR-LK-5: a fresh, action-scoped re-authentication exactly like
-//  `ExportView`'s own `.task { await authorize() }` — this sheet asks
-//  again even though `ExportView` itself already did, since presenting it
-//  is itself a new sensitive action distinct from "the Export screen is
-//  open." `VaultHandle.exportOtpauthList`/`exportCxf`'s own doc comments
-//  are explicit that this re-authentication plus the unprotected-file
+//  FR-LK-5, as changed on 2026-12-11 (owner's decision: every export asks
+//  for authentication again). Tapping a format row is the export, and each
+//  tap authenticates afresh before the core produces a single byte:
+//  `VaultSession.exportOtpauthList`/`exportCxf` do it themselves. The
+//  prompt this sheet used to raise on opening is gone for the same reason
+//  as `ExportView`'s — it guarded a warning and two buttons, nothing
+//  secret, and with a prompt on every export it would only have been a
+//  second one. `VaultHandle.exportOtpauthList`/`exportCxf`'s own doc
+//  comments are explicit that the authentication and the unprotected-file
 //  warning (`PlainTextExportWarning`, worded distinctly from the encrypted
 //  export's "cannot recover this passphrase" warning) are entirely this
 //  shell's responsibility — neither method checks anything about the
-//  caller itself.
+//  caller itself. The warning is on screen before either row can be
+//  tapped.
 //
 
 import SwiftUI
@@ -46,12 +50,6 @@ struct PlainTextExportDocument: FileDocument {
 
 struct PlainTextExportView: View {
     @EnvironmentObject private var session: VaultSession
-
-    private enum Stage {
-        case authorizing
-        case authorizationFailed(String)
-        case ready
-    }
 
     private enum Format: String, CaseIterable, Identifiable {
         case otpauthList
@@ -81,8 +79,7 @@ struct PlainTextExportView: View {
         }
     }
 
-    @State private var stage: Stage = .authorizing
-    @State private var selectedFormat: Format?
+    @State private var isExporting = false
     @State private var exportedData: Data?
     @State private var exportedFilename = "ferrum-export.txt"
     @State private var skippedHotpCount: UInt32?
@@ -92,22 +89,11 @@ struct PlainTextExportView: View {
 
     var body: some View {
         NavigationStack {
-            Group {
-                switch stage {
-                case .authorizing:
-                    ProgressView()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                case .authorizationFailed(let message):
-                    authorizationFailedState(message)
-                case .ready:
-                    formContent
-                }
-            }
-            .background(FerrumTheme.background.ignoresSafeArea())
-            .navigationTitle("Plain-text export")
-            .navigationBarTitleDisplayMode(.inline)
+            formContent
+                .background(FerrumTheme.background.ignoresSafeArea())
+                .navigationTitle("Plain-text export")
+                .navigationBarTitleDisplayMode(.inline)
         }
-        .task { await authorize() }
         .fileExporter(
             isPresented: $showFileExporter,
             document: PlainTextExportDocument(data: exportedData ?? Data()),
@@ -115,34 +101,6 @@ struct PlainTextExportView: View {
             defaultFilename: exportedFilename,
             onCompletion: handleSaveCompletion
         )
-    }
-
-    private func authorize() async {
-        do {
-            try await session.withFreshAuthentication(reason: "Confirm it's you to export an unprotected copy of your vault") {}
-            stage = .ready
-        } catch {
-            stage = .authorizationFailed(VaultSessionError.from(error).message)
-        }
-    }
-
-    private func authorizationFailedState(_ message: String) -> some View {
-        VStack(spacing: 16) {
-            Image(systemName: "lock.fill")
-                .font(.largeTitle)
-                .foregroundStyle(FerrumTheme.secondaryText)
-            Text(message)
-                .font(.subheadline)
-                .foregroundStyle(FerrumTheme.secondaryText)
-                .multilineTextAlignment(.center)
-            Button("Try again") {
-                stage = .authorizing
-                Task { await authorize() }
-            }
-            .buttonStyle(FerrumPrimaryButtonStyle())
-        }
-        .padding(32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var formContent: some View {
@@ -221,27 +179,41 @@ struct PlainTextExportView: View {
             .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(FerrumTheme.cardStroke, lineWidth: 1))
         }
         .buttonStyle(.plain)
-        .disabled(session.entries.isEmpty)
+        .disabled(session.entries.isEmpty || isExporting)
     }
 
     private func export(as format: Format) {
+        // One export at a time: a second tap while the prompt is up must
+        // not queue a second export behind it.
+        guard !isExporting else { return }
+        isExporting = true
         errorMessage = nil
         saveConfirmationMessage = nil
         skippedHotpCount = nil
 
-        switch format {
-        case .otpauthList:
-            // I3: the core already produced the final plaintext; this view
-            // only hands those bytes to the system save sheet.
-            let text = session.exportOtpauthList()
-            exportedData = Data(text.utf8)
-        case .cxf:
-            let result = session.exportCxf()
-            exportedData = result.data
-            skippedHotpCount = result.skippedHotp
+        Task {
+            defer { isExporting = false }
+            do {
+                // FR-LK-5: both calls authenticate afresh, every time,
+                // before the core produces anything.
+                switch format {
+                case .otpauthList:
+                    // I3: the core already produced the final plaintext;
+                    // this view only hands those bytes to the system save
+                    // sheet.
+                    let text = try await session.exportOtpauthList()
+                    exportedData = Data(text.utf8)
+                case .cxf:
+                    let result = try await session.exportCxf()
+                    exportedData = result.data
+                    skippedHotpCount = result.skippedHotp
+                }
+                exportedFilename = format.defaultFilename
+                showFileExporter = true
+            } catch {
+                errorMessage = ExportFailureMessage.message(for: error)
+            }
         }
-        exportedFilename = format.defaultFilename
-        showFileExporter = true
     }
 
     private func handleSaveCompletion(_ result: Result<URL, Error>) {

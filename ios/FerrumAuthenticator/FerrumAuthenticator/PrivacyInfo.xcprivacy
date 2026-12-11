@@ -19,7 +19,8 @@
 	- File timestamp (C617.1: access the timestamps, size, or other
 	  metadata of files inside the app container): the linked Rust core
 	  calls the `stat` family on the vault file inside the app's
-	  Application Support directory.
+	  Application Support directory, and the shell looks the same file up
+	  to learn whether it exists (`VaultPaths.vaultFilePresence`).
 
 	Adding a new use of a required-reason API (system boot time, disk
 	space, active keyboards) means adding its category here in the same

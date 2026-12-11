@@ -140,13 +140,18 @@ struct PlainListImportView: View {
         errorMessage = nil
         do {
             // I3: the pasted text goes straight to the core; nothing here
-            // splits lines or parses a URI itself.
+            // splits lines or parses a URI itself. Its size is checked
+            // first, against the same limit as an imported file.
+            try ImportSizeLimit.check(text: text)
             let imported = try session.importPlainOtpauthList(text: text)
             isImporting = false
             result = imported
         } catch let error as FfiVaultError {
             isImporting = false
             errorMessage = VaultFileErrorMessage.message(for: error)
+        } catch is ImportSizeLimit.TooLarge {
+            isImporting = false
+            errorMessage = ImportSizeLimit.tooLargeMessage
         } catch {
             isImporting = false
             errorMessage = error.localizedDescription

@@ -16,6 +16,11 @@
 //    clock, really entering the background still applies the policy, and
 //    that exemption is bounded and balanced.
 //
+//  2026-12-11, owner's decision: that bound is two minutes, not five. The
+//  tests below it refer to `AutoLockController.maximumPromptSuppression`
+//  by name, so the number itself is pinned separately ("MARK: The
+//  exemption is bounded").
+//
 
 import XCTest
 @testable import FerrumAuthenticator
@@ -477,6 +482,59 @@ final class AutoLockControllerTests: XCTestCase {
         harness.clock.advance(by: 60)
         XCTAssertTrue(harness.controller.appDidBecomeActive())
         XCTAssertEqual(harness.lockCount, 1)
+    }
+
+    func testTheOwnPromptExemptionIsTwoMinutes() {
+        // Owner's decision, 2026-12-11. It was 300.
+        XCTAssertEqual(AutoLockController.maximumPromptSuppression, 120)
+    }
+
+    func testAPromptStillOnScreenJustUnderTwoMinutesLaterHasNotLocked() async {
+        let harness = Harness(.immediately)
+
+        await harness.prompts.withPrompt {
+            harness.controller.appWillResignActive()
+            harness.clock.advance(by: 119)
+
+            XCTAssertFalse(harness.controller.appDidBecomeActive())
+            XCTAssertEqual(harness.lockCount, 0)
+        }
+    }
+
+    func testAPromptStillOnScreenTwoMinutesLaterLocksOnReturnEvenIfItsTimerNeverFired() async {
+        // The phone put down with the passcode sheet up: no timer runs
+        // while it sleeps, and the vault must not still be open behind the
+        // sheet when it is picked up again.
+        let harness = Harness(.immediately)
+
+        await harness.prompts.withPrompt {
+            harness.controller.appWillResignActive()
+            harness.clock.advance(by: 120)
+
+            XCTAssertTrue(harness.controller.appDidBecomeActive())
+            XCTAssertEqual(harness.lockCount, 1)
+        }
+    }
+
+    func testATimedSettingStartsItsOwnClockOnceTheTwoMinutesAreUp() async {
+        // One-minute setting, prompt left up: excused for two minutes, then
+        // an ordinary absence — locked on return three minutes in, not yet
+        // at two and a half.
+        let early = Harness(.oneMinute)
+        await early.prompts.withPrompt {
+            early.controller.appWillResignActive()
+            early.clock.advance(by: 150)
+            XCTAssertFalse(early.controller.appDidBecomeActive())
+            XCTAssertEqual(early.lockCount, 0)
+        }
+
+        let late = Harness(.oneMinute)
+        await late.prompts.withPrompt {
+            late.controller.appWillResignActive()
+            late.clock.advance(by: 180)
+            XCTAssertTrue(late.controller.appDidBecomeActive())
+            XCTAssertEqual(late.lockCount, 1)
+        }
     }
 
     func testAPromptLeftOnScreenIsOnlyExcusedForTheMaximumSuppression() async {

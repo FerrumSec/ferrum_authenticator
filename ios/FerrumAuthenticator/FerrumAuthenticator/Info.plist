@@ -41,17 +41,25 @@
 	</dict>
 	<key>UILaunchScreen</key>
 	<dict/>
+	<!--
+	iPhone only for 1.0 (owner's decision, 2026-12-11): the targets build
+	for device family 1 alone (`TARGETED_DEVICE_FAMILY`), so there is no
+	iPad-specific orientation list here any more.
+	-->
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
 	</array>
-	<key>UISupportedInterfaceOrientations~ipad</key>
-	<array>
-		<string>UIInterfaceOrientationPortrait</string>
-		<string>UIInterfaceOrientationPortraitUpsideDown</string>
-		<string>UIInterfaceOrientationLandscapeLeft</string>
-		<string>UIInterfaceOrientationLandscapeRight</string>
-	</array>
+	<!--
+	Export compliance (owner's decision, 2026-12-11): the app is declared
+	exempt, so App Store Connect does not ask for export-compliance
+	documentation with each build. This is the owner's declaration about
+	the app's encryption, not a statement that it has none — the Rust core
+	seals the vault with XChaCha20-Poly1305 and derives export keys with
+	Argon2id. Revisit it if what the app encrypts, or for whom, changes.
+	-->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>NSCameraUsageDescription</key>
 	<string>Ferrum needs the camera to scan QR codes when adding an account. Frames are processed on this device and never saved or sent anywhere.</string>
 	<!--

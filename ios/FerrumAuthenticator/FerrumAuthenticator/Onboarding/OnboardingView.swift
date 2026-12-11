@@ -26,6 +26,22 @@
 //  design access) had put it at the very top, under the status bar.
 //  Moved to match.
 //
+//  2026-12-11 (owner's decision): step 3 now also says that codes do not
+//  come back with a restore and how to get them back
+//  (`OnboardingCopy.restoreNote`). It is on that step because the Quar
+//  file leaves it free — `s1` is step 1 only, and its copy is matched
+//  exactly, so a line added there would be a departure from the design —
+//  and because it is the step about backups. It is shown to everyone, not
+//  only when a restore is detected: a restored iPhone is indistinguishable
+//  from a new one once its stale preferences are cleared, and the sentence
+//  is true and useful either way.
+//
+//  With that line step 3 no longer fits the shortest iPhones, or any
+//  iPhone at the larger text sizes, so each step's content now scrolls
+//  when — and only when — it does not fit (`ViewThatFits`); at the sizes
+//  where it fits, the layout is the same centred one as before (FR-AX-2:
+//  nothing clips at the largest accessibility size).
+//
 
 import SwiftUI
 
@@ -41,19 +57,15 @@ struct OnboardingView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Spacer()
-
-            Group {
-                switch step {
-                case 0: offlinePromiseStep
-                case 1: appLockStep
-                default: backupExplanationStep
+            // Centred when it fits, scrolling when it does not.
+            ViewThatFits(in: .vertical) {
+                stepContent
+                ScrollView {
+                    stepContent
+                        .padding(.vertical, 16)
                 }
             }
-            .padding(.horizontal, 28)
-            .transition(.opacity)
-
-            Spacer()
+            .frame(maxHeight: .infinity)
 
             dots
                 .padding(.bottom, 20)
@@ -70,6 +82,18 @@ struct OnboardingView: View {
         // mode, glaring in light mode).
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(FerrumTheme.background.ignoresSafeArea())
+    }
+
+    private var stepContent: some View {
+        Group {
+            switch step {
+            case 0: offlinePromiseStep
+            case 1: appLockStep
+            default: backupExplanationStep
+            }
+        }
+        .padding(.horizontal, 28)
+        .transition(.opacity)
     }
 
     private var dots: some View {
@@ -162,6 +186,15 @@ struct OnboardingView: View {
                 .font(.body)
                 .foregroundStyle(FerrumTheme.secondaryText)
                 .multilineTextAlignment(.center)
+
+            Text(OnboardingCopy.restoreNote)
+                .font(.footnote)
+                .foregroundStyle(FerrumTheme.secondaryText)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(12)
+                .background(FerrumTheme.card, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(FerrumTheme.cardStroke, lineWidth: 1))
         }
     }
 

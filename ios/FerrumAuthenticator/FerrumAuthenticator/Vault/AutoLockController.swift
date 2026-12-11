@@ -48,7 +48,8 @@
 //       result of an authentication slightly before it hands the app back),
 //       after which the deferred resign is treated as an ordinary one;
 //     - a prompt left on screen is covered for at most
-//       `maximumPromptSuppression`.
+//       `maximumPromptSuppression` — two minutes (owner's decision,
+//       2026-12-11; it was five).
 //
 
 import Foundation
@@ -124,9 +125,13 @@ final class AutoLockController {
     static let promptHandBackGrace: TimeInterval = 5
 
     /// The longest one resign-active can stay excused while a
-    /// self-initiated prompt is still on screen. Matches the bound the
-    /// Android shell puts on its own equivalent.
-    static let maximumPromptSuppression: TimeInterval = 300
+    /// self-initiated prompt is still on screen: two minutes (owner's
+    /// decision, 2026-12-11). It was five, which left a phone put down
+    /// with the passcode sheet up unlocked behind that sheet for as long.
+    /// Two minutes is still far more than answering Face ID, typing a
+    /// passcode or reading the camera-permission alert takes; after it,
+    /// the configured auto-lock applies as to any other absence.
+    static let maximumPromptSuppression: TimeInterval = 120
 
     /// Where the app is between a resign-active and the next become-active.
     private enum Away {

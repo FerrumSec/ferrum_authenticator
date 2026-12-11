@@ -135,8 +135,9 @@ struct FerrumVaultImportView: View {
         do {
             // I3: this shell only reads raw bytes off disk here — parsing
             // and decrypting the `.ferrumvault` payload happens entirely
-            // inside `importFerrumvault`, in Rust.
-            let data = try Data(contentsOf: pickedFileURL)
+            // inside `importFerrumvault`, in Rust. The read refuses a file
+            // over the import limit before loading it (`ImportSizeLimit`).
+            let data = try ImportSizeLimit.read(contentsOf: pickedFileURL)
             let report = try session.importFerrumvault(bytes: data, passphrase: passphrase)
             isImporting = false
             onImported(report)
@@ -147,6 +148,9 @@ struct FerrumVaultImportView: View {
         } catch let error as FfiVaultError {
             isImporting = false
             errorMessage = VaultFileErrorMessage.message(for: error)
+        } catch is ImportSizeLimit.TooLarge {
+            isImporting = false
+            errorMessage = ImportSizeLimit.tooLargeMessage
         } catch {
             isImporting = false
             errorMessage = "Couldn't read that file (\(error.localizedDescription))."

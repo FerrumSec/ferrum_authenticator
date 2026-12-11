@@ -14,6 +14,14 @@
 //  control — the primary control is the hardware-backed key in the
 //  Keychain, `VaultKeyStore`, `ThisDeviceOnly`).
 //
+//  2026-12-11: also answers "is there a vault file?" (`vaultFilePresence`)
+//  and removes it (`removeVaultFile`), for `DeviceVaultFacts` and
+//  `VaultEraser`. Neither creates anything, and "absent" is only ever
+//  reported when the file system itself said "no such file" — a lookup
+//  that failed for any other reason is `.unknown`, because the two
+//  decisions resting on this (first run; erase) must not be taken on a
+//  guess.
+//
 
 import Foundation
 
@@ -38,20 +46,11 @@ enum VaultPaths {
         fileManager: FileManager = .default,
         applicationSupportDirectory: URL? = nil
     ) throws -> URL {
-        let baseDirectory: URL
-        if let applicationSupportDirectory {
-            baseDirectory = applicationSupportDirectory
-        } else {
-            baseDirectory = try fileManager.url(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask,
-                appropriateFor: nil,
-                create: true
-            )
-        }
-
-        let bundleID = Bundle.main.bundleIdentifier ?? "com.ferrumsec.authenticator"
-        let vaultDirectory = baseDirectory.appendingPathComponent(bundleID, isDirectory: true)
+        let vaultDirectory = try vaultDirectoryURL(
+            fileManager: fileManager,
+            applicationSupportDirectory: applicationSupportDirectory,
+            creatingApplicationSupport: true
+        )
 
         if !fileManager.fileExists(atPath: vaultDirectory.path) {
             try fileManager.createDirectory(at: vaultDirectory, withIntermediateDirectories: true)
@@ -70,5 +69,92 @@ enum VaultPaths {
         try? mutableDirectory.setResourceValues(resourceValues)
 
         return vaultDirectory.appendingPathComponent(vaultFileName)
+    }
+
+    /// The directory the vault file lives in. Creates nothing unless
+    /// `creatingApplicationSupport` is set, and then only the system's own
+    /// Application Support directory, never the vault's.
+    private static func vaultDirectoryURL(
+        fileManager: FileManager,
+        applicationSupportDirectory: URL?,
+        creatingApplicationSupport: Bool
+    ) throws -> URL {
+        let baseDirectory: URL
+        if let applicationSupportDirectory {
+            baseDirectory = applicationSupportDirectory
+        } else {
+            baseDirectory = try fileManager.url(
+                for: .applicationSupportDirectory,
+                in: .userDomainMask,
+                appropriateFor: nil,
+                create: creatingApplicationSupport
+            )
+        }
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.ferrumsec.authenticator"
+        return baseDirectory.appendingPathComponent(bundleID, isDirectory: true)
+    }
+
+    /// Whether the vault file exists, without creating the directory it
+    /// would live in. `.absent` only when the file system reported "no
+    /// such file" (which a missing directory is, too); every other failure
+    /// is `.unknown`.
+    static func vaultFilePresence(
+        fileManager: FileManager = .default,
+        applicationSupportDirectory: URL? = nil
+    ) -> VaultFilePresence {
+        do {
+            let file = try vaultDirectoryURL(
+                fileManager: fileManager,
+                applicationSupportDirectory: applicationSupportDirectory,
+                creatingApplicationSupport: false
+            ).appendingPathComponent(vaultFileName)
+            _ = try fileManager.attributesOfItem(atPath: file.path)
+            return .present
+        } catch {
+            return isNoSuchFile(error) ? .absent : .unknown
+        }
+    }
+
+    /// Removes the vault file, together with anything else in its
+    /// directory whose name begins with the vault file's — the core writes
+    /// each save to a temporary file of that kind first, and an
+    /// interrupted save can leave one behind. Nothing else is touched.
+    /// "Already gone" is success; any other failure is thrown.
+    static func removeVaultFile(
+        fileManager: FileManager = .default,
+        applicationSupportDirectory: URL? = nil
+    ) throws {
+        let directory = try vaultDirectoryURL(
+            fileManager: fileManager,
+            applicationSupportDirectory: applicationSupportDirectory,
+            creatingApplicationSupport: false
+        )
+        let names: [String]
+        do {
+            names = try fileManager.contentsOfDirectory(atPath: directory.path)
+        } catch where isNoSuchFile(error) {
+            return
+        }
+        for name in names where name.hasPrefix(vaultFileName) {
+            do {
+                try fileManager.removeItem(at: directory.appendingPathComponent(name))
+            } catch where isNoSuchFile(error) {
+                continue
+            }
+        }
+    }
+
+    /// Whether `error` is the file system saying the item does not exist,
+    /// in any of the forms Foundation reports that.
+    static func isNoSuchFile(_ error: Error) -> Bool {
+        let error = error as NSError
+        switch error.domain {
+        case NSCocoaErrorDomain:
+            return error.code == NSFileNoSuchFileError || error.code == NSFileReadNoSuchFileError
+        case NSPOSIXErrorDomain:
+            return error.code == Int(ENOENT)
+        default:
+            return false
+        }
     }
 }

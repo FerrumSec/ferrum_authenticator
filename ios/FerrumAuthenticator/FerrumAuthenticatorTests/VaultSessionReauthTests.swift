@@ -175,6 +175,12 @@ final class VaultSessionReauthTests: XCTestCase {
         var observations: [Bool] = []
         private var observation: AnyCancellable?
         private let defaultsSuiteName: String
+        /// Stands in for Application Support. `unlock()` now looks for a
+        /// vault file before it asks the key store for anything; without
+        /// this it would look at — and, finding nothing, clear the
+        /// onboarding flag of — the test host app itself.
+        private let vaultDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("VaultSessionReauthTests-\(UUID().uuidString)", isDirectory: true)
 
         init(
             timing: AutoLockTiming,
@@ -199,7 +205,8 @@ final class VaultSessionReauthTests: XCTestCase {
                 reauthProvider: InterruptingReauthenticationProvider(
                     shouldSucceed: reauthenticationSucceeds,
                     whilePromptIsUp: { [unowned self] in whilePromptIsUp(self) }
-                )
+                ),
+                storage: .system(defaults: defaults, applicationSupportDirectory: vaultDirectory)
             )
             coordinator = AppLockCoordinator(
                 settings: settings,
@@ -217,6 +224,7 @@ final class VaultSessionReauthTests: XCTestCase {
 
         deinit {
             UserDefaults.standard.removePersistentDomain(forName: defaultsSuiteName)
+            try? FileManager.default.removeItem(at: vaultDirectory)
         }
 
         func resignActive() {

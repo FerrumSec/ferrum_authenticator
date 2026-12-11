@@ -232,8 +232,9 @@ struct ThirdPartySourceImportView: View {
         do {
             // I3: this shell only reads raw bytes off disk and decodes them
             // as UTF-8 text — parsing the Aegis/2FAS/Proton JSON happens
-            // entirely inside the core.
-            let data = try Data(contentsOf: url)
+            // entirely inside the core. The read refuses a file over the
+            // import limit before loading it (`ImportSizeLimit`).
+            let data = try ImportSizeLimit.read(contentsOf: url)
             guard let text = String(data: data, encoding: .utf8) else {
                 isImporting = false
                 errorMessage = "That file isn't readable text."
@@ -250,6 +251,9 @@ struct ThirdPartySourceImportView: View {
         } catch let error as FfiVaultError {
             isImporting = false
             errorMessage = VaultFileErrorMessage.message(for: error)
+        } catch is ImportSizeLimit.TooLarge {
+            isImporting = false
+            errorMessage = ImportSizeLimit.tooLargeMessage
         } catch {
             isImporting = false
             errorMessage = "Couldn't read that file (\(error.localizedDescription))."
@@ -380,7 +384,9 @@ struct EnteImportView: View {
         defer { if didStartAccessing { url.stopAccessingSecurityScopedResource() } }
 
         do {
-            let data = try Data(contentsOf: url)
+            // Refuses a file over the import limit before loading it
+            // (`ImportSizeLimit`).
+            let data = try ImportSizeLimit.read(contentsOf: url)
             guard let text = String(data: data, encoding: .utf8) else {
                 isImporting = false
                 errorMessage = "That file isn't readable text."
@@ -392,6 +398,9 @@ struct EnteImportView: View {
         } catch let error as FfiVaultError {
             isImporting = false
             errorMessage = VaultFileErrorMessage.message(for: error)
+        } catch is ImportSizeLimit.TooLarge {
+            isImporting = false
+            errorMessage = ImportSizeLimit.tooLargeMessage
         } catch {
             isImporting = false
             errorMessage = "Couldn't read that file (\(error.localizedDescription))."

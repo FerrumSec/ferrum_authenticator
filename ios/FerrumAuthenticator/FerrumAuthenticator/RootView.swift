@@ -13,6 +13,16 @@
 //  (`ios-platform-security`'s "SwiftUI state hygiene" note is about
 //  secrets, not this flag).
 //
+//  2026-12-11: that flag no longer decides the route by itself. Being a
+//  preference, it is restored to a new iPhone along with the rest of them,
+//  while the vault file and its key are not — so the new phone used to
+//  skip onboarding and unlock into an empty vault. The route is now
+//  `LaunchRoute.decide` over the flag *and* what `VaultSession` found on
+//  the device (`deviceAssessment`, first read in `FerrumAuthenticatorApp`'s
+//  `init`): nothing on the device means onboarding whatever the flag says,
+//  and a vault that can no longer be opened means the Lock screen, which
+//  explains it and offers the way out.
+//
 //  The FR-LK-3 switcher-privacy cover is *not* drawn here any more. It
 //  used to be an `.overlay` on this view, which every sheet and alert the
 //  app presents sat on top of; it now lives in its own window above the
@@ -27,19 +37,25 @@ struct RootView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var lockCoordinator: AppLockCoordinator
 
-    @AppStorage("com.ferrumsec.authenticator.onboardingComplete")
+    @AppStorage(OnboardingFlag.defaultsKey)
     private var onboardingComplete = false
 
     var body: some View {
         Group {
-            if !onboardingComplete {
+            switch LaunchRoute.decide(
+                assessment: session.deviceAssessment,
+                onboardingComplete: onboardingComplete
+            ) {
+            case .onboarding:
                 OnboardingView {
                     onboardingComplete = true
                 }
-            } else if !session.isUnlocked {
-                LockScreenView()
-            } else {
-                CodeListView()
+            case .vault:
+                if session.isUnlocked {
+                    CodeListView()
+                } else {
+                    LockScreenView()
+                }
             }
         }
         .environmentObject(session)
