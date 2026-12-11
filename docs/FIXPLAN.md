@@ -101,6 +101,145 @@ Samsung Galaxy A51
       the marks can be seen over the camera image in the light theme (they are the dark-green
       accent there, as on iOS).
 
+## Second review — 2026-12-11, at `a5cf0e3`
+
+The whole-app review was repeated on the code after round 1: one reviewer each for the core, the
+iOS shell and the Android shell, each doing a fresh pass, then trying to defeat round 1's fixes,
+then comparing with this file. The core reviewer ran the tests (236 pass, clippy clean) and
+reproduced its findings against the real crates; the shell reviewers read the code and inspected
+build products. Nothing was run on a phone, Simulator or emulator.
+
+**Result.** No new blocker, and no round-1 fix could be defeated. Every item under Deferred is
+still true except where amended below. What stands between the app and a store release now:
+
+1. The phone checks listed above.
+2. The fuzz gate, per target, on the final code.
+3. Android: `targetSdk` 36, and with it 16 KB page support — CameraX's
+   `libimage_processing_util_jni.so` (both ABIs) and JNA's x86_64 `libjnidispatch.so` are
+   4 KB-aligned in the release APK (checked with `llvm-readelf`).
+4. Android: the Keystore dead end (see "A missing or invalidated Keystore key…" under Deferred).
+   The reviewer rates it release-blocking: removing and re-adding the screen lock, or a
+   phone-to-phone transfer, leaves an app that can never be opened or reset from inside.
+5. The `otpauth://` writer (amended under "Correctness bugs") and the missing input bounds
+   (amended under "Security gaps").
+6. Decisions the first release freezes: what `FORMAT.md` promises about unknown fields, what a
+   tombstone carries, how an export passphrase becomes bytes (new, below), whether pre-release
+   vaults are disposable, and the golden at-rest fixture.
+7. iOS decisions: iPad (the PRD says "iPhone, with an iPad layout"), availability on Mac and
+   Vision Pro, the export-compliance key.
+
+### New findings
+
+Core
+- [ ] **`VaultHandle::new` treats "cannot stat the file" as "no vault yet"**
+      (`core/ffi/src/vault_handle.rs:420`, `path.exists()`), so any metadata error opens an empty
+      vault and the next save replaces the real one, atomically and verified. Low likelihood (no
+      realistic trigger identified), total loss. Treat only "not found" as a fresh vault.
+- [ ] **Two live handles on one path lose each other's saves** (`vault_handle.rs:226-232,
+      339-346`): an import still running on the handle from before a lock writes its result
+      over what the handle opened by the next unlock has since saved, or the reverse, with no
+      error. Reproduced. The realistic window is a lock and unlock during an in-flight import,
+      which Android can do (imports run off the main thread). One live state per path, or refuse
+      a stale write.
+- [ ] A `.ferrumvault` import merges entries without validating them (`core/vault/src/lib.rs:
+      146-187`, `vault_handle.rs:861-866`): `digits: 0`, `period: 0` or `u64::MAX`, an empty or
+      non-Base32 secret all import as "added", then fail forever; `next_code` overflows on the
+      huge period (`:745`). `add_entry` trusts its draft the same way.
+- [ ] A plain list with CR-only line endings imports one account — with one line's secret and
+      another's issuer — and silently drops the rest (`import/src/plain_list.rs:51`,
+      `uri/src/lib.rs:165`). Same for the Ente importer.
+- [ ] A backup taken before a delete cannot bring the deleted entry back: the import reports
+      "skipped" and shows nothing, because the local tombstone is newer. Part of the tombstone
+      decision.
+- [ ] `has_changed_since` misses entries gained through a `.ferrumvault` import (they keep their
+      old `updated_at`), so no backup reminder is raised (`vault_handle.rs:1044-1047`).
+- [ ] Duplicate detection compares raw strings: an empty issuer and no issuer differ, and a
+      non-canonical secret string does not match its canonical form (`vault/src/lib.rs:529-531`).
+- [ ] The HOTP counter wraps at `u64::MAX` (`otp/src/lib.rs:169`) and an id-matched import with
+      a newer timestamp can move it backwards (`vault/src/lib.rs:588-590`).
+- [ ] **(decision)** The export passphrase's byte encoding is neither specified nor normalised
+      (`crypto/src/lib.rs:201`; `FORMAT.md` §4a): a passphrase with an accented character typed
+      composed on one platform and decomposed on the other fails as a wrong passphrase. Decide
+      (raw UTF-8 as typed, or NFC) and write it into §4a before the first release.
+- [ ] Fuzzing never reaches a decrypted payload (`fuzz_targets/vault_open.rs` uses a fixed key,
+      so every input stops at the AEAD) and the `core/fuzz` corpus is git-ignored although the
+      PRD asks for one in the repository. Add a target that seals fuzzer bytes as the payload.
+- [ ] Release builds of the core are not run with `--locked`. `core/README.md` still lists every
+      crate as a stub; `FORMAT.md` §3 points at §4a for entries (it is §3a) and still speaks of
+      "the future `import` crate".
+
+iOS
+- [ ] **(device)** The passphrase fields invite Password AutoFill (`textContentType(.password)` /
+      `.newPassword`, `Import/FerrumVaultImportView.swift:68`, `Export/ExportView.swift:192,
+      236`). Its Face ID prompt is not one the app counts as its own, so under "Immediately"
+      filling the passphrase may lock the vault mid-import. Check on the phone; if so drop the
+      content types or defer the lock while such a field has focus.
+- [ ] **(device)** `.fileExporter` has to write the document somewhere before the picker can
+      offer it. For the plain-text export that would be every seed in clear text in the app's
+      `tmp/`, left behind if the sheet is cancelled or the app is killed
+      (`Export/PlainTextExportView.swift:111`, `Export/FerrumVaultDocument.swift` — whose comment
+      says there is no temporary file). List `tmp/` on the phone during and after an export;
+      whatever it shows, empty `tmp/` at launch and on lock.
+- [ ] The Lock screen says "Unlock with Face ID" and shows the Face ID glyph on every device
+      (`Lock/LockScreenView.swift:74, 147`), including Touch ID and passcode-only ones. Settings
+      already reads the biometry type correctly.
+- [ ] **(decision)** After an iCloud restore to a new phone the onboarding flag comes along but
+      the vault and its key do not: onboarding is skipped, the first unlock reports a changed
+      Face ID enrolment, and "Continue" opens an empty code list with no word that codes do not
+      transfer (`RootView.swift:30-31`, `VaultKeyStore.swift:257-259, 340-355`).
+- [ ] With no device passcode the Lock screen hides both buttons and never retries, so after
+      setting a passcode the user is stuck until the app is force-quit
+      (`Lock/LockScreenView.swift:70, 110-117`).
+- [ ] The other branch of the Control Centre item under Deferred: if iOS refuses the automatic
+      prompt because the app is inactive, every return under "Immediately" shows "Authentication
+      was cancelled" and needs a tap.
+- [ ] Re-authentication for export happens once, when the screen opens; after that "Export
+      encrypted file" can be tapped any number of times, including by whoever picks up the
+      phone inside a 1- or 5-minute auto-lock window (`Export/ExportView.swift:75, 285-308`).
+- [ ] Error wording: cancelling Face ID on Delete, Show QR or Export says "Ferrum couldn't open
+      your vault (Authentication canceled.)" (`Vault/VaultSession.swift:77-98, 116-121`); a save
+      that fails says a file could not be *read* (`Vault/VaultFileErrorMessage.swift:63-70`).
+- [ ] A malformed `otpauth://` link opened while the code list is showing produces its alert
+      only at the next unlock (`CodeList/CodeListView.swift:182-205`).
+- [ ] The Google Authenticator import marks a code as processed before its import succeeds, so
+      a failed one cannot be retried on that screen (`Import/GoogleMigrationImportView.swift:
+      194-198`).
+- [ ] **(decision)** The app will be offered on Apple-silicon Macs and Vision Pro unless
+      `SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD` / `SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD` are
+      switched off; lock, cover and capture behaviour there is unreviewed.
+- [ ] Smaller: the plain-list editor does not turn autocorrection off; the export passphrase
+      fields are not cleared after a successful export; the licences screen lists direct crates
+      only and shows no licence texts; a Release build links whatever core library is on disk,
+      with no freshness check; `QRScannerView.swift:68-70` is the build's one compiler warning;
+      `ASSETCATALOG_COMPILER_APPICON_NAME` is set twice per configuration.
+
+Android
+- [ ] **A real vault error crashes the app** on two paths that have no `catch`: saving a
+      reorder (`ui/CodeListScreen.kt:266-274`) and the plain-list import
+      (`ui/ImportPlainListScreen.kt:63-73`). A failed `addEntry` on Confirm entry is swallowed
+      with no message, so Save appears to do nothing (`ui/FerrumApp.kt:351-358`).
+- [ ] If the Activity is re-created while the save picker is open (rotate, fold, dark mode), the
+      result finds nothing to write: no message, a 0-byte file where the user tapped Save, and
+      the old holder's bytes — every seed, for the plain-text export — are never wiped
+      (`ui/ExportScreen.kt:140`, `ui/PlaintextExportScreen.kt:130`). A late result dropped after
+      a lock leaves the 0-byte file too. Imports lose their pending state the same way.
+- [ ] A code can stay on screen up to a second after it expires: the ticker free-runs at one
+      second instead of the 200 ms the PRD asks for (`TickerLoop.kt:23-27`).
+- [ ] The export's write, flush and read-back run on the main thread (`ui/ExportScreen.kt:155`,
+      `ui/PlaintextExportScreen.kt:147`); a slow provider can stall the app.
+- [ ] No back camera crashes the scanner (`ui/ScanQrScreen.kt`, `bindToLifecycle` with the
+      default back camera, unguarded); three `startActivity` calls have no guard for a missing
+      handler; "Allow in Settings" only re-requests the permission, which does nothing once the
+      denial is permanent.
+- [ ] Build: `core/Cargo.toml` (which holds the release profile) is not an input of the
+      cargo-ndk task, so a profile-only change leaves the old library packaged; no Gradle
+      dependency verification or wrapper checksum; no release signing config. **(decision)**
+      Release ships x86_64 and has no 32-bit ARM build.
+- [ ] Confirm entry still navigates twice on Save or Cancel (`ui/FerrumApp.kt:329-334`); it
+      ends on the code list either way.
+- [ ] The Lock screen tells a user with no screen lock to set one and come back, which cannot
+      work once a vault exists (`ui/LockScreen.kt:136-137`) — part of the Keystore dead end.
+
 ## Deferred
 
 ### Android `targetSdk` 36 — its own change
@@ -117,8 +256,12 @@ Samsung Galaxy A51
 Core
 - [ ] **No input bounds** (the PRD's T-07 mitigation lists "size and count limits"). Argon2id
       memory/iteration/lane counts are read from an import file's slot with no ceiling or floor
-      (`core/vault/src/lib.rs:200`): `m_kib = 4294967295` aborts the process, a huge `t` never
-      finishes. Nothing caps file size or entry count either — iOS reads the whole picked file
+      (`core/vault/src/lib.rs:200`): a huge `m_kib` exhausts memory until the OS kills the app,
+      a huge `t` never finishes. Measured in the second review: a 419-byte file made the
+      passphrase path fill 1.07 GB (`m_kib = 1048576`) and 2.15 GB (`2097152`), and `t = 300`
+      ran 12.7 s, against 155 ms and 68 MB at the standard parameters; a slot with `m_kib = 8,
+      t = 1, p = 1` is accepted too. No entry-count cap: a 20,000-line list imports in 3.1 s
+      under the handle lock (quadratic). Nothing caps file size or entry count either — iOS reads the whole picked file
       with `Data(contentsOf:)` (`Import/FerrumVaultImportView.swift:139`, `CxfImportView.swift:150`,
       `ThirdPartyImportView.swift:236, 383`), Android with `readBytes()`/`readText()`
       (`ui/ImportScreen.kt:121, 154`, `ui/ImportOtherAppsScreen.kt:102`).
@@ -128,10 +271,10 @@ Core
       `core/ffi/src/codegen.rs:120`, the key copies made at the FFI boundary
       (`core/ffi/src/vault_handle.rs:269-274`), export passphrases. Shell side: iOS keeps an
       unused second copy of the key for the whole session (`VaultKeyStore.swift:292`) and doesn't
-      wipe on the unlock-failure path (`Vault/VaultSession.swift:151-163`); Android leaves the
-      plaintext-export bytes unzeroed when the picker is cancelled
-      (`ui/PlaintextExportScreen.kt:132-134`) and generates the vault key before the prompt
-      (`VaultKeyManager.kt:61-64`).
+      wipe on the unlock-failure path (`Vault/VaultSession.swift:151-163`); Android generates the
+      vault key before the prompt (`VaultKeyManager.kt:61-64`). Also: `argon2` is built without
+      its `zeroize` feature, and the core has no explicit lock/wipe call — wiping the key relies
+      on the last reference to the handle being dropped.
 - [ ] **Deleted accounts keep their seed forever (decision).** Tombstones retain `secret`, are
       never purged (the 90-day window is documented but nothing enforces it), ride every encrypted
       export (`vault_handle.rs:688`), and are matched by duplicate detection
@@ -233,8 +376,10 @@ Android
       pressed while the picker was on top", so unlike iOS the grace cannot be cut short by
       really leaving: Export → picker → Home → reopen within five minutes → Back lands in the
       unlocked app. Shorten it (it is the same question as iOS's 300-second prompt exemption)?
-- [ ] Screens that work on the vault in the background catch only `FfiVaultException`, so a
-      vault closed under them (a lock landing mid-operation) is an uncaught exception.
+- [ ] Some screens that work on the vault in the background catch only `FfiVaultException`
+      (`ui/EntryDetailScreen.kt`, `ui/ExportScreen.kt`, `ui/FerrumApp.kt`;
+      `ui/PlaintextExportScreen.kt` catches nothing), so a vault closed under them (a lock
+      landing mid-operation) is an uncaught exception. The import screens now handle it.
 - [ ] A failed export leaves the empty or partial file where the user saved it (the message says
       to delete it); rotating while a picker is open loses the pending import or export.
 - [ ] Light theme, noticed and left: the hero mark animation has fixed colours; the code-list
@@ -264,10 +409,17 @@ Android
 
 ### Correctness bugs — next batch
 
-- [ ] `otpauth://` export mangles labels (`core/uri/src/lib.rs:26, 283-341`): "AT&T" comes back as
-      "AT", "C++" loses its plus signs, an account containing `:` is split into issuer and
-      account. Affects show-as-QR and the plaintext list. The round-trip property test's alphabet
-      (`:589-598`) never generates those characters.
+- [ ] **`otpauth://` export is not round-trip safe — fix before release**
+      (`core/uri/src/lib.rs:26, 283-341, 199-202`; `core/ffi/src/entry.rs:327-331`). The writer
+      leaves `&`, `=`, `+` and `%` unescaped and the parser lets the last duplicate parameter
+      win, so: "AT&T" comes back as "AT", "Disney+" as "Disney " and an account containing `:` is
+      split; **an issuer containing `&secret=…` (reachable from a scanned QR) exports a link
+      that reads back with a different seed**, so moving that account by Show QR or the plain
+      list yields codes that never work; re-importing the app's own plain-text export adds a
+      duplicate for every mangled entry; and typing issuer "Foo: Bar" already stores account
+      "Bar:carol". Reproduced in both reviews. Percent-encode every component, build the label
+      as issuer ":" account, reject duplicate parameters, and widen the round-trip property
+      test's alphabet (`:589-598`).
 - [ ] Base32 secrets with non-zero trailing bits are rejected (`core/uri/src/lib.rs:142`); most
       other authenticators accept them.
 - [ ] iOS scanner stops responding after one successful scan if the user goes back
@@ -280,7 +432,7 @@ Android
       (`vault_handle.rs:218`, `unwrap_or_default()`).
 - [ ] The passphrase strength meter is length-only: 32 identical characters rate "Strong"
       (`core/ffi/src/import_export.rs:152-188`).
-- [ ] To check, lower confidence: a raw `+` in a Google migration `data` parameter is decoded as a
+- [ ] Confirmed by reproduction in the second review: a raw `+` in a Google migration `data` parameter is decoded as a
       space (`core/import/src/google_migration.rs:245-252`); an unspecified algorithm or type in a
       migration record is rejected while unspecified digits default to six (`:171-193`); a UTF-8
       byte-order mark makes line 1 of a plain list a bad line (`plain_list.rs:51-56`); a 2FAS

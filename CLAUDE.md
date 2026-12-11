@@ -10,8 +10,10 @@ fuzz gate (24 CPU-hours **per target**, on the final code, with the Mac to itsel
 2026-12-11 found the app **not yet store-ready**; `docs/FIXPLAN.md` tracks what it found. Round 1,
 the release blockers, was fixed the same day, but its lock, cover and scanning fixes are **not
 yet confirmed on the real phones** — the checklist is in that file — and a long list of deferred
-security and correctness items is still open. Read it before starting any fix work, and tick items
-off there as they land. The repo has:
+security and correctness items is still open. A second whole-app review of the fixed code, the
+same day, found no new blocker and could not defeat any round-1 fix; what it did find, and what
+now stands between the app and a store release, is in that file's "Second review" section. Read
+it before starting any fix work, and tick items off there as they land. The repo has:
 
 - `core/` — the Cargo workspace: the `otp`, `uri`, `vault`, `crypto`, `import` crates and the `ffi`
   crate (UniFFI, proc-macro "library mode", no `.udl`). Build: `cd core && cargo build`. Test:
