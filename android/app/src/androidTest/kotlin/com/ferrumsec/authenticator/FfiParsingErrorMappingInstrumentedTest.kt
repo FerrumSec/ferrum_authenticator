@@ -116,6 +116,62 @@ class FfiParsingErrorMappingInstrumentedTest {
     }
 
     @Test
+    fun theSixParseErrorsWhosePayloadIsNowAlwaysEmpty_readAsWholeSentences() {
+        // The core no longer says what a link had for a scheme, a type, an algorithm or a
+        // number: those payloads are always "". Nothing here was ever built around one, and
+        // this keeps it so — no `'' isn't supported`, no bare capped number.
+        val emptied: List<FfiParseException> = listOf(
+            FfiParseException.WrongScheme(""),
+            FfiParseException.UnsupportedType(""),
+            FfiParseException.InvalidAlgorithm(""),
+            FfiParseException.InvalidDigitsValue(""),
+            FfiParseException.InvalidPeriodValue(""),
+            FfiParseException.InvalidCounterValue(""),
+        )
+        val messages = emptied.map { error ->
+            val message = FfiErrorMessages.forParseError(error)
+            val what = error.javaClass.simpleName
+            assertTrue("$what: ends as a sentence", message.endsWith("."))
+            for (hole in listOf("''", "\"\"", "()", "  ", " .", " ,", "null", "100000")) {
+                assertFalse("$what: \"$message\" has a hole where a value used to go ($hole)", message.contains(hole))
+            }
+            message
+        }
+        assertEquals("still one distinct message each", emptied.size, messages.toSet().size)
+    }
+
+    @Test
+    fun theCore_reallySendsThoseSixPayloadsEmpty() {
+        // The premise of the test above, against the real core.
+        val links = listOf(
+            "https://totp/Issuer:acct?secret=$validSecret",
+            "otpauth://foo/Issuer:acct?secret=$validSecret",
+            "otpauth://totp/Issuer:acct?secret=$validSecret&algorithm=MD5",
+            "otpauth://totp/Issuer:acct?secret=$validSecret&digits=abc",
+            "otpauth://totp/Issuer:acct?secret=$validSecret&period=abc",
+            "otpauth://hotp/Issuer:acct?secret=$validSecret&counter=abc",
+        )
+        for (link in links) {
+            val thrown = try {
+                parseOtpauth(link)
+                null
+            } catch (e: FfiParseException) {
+                e
+            }
+            val payload = when (thrown) {
+                is FfiParseException.WrongScheme -> thrown.v1
+                is FfiParseException.UnsupportedType -> thrown.v1
+                is FfiParseException.InvalidAlgorithm -> thrown.v1
+                is FfiParseException.InvalidDigitsValue -> thrown.v1
+                is FfiParseException.InvalidPeriodValue -> thrown.v1
+                is FfiParseException.InvalidCounterValue -> thrown.v1
+                else -> throw AssertionError("unexpected result for <$link>: $thrown")
+            }
+            assertEquals("payload of ${thrown.javaClass.simpleName}", "", payload)
+        }
+    }
+
+    @Test
     fun manualEntry_acceptsSpacedLowercaseUnpaddedSecret() {
         // FR-AC-2's acceptance criterion: "Spaces, lower case and missing padding are accepted."
         val draft = validateManualEntry(

@@ -109,8 +109,8 @@ fun ImportGoogleAuthScreen(
         if (!ledger.tryBegin(raw, SystemClock.elapsedRealtime())) return
         scope.launch {
             try {
-                val result = withContext(Dispatchers.IO) {
-                    vaultRepository.requireHandle().importGoogleMigration(raw)
+                val result = vaultRepository.inSession { handle ->
+                    withContext(Dispatchers.IO) { handle.importGoogleMigration(raw) }
                 }
                 ledger.finishImported()
                 totalAdded += result.report.added
@@ -123,18 +123,17 @@ fun ImportGoogleAuthScreen(
                 statusText = "Scanned code $scannedCodes — point at the next one, or tap Done"
             } catch (e: FfiVaultException) {
                 ledger.finishFailed(SystemClock.elapsedRealtime())
-                isError = true
-                statusText = FfiErrorMessages.forVaultError(e)
+                // `null` when the vault locked underneath the import: nothing was imported,
+                // the Lock screen is replacing this one, and there is nothing to say here.
+                val message = FfiErrorMessages.forVaultError(e)
+                if (message != null) {
+                    isError = true
+                    statusText = message
+                }
             } catch (e: CancellationException) {
                 // This screen went away mid-import (back, or the app locked). Nothing to update.
                 ledger.finishFailed(SystemClock.elapsedRealtime())
                 throw e
-            } catch (e: IllegalStateException) {
-                // The vault was closed underneath the import — auto-lock; the Lock screen is
-                // about to replace this screen. Not a parse failure, so not `forVaultError`.
-                ledger.finishFailed(SystemClock.elapsedRealtime())
-                isError = true
-                statusText = "Import was interrupted. Unlock and scan the code again."
             }
         }
     }

@@ -7,6 +7,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
@@ -90,6 +91,40 @@ class ScreenLockRemovalInstrumentedTest {
             java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
                 .aliases().toList().contains("${scratch.vaultKeyAlias}_keystore_probe"),
         )
+    }
+
+    @Test
+    fun anOpenVault_locksOnReturn_onceThePhonesScreenLockIsReallyGone() {
+        // The app's own check, against the emulator's real screen lock: set (by setUp), then
+        // removed while the app is "in the background".
+        scratch.writeVaultFile()
+        scratch.setOnboardingFlag(true)
+        scratch.plantWrappedKeyUnder(scratch.plantKeystoreKey())
+        val viewModel = scratch.newViewModelAskingThePhoneAboutItsScreenLock()
+        scratch.onMain {
+            viewModel.settingsRepository.setAutoLockTiming(AutoLockTiming.FIVE_MINUTES)
+            viewModel.openVault(scratch.vaultKey.copyOf())
+            viewModel.onStop(androidx.lifecycle.ProcessLifecycleOwner.get())
+            viewModel.onStart(androidx.lifecycle.ProcessLifecycleOwner.get())
+        }
+        assertFalse("the phone has a screen lock: back within the idle window, still open", viewModel.isLocked)
+
+        scratch.onMain { viewModel.onStop(androidx.lifecycle.ProcessLifecycleOwner.get()) }
+        shell("locksettings clear --old $TEST_PIN")
+        awaitNoSecureScreenLock()
+        scratch.onMain { viewModel.onStart(androidx.lifecycle.ProcessLifecycleOwner.get()) }
+
+        assertTrue("no screen lock any more: locked, whatever the idle window says", viewModel.isLocked)
+        assertFalse(viewModel.vaultRepository.isOpen())
+    }
+
+    private fun awaitNoSecureScreenLock() {
+        val keyStore = scratch.keyStore()
+        var waited = 0
+        while (keyStore.checkCredentialAvailability() !is VaultKeyStore.CredentialAvailability.NoDeviceCredential && waited < 10_000) {
+            Thread.sleep(250)
+            waited += 250
+        }
     }
 
     /** The platform acts on a lock change a moment after `locksettings` returns. */

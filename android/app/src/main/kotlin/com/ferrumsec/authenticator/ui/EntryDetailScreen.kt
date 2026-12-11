@@ -109,10 +109,8 @@ fun EntryDetailScreen(
     var refreshTrigger by remember { mutableStateOf(0) }
 
     val entry = remember(tick, entryId, refreshTrigger) {
-        if (vaultRepository.isOpen()) {
-            vaultRepository.requireHandle().listEntries().firstOrNull { it.id == entryId }
-        } else {
-            null
+        vaultRepository.read(whenLocked = null) { handle ->
+            handle.listEntries().firstOrNull { it.id == entryId }
         }
     }
 
@@ -154,7 +152,12 @@ fun EntryDetailScreen(
         // way every other mutation on this screen already does, rather than waiting up to a
         // second for the next ticker `tick`.
         val code = remember(entry.id, tick, refreshTrigger) {
-            runCatching { vaultRepository.requireHandle().currentCode(entry.id) }.getOrNull()
+            // As on the code list: no code to show is the answer to any vault error here.
+            try {
+                vaultRepository.requireHandle().currentCode(entry.id)
+            } catch (e: FfiVaultException) {
+                null
+            }
         }
 
         Column(modifier = Modifier.fillMaxSize()) {
@@ -201,8 +204,8 @@ fun EntryDetailScreen(
                     onGenerateHotpCode = {
                         scope.launch {
                             try {
-                                withContext(Dispatchers.IO) {
-                                    vaultRepository.requireHandle().generateHotpCode(entry.id)
+                                vaultRepository.inSession { handle ->
+                                    withContext(Dispatchers.IO) { handle.generateHotpCode(entry.id) }
                                 }
                                 refreshTrigger += 1
                             } catch (e: FfiVaultException) {
@@ -244,12 +247,10 @@ fun EntryDetailScreen(
                     onToggleFavorite = {
                         scope.launch {
                             try {
-                                withContext(Dispatchers.IO) {
-                                    EntryDetailActions.setFavorite(
-                                        vaultRepository.requireHandle(),
-                                        entry.id,
-                                        !entry.favorite,
-                                    )
+                                vaultRepository.inSession { handle ->
+                                    withContext(Dispatchers.IO) {
+                                        EntryDetailActions.setFavorite(handle, entry.id, !entry.favorite)
+                                    }
                                 }
                                 refreshTrigger += 1
                             } catch (e: FfiVaultException) {
@@ -269,23 +270,26 @@ fun EntryDetailScreen(
                         performingAction = true
                         scope.launch {
                             try {
-                                val uri = EntryDetailActions.showQr(
-                                    vaultRepository.requireHandle(),
-                                    entry.id,
-                                ) {
-                                    SensitiveActionAuth.authenticate(
-                                        activity,
-                                        title = "Confirm it's you",
-                                        subtitle = "Required to show this account as a QR code",
-                                    )
+                                // The prompt in the middle of this is where a lock can land:
+                                // a link that comes back to a session that has ended — or to
+                                // a later one — is never shown.
+                                val uri = vaultRepository.inSession { handle ->
+                                    EntryDetailActions.showQr(handle, entry.id) {
+                                        SensitiveActionAuth.authenticate(
+                                            activity,
+                                            title = "Confirm it's you",
+                                            subtitle = "Required to show this account as a QR code",
+                                        )
+                                    }
                                 }
                                 if (uri != null) {
                                     qrUri = uri
                                 }
                             } catch (e: FfiVaultException) {
                                 actionMessage = FfiErrorMessages.forVaultError(e)
+                            } finally {
+                                performingAction = false
                             }
-                            performingAction = false
                         }
                     },
                 )
@@ -322,14 +326,10 @@ fun EntryDetailScreen(
                     showEditSheet = false
                     scope.launch {
                         try {
-                            withContext(Dispatchers.IO) {
-                                EntryDetailActions.updateEntry(
-                                    vaultRepository.requireHandle(),
-                                    entry.id,
-                                    issuer,
-                                    account,
-                                    note,
-                                )
+                            vaultRepository.inSession { handle ->
+                                withContext(Dispatchers.IO) {
+                                    EntryDetailActions.updateEntry(handle, entry.id, issuer, account, note)
+                                }
                             }
                             refreshTrigger += 1
                         } catch (e: FfiVaultException) {
@@ -364,15 +364,14 @@ fun EntryDetailScreen(
                             performingAction = true
                             scope.launch {
                                 try {
-                                    val deleted = EntryDetailActions.deleteEntry(
-                                        vaultRepository.requireHandle(),
-                                        entry.id,
-                                    ) {
-                                        SensitiveActionAuth.authenticate(
-                                            activity,
-                                            title = "Confirm it's you",
-                                            subtitle = "Required to delete this account",
-                                        )
+                                    val deleted = vaultRepository.inSession { handle ->
+                                        EntryDetailActions.deleteEntry(handle, entry.id) {
+                                            SensitiveActionAuth.authenticate(
+                                                activity,
+                                                title = "Confirm it's you",
+                                                subtitle = "Required to delete this account",
+                                            )
+                                        }
                                     }
                                     if (deleted) {
                                         // The entry is gone from a subsequent listEntries() —
@@ -383,8 +382,9 @@ fun EntryDetailScreen(
                                     }
                                 } catch (e: FfiVaultException) {
                                     actionMessage = FfiErrorMessages.forVaultError(e)
+                                } finally {
+                                    performingAction = false
                                 }
-                                performingAction = false
                             }
                         },
                     ) {

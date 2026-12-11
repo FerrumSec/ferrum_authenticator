@@ -97,7 +97,7 @@ fun ExportScreen(
 
     Surface(modifier = Modifier.fillMaxSize(), color = FerrumColors.Background) {
         val entryCount = remember {
-            if (vaultRepository.isOpen()) vaultRepository.requireHandle().listEntries().size else 0
+            vaultRepository.read(whenLocked = 0) { it.listEntries().size }
         }
 
         var passphrase by remember { mutableStateOf("") }
@@ -150,12 +150,17 @@ fun ExportScreen(
             exporting = true
             scope.launch {
                 try {
-                    val bytes = ExportActions.sealEncrypted(vaultRepository.requireHandle(), passphrase) {
-                        SensitiveActionAuth.authenticate(
-                            activity,
-                            title = "Confirm it's you",
-                            subtitle = "Required to export your accounts",
-                        )
+                    // A prompt, then a key derivation: seconds in which the vault can lock.
+                    // Bytes that come back to a session that has ended are overwritten and
+                    // never held (VaultRepository.inSession).
+                    val bytes = vaultRepository.inSession { handle ->
+                        ExportActions.sealEncrypted(handle, passphrase) {
+                            SensitiveActionAuth.authenticate(
+                                activity,
+                                title = "Confirm it's you",
+                                subtitle = "Required to export your accounts",
+                            )
+                        }
                     }
                     if (bytes == null) {
                         errorText = ExportActions.NOT_CONFIRMED_MESSAGE

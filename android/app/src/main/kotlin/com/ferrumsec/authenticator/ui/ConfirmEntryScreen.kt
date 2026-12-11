@@ -42,6 +42,7 @@ import com.ferrumsec.authenticator.CodeAccessibility
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
 import uniffi.ferrum_ffi.FfiCodeParams
 import uniffi.ferrum_ffi.FfiEntryDraft
+import uniffi.ferrum_ffi.FfiOtpException
 import uniffi.ferrum_ffi.FfiOtpType
 import uniffi.ferrum_ffi.generate
 
@@ -56,9 +57,11 @@ fun ConfirmEntryScreen(
     draft: FfiEntryDraft,
     onCancel: () -> Unit,
     onSave: () -> Unit,
+    /** Why the last Save did not happen, or `null`. Fixed text only (I2). */
+    errorText: String? = null,
 ) {
     val previewCode = remember(draft) {
-        runCatching {
+        try {
             generate(
                 FfiCodeParams(
                     otpType = draft.otpType,
@@ -70,7 +73,11 @@ fun ConfirmEntryScreen(
                 ),
                 (System.currentTimeMillis() / 1000L).toULong(),
             ).code
-        }.getOrNull()
+        } catch (e: FfiOtpException) {
+            // No preview is the whole consequence. The failure is not shown and not kept: its
+            // text is the core's, and this record carries the secret.
+            null
+        }
     }
 
     Surface(modifier = Modifier.fillMaxSize(), color = FerrumColors.Background) {
@@ -172,6 +179,11 @@ fun ConfirmEntryScreen(
                     color = FerrumColors.TextSecondary,
                     fontSize = 12.sp,
                 )
+
+                if (errorText != null) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(text = errorText, color = FerrumColors.Danger, fontSize = 13.sp)
+                }
 
                 Spacer(modifier = Modifier.height(24.dp))
                 Button(

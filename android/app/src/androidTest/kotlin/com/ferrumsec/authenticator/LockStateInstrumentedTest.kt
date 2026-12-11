@@ -224,7 +224,7 @@ class LockStateInstrumentedTest {
         onMain { viewModel.openVault(vaultKey) }
         assertFalse(viewModel.isLocked)
 
-        onMain { viewModel.vaultRepository.close() }
+        onMain { viewModel.vaultRepository.lock() }
         assertTrue(viewModel.isLocked)
     }
 
@@ -242,7 +242,7 @@ class LockStateInstrumentedTest {
             periodSecs = 30UL,
             counter = null,
         )
-        onMain { viewModel.setPendingDraftFrom(draft) }
+        onMain { viewModel.setPendingDraftFrom(PendingDraft(draft)) }
         assertNotNull(viewModel.pendingDraft)
 
         onMain { viewModel.lockVault() }

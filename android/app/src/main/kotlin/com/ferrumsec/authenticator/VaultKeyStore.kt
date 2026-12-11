@@ -916,7 +916,14 @@ internal object KeystoreKeyReading {
             // Android 11: `null` may be a call that never arrived. Believe it only between two
             // demonstrations that the Keystore is answering: a probe that works, and the same
             // `null` again straight after it.
-            if (!platform.answersNow()) return KeystoreKeyState.UNKNOWN to null
+            // The probe failing — by answering "no", or by throwing, which the real one never
+            // does but nothing here relies on — is not an answer about the key: unknown.
+            val answering = try {
+                platform.answersNow()
+            } catch (e: Exception) {
+                false
+            }
+            if (!answering) return KeystoreKeyState.UNKNOWN to null
             val again = try {
                 platform.loadKey(alias)
             } catch (e: Exception) {

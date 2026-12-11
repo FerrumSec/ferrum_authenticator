@@ -301,6 +301,62 @@ class DeviceVaultStateInstrumentedTest {
     }
 
     @Test
+    fun onAndroid11_aProbeThatItselfFails_isUnknown_neverACrash_neverAbsent() {
+        // The probe makes a throwaway Keystore key; anything about that can fail.
+        for (failure in listOf<Exception>(
+            ProviderException("Keystore key generation failed"),
+            KeyStoreException("Uninitialized keystore"),
+            IllegalStateException("anything"),
+            RuntimeException(android.os.DeadObjectException()),
+        )) {
+            val platform = FakeKeystorePlatform(sdkInt = 30) { null }
+            platform.onProbe = { throw failure }
+
+            assertEquals("$failure", KeystoreKeyState.UNKNOWN, read(platform))
+            assertEquals("and the key is not asked about again", 1, platform.loadKeyCalls)
+        }
+    }
+
+    @Test
+    fun onAndroid11_aBrandNewInstall_isAFirstRun_withoutTheKeystoreBeingAskedAnything() {
+        // First run is "no vault file and no wrapped key" — two readings of the file system.
+        // The Keystore has no say in it: it is not read, and the probe is not run. So even a
+        // Keystore that fails every call cannot keep a new install out of first-time setup.
+        val platform = FakeKeystorePlatform(sdkInt = 30) { throw keystoreError() }
+        platform.onProbe = { throw ProviderException("Keystore key generation failed") }
+        val manager = scratch.keyManager(scratch.keyStore(platform))
+
+        val facts = manager.readFacts()
+
+        assertEquals(DeviceVaultFacts(Presence.ABSENT, Presence.ABSENT, keystoreKey = null), facts)
+        assertEquals(DeviceVaultAssessment.FirstRun, facts.assessment)
+        assertEquals(0, platform.loadKeyCalls)
+        assertEquals(0, platform.probeCalls)
+
+        // And the unlock path takes it as one: it goes on into first-time setup. Here that
+        // stops at the next thing setup needs — this emulator has no screen lock to
+        // authenticate with — which is setup's own, ordinary refusal, not "could not check".
+        val thrown = assertThrows(Exception::class.java) {
+            runBlocking { manager.getOrCreateVaultKey(unattachedActivity()) }
+        }
+        assertFalse("first-time setup was reached, got ${thrown.javaClass.simpleName}", thrown is DeviceStateUnknownException)
+        assertFalse(thrown is VaultUnopenableException)
+        assertEquals("still nothing asked of the Keystore's reading", 0, platform.loadKeyCalls + platform.probeCalls)
+    }
+
+    @Test
+    fun aNewViewModel_onAPhoneWithNothingOfAVault_isNotLocked_whateverTheKeystoreDoes() {
+        val platform = FakeKeystorePlatform(sdkInt = 30) { throw keystoreError() }
+        platform.onProbe = { throw ProviderException("x") }
+
+        val viewModel = scratch.newViewModel(platform)
+
+        assertFalse(viewModel.isLocked)
+        assertFalse(viewModel.deviceStateUnknown)
+        assertEquals(LockState.EntryScreen.ONBOARDING, viewModel.entryScreen)
+    }
+
+    @Test
     fun onAndroid11_aKeyThatAppearsOnTheSecondAsking_wasNeverMissing() {
         val key = scratch.plantKeystoreKey()
         var calls = 0
@@ -405,7 +461,7 @@ class DeviceVaultStateInstrumentedTest {
         VaultRepository(scratch.vaultFile).apply {
             open(scratch.vaultKey)
             assertEquals(1, requireHandle().listEntries().size)
-            close()
+            lock()
         }
     }
 

@@ -51,12 +51,12 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.ferrumsec.authenticator.FfiErrorMessages
 import com.ferrumsec.authenticator.MainThreadRelay
+import com.ferrumsec.authenticator.PendingDraft
 import com.ferrumsec.authenticator.QrAnalyzer
 import com.ferrumsec.authenticator.R
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
 import com.ferrumsec.authenticator.ui.theme.FerrumIconTint
 import java.util.concurrent.Executors
-import uniffi.ferrum_ffi.FfiEntryDraft
 import uniffi.ferrum_ffi.FfiParseException
 import uniffi.ferrum_ffi.parseOtpauth
 
@@ -69,7 +69,7 @@ import uniffi.ferrum_ffi.parseOtpauth
  * camera still running — nothing is saved (FR-AC-1's acceptance criterion).
  */
 @Composable
-fun ScanQrScreen(onBack: () -> Unit, onParsed: (FfiEntryDraft) -> Unit) {
+fun ScanQrScreen(onBack: () -> Unit, onParsed: (PendingDraft) -> Unit) {
     val context = LocalContext.current
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -149,7 +149,7 @@ fun ScanQrScreen(onBack: () -> Unit, onParsed: (FfiEntryDraft) -> Unit) {
                     onDecoded = { raw ->
                         if (!navigatedAway) {
                             try {
-                                val draft = parseOtpauth(raw)
+                                val draft = PendingDraft(parseOtpauth(raw))
                                 errorText = null
                                 navigatedAway = true
                                 onParsed(draft)

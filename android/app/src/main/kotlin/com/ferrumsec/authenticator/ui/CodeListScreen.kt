@@ -123,16 +123,14 @@ fun CodeListScreen(
     LaunchedEffectOneSecondTicker(restartKey = vaultRepository.isOpen()) { tick = it }
 
     // Defensive, not just tidy: this screen's own ticker recomposes once a second regardless of
-    // lock state, and FR-LK-2's auto-lock can close the vault (ProcessLifecycleOwner's onStop,
+    // lock state, and FR-LK-2's auto-lock can lock the vault (ProcessLifecycleOwner's onStop,
     // see AppViewModel) in between two ticks, strictly before FerrumApp's lock gate has actually
     // swapped this composable out for the Lock screen — a real race hit during manual S4
-    // testing (IllegalStateException from requireHandle() crashing the app on a fast
-    // background/foreground cycle). Treating "not open" as "nothing to show yet" here is safe
-    // (I2/I3: no crypto/parsing happens in this branch either) and self-corrects the moment
-    // the Lock screen takes over, rather than crashing on an ordering race that isn't fully
-    // controllable from this composable alone.
+    // testing (a crash on a fast background/foreground cycle). A locked vault is "nothing to
+    // show" here ([VaultRepository.read]): safe (I2/I3: no crypto/parsing happens in this
+    // branch either), and it self-corrects the moment the Lock screen takes over.
     val entries = remember(tick) {
-        if (vaultRepository.isOpen()) vaultRepository.requireHandle().listEntries() else emptyList()
+        vaultRepository.read(whenLocked = emptyList()) { it.listEntries() }
     }
 
     // FR-OR-1: filters as the user types, across issuer and account name. Purely an in-memory
@@ -151,10 +149,8 @@ fun CodeListScreen(
     // here. Recomputed whenever the entry list changes (an add/edit/delete, or an export just
     // having happened) via the `tick`/`entries` keys, not on every one-second tick alone.
     val hasChangedSinceExport = remember(entries) {
-        if (vaultRepository.isOpen()) {
-            vaultRepository.requireHandle().hasChangedSince(settingsRepository.lastExportTimestamp ?: 0L)
-        } else {
-            false
+        vaultRepository.read(whenLocked = false) {
+            it.hasChangedSince(settingsRepository.lastExportTimestamp ?: 0L)
         }
     }
     val backupBannerPolicy = remember { com.ferrumsec.authenticator.BackupBannerPolicy() }
@@ -257,6 +253,7 @@ fun CodeListScreen(
                 // structurally equal (not just same reference) across ticks when nothing changed,
                 // so `remember` doesn't recompute this unless the order or membership really did.
                 var localOrder by remember(visibleEntries) { mutableStateOf(visibleEntries.map { it.id }) }
+                var reorderError by remember { mutableStateOf<String?>(null) }
                 var draggingId by remember { mutableStateOf<String?>(null) }
                 var dragOffsetPx by remember { mutableStateOf(0f) }
 
@@ -265,12 +262,28 @@ fun CodeListScreen(
                 // that calls `VaultHandle.reorder`.
                 fun persistOrder(order: List<String>) {
                     scope.launch {
-                        if (vaultRepository.isOpen()) {
-                            withContext(Dispatchers.IO) {
-                                vaultRepository.requireHandle().reorder(order)
+                        try {
+                            vaultRepository.inSession { handle ->
+                                withContext(Dispatchers.IO) { handle.reorder(order) }
                             }
+                            reorderError = null
+                        } catch (e: FfiVaultException) {
+                            // This had no catch at all: a save that failed (a full disk) took
+                            // the app down. Now the list goes back to the order that is really
+                            // stored, and says why — or says nothing, if the vault locked.
+                            localOrder = visibleEntries.map { it.id }
+                            reorderError = FfiErrorMessages.forVaultError(e)
                         }
                     }
+                }
+
+                if (reorderError != null) {
+                    Text(
+                        text = reorderError ?: "",
+                        color = FerrumColors.AmberText,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+                    )
                 }
 
                 LazyColumn(
@@ -589,7 +602,13 @@ private fun CodeRow(
     var generateError by remember(entry.id) { mutableStateOf<String?>(null) }
 
     val code = remember(entry.id, tick, regenerateNonce) {
-        runCatching { vaultRepository.requireHandle().currentCode(entry.id) }.getOrNull()
+        // No code to show is the answer to any vault error here, the vault having locked
+        // included — this runs once a second for every row and has nowhere to put a message.
+        try {
+            vaultRepository.requireHandle().currentCode(entry.id)
+        } catch (e: FfiVaultException) {
+            null
+        }
     }
 
     // FR-CD-3: "with the option on, no code is rendered until the user taps its row." Reveal
@@ -766,16 +785,15 @@ private fun CodeRow(
                 IconButton(
                     onClick = {
                         scope.launch {
-                            val result = withContext(Dispatchers.IO) {
-                                runCatching { vaultRepository.requireHandle().generateHotpCode(entry.id) }
-                            }
-                            result.onSuccess {
+                            try {
+                                vaultRepository.inSession { handle ->
+                                    withContext(Dispatchers.IO) { handle.generateHotpCode(entry.id) }
+                                }
                                 generateError = null
                                 regenerateNonce += 1
-                            }.onFailure { error ->
-                                generateError = (error as? FfiVaultException)
-                                    ?.let { FfiErrorMessages.forVaultError(it) }
-                                    ?: "Couldn't generate a new code."
+                            } catch (e: FfiVaultException) {
+                                // `null` for a vault that locked meanwhile: nothing is shown.
+                                generateError = FfiErrorMessages.forVaultError(e)
                             }
                         }
                     },

@@ -11,7 +11,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
-import uniffi.ferrum_ffi.FfiEntryDraft
 import uniffi.ferrum_ffi.FfiVaultException
 
 /**
@@ -38,7 +37,7 @@ interface OwnPickerAutoLock {
 
 /**
  * Session-scoped state shared across the app's screens: the unlocked [VaultRepository] (or lack
- * of one), the in-flight [FfiEntryDraft] a Confirm-entry screen needs after a scan or manual entry
+ * of one), the in-flight [PendingDraft] a Confirm-entry screen needs after a scan or manual entry
  * but before [uniffi.ferrum_ffi.VaultHandle.addEntry] is actually called (FR-AC-5: nothing is
  * written until the user confirms), and (S4) [settingsRepository] plus whole-app auto-lock.
  *
@@ -62,6 +61,14 @@ class AppViewModel internal constructor(
     val vaultKeyStore: VaultKeyStore,
     val vaultKeyManager: VaultKeyManager,
     val settingsRepository: SettingsRepository,
+    /**
+     * Whether the phone has a secure screen lock right now. The app's own check by default;
+     * a parameter because the emulator the tests run on has none, and every test of what
+     * happens on returning to the foreground would otherwise be a test of that.
+     */
+    private val hasSecureScreenLock: () -> Boolean = {
+        vaultKeyStore.checkCredentialAvailability() !is VaultKeyStore.CredentialAvailability.NoDeviceCredential
+    },
 ) : AndroidViewModel(application), DefaultLifecycleObserver {
 
     constructor(application: Application) : this(
@@ -86,7 +93,7 @@ class AppViewModel internal constructor(
      * A typed or scanned seed must not sit in memory behind the Lock screen, or behind any
      * other screen (I2). Dropped is all it can be: its secret is a `String`.
      */
-    var pendingDraft by mutableStateOf<FfiEntryDraft?>(null)
+    var pendingDraft by mutableStateOf<PendingDraft?>(null)
         private set
 
     /** The id of the entry most recently added, so the Code list can highlight it (PRD's "Add by QR" flow). */
@@ -102,6 +109,10 @@ class AppViewModel internal constructor(
         private set
 
     fun recordImportOutcome(outcome: ImportOutcome) {
+        // An outcome that arrives over a locked vault has no screen to be shown on, and what it
+        // describes came out of an imported file. ([VaultRepository.inSession] already stops a
+        // late one before it gets here; this is the second lock on the same door.)
+        if (!vaultRepository.isOpen()) return
         lastImportOutcome = outcome
     }
 
@@ -285,12 +296,19 @@ class AppViewModel internal constructor(
     }
 
     override fun onStart(owner: LifecycleOwner) {
-        if (autoLockPolicy.onForeground(settingsRepository.autoLockTiming)) {
+        // Always asked, open vault or not: the policy clears its per-trip state here.
+        val idleWindowExpired = autoLockPolicy.onForeground(settingsRepository.autoLockTiming)
+        // An open vault on a phone that, while the app was away, lost its secure screen lock.
+        // The key that guards this vault is gone or about to be unusable, and nothing now
+        // stands between whoever holds the phone and the codes: lock at once, whatever the
+        // idle window says. The Lock screen then shows what it shows for that state.
+        val screenLockGone = vaultRepository.isOpen() && !hasSecureScreenLock()
+        if (idleWindowExpired || screenLockGone) {
             lockVault()
-        }
-        // Back in the foreground over a closed vault: whatever was read before the app went
-        // away is old. (Over an open one there is nothing to read for.)
-        if (!vaultRepository.isOpen()) {
+        } else if (!vaultRepository.isOpen()) {
+            // Back in the foreground over a closed vault: whatever was read before the app
+            // went away is old. (Over an open one there is nothing to read for; and a lock,
+            // above, takes its own reading.)
             refreshDeviceState()
         }
     }
@@ -300,7 +318,10 @@ class AppViewModel internal constructor(
         uiSession.close()
     }
 
-    fun setPendingDraftFrom(draft: FfiEntryDraft) {
+    fun setPendingDraftFrom(draft: PendingDraft) {
+        // A draft carries a seed. Nothing may put one behind the Lock screen: a scan or a
+        // typed key that finishes validating just after the vault locked is dropped here.
+        if (!vaultRepository.isOpen()) return
         pendingDraft = draft
     }
 
@@ -402,11 +423,16 @@ class AppViewModel internal constructor(
      *   stay up, and their navigation state lives in that store. A fresh session object is
      *   still only created by the unlock that passes the Lock screen ([openVault]).
      *
-     * **This is the one place the vault locks.** Auto-lock on background and on return
-     * ([onStop], [onStart]), the Activity going away for good (`MainActivity.onDestroy`) and
-     * erasing an unopenable vault all come through here, and nothing else closes the vault
-     * handle. Anything that must happen at the moment of locking — a future "wipe now" call
-     * into the core, for one — belongs here and nowhere else.
+     * **This is the one place the vault locks.** Auto-lock on background and on return, and
+     * an open vault found on a phone whose screen lock has gone ([onStop], [onStart]), the
+     * Activity going away for good (`MainActivity.onDestroy`) and erasing an unopenable vault
+     * all come through here, and nothing else ends the vault session. What must happen at the
+     * moment of locking happens here and nowhere else — first among it the core's own wipe,
+     * `VaultHandle.lock()`, through [VaultRepository.lock].
+     *
+     * Work that was using the vault when this ran finds out the same way wherever it was: its
+     * call ends in `FfiVaultException.Locked`, or its result is discarded on arrival
+     * ([VaultRepository.inSession]). Either way it shows nothing; the Lock screen is up.
      *
      * What is *not* dropped here, on purpose: a link held from another app
      * ([pendingDeepLinkUri]) waits through a lock so it can be offered once the vault is open
@@ -416,7 +442,10 @@ class AppViewModel internal constructor(
      * that happens, the strings can only be dropped.
      */
     fun lockVault() {
-        vaultRepository.close()
+        // Locked for the UI and for every new call at once; and the core overwrites the vault
+        // key and every seed it holds — see [VaultRepository.lock] for why that neither blocks
+        // this thread on a save in flight nor can be cancelled or skipped.
+        vaultRepository.lock()
         vaultKeyManager.wipeSession()
         pendingDraft = null
         lastImportOutcome = null

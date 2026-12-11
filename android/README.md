@@ -45,6 +45,26 @@ JNA 5.14.0's **x86_64** `libjnidispatch.so` is still 0x1000. It is in debug buil
 build has not been tried on a 16 KB x86_64 emulator image, and should not be expected to load
 there until JNA is raised.)
 
+### Seeds in the shell: one lock point, one way to use the vault, one build check
+
+- **Locking** is `AppViewModel.lockVault()` and nothing else. It ends the `VaultSession`
+  (`VaultRepository.lock()`), which calls the core's `VaultHandle.lock()` — the only prompt wipe
+  of the vault key and the seeds on Android, where dropping a reference frees nothing — on a
+  thread of its own, waiting at most 50 ms for it: `lock()` blocks while a save is in the vault
+  (milliseconds normally, seconds for the merge of a very large import), and the Lock screen
+  must not wait for that.
+- **Using the vault** goes through `VaultRepository`: `read(whenLocked) { }` for something being
+  drawn, `inSession { }` for anything that suspends. `inSession` hands a result back only if the
+  session it started in is still the open one; otherwise the result is discarded (bytes are
+  overwritten) and the caller gets `FfiVaultException.Locked` — the same exception the core
+  throws for a call that met the lock, and the same one `requireHandle()` throws when nothing is
+  open. `FfiErrorMessages.forVaultError` returns `null` for it: a locked vault is not an error
+  to show.
+- **`checkSeedHandling`** (a Gradle task every build runs) fails the build if a file outside its
+  short list names `FfiEntryDraft`, `FfiCodeParams`, `FfiCxfExportResult` or `secretBase32` —
+  generated records whose `toString()` prints the secret — or if app code calls a logging or
+  saved-instance-state API. A draft travels inside `PendingDraft`, whose text form says nothing.
+
 ### Edge-to-edge and back
 
 `MainActivity` calls `enableEdgeToEdge()` on every Android version, so there is one layout to get

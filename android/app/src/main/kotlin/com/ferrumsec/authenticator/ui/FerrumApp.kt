@@ -29,6 +29,7 @@ import androidx.navigation.compose.rememberNavController
 import com.ferrumsec.authenticator.AppViewModel
 import com.ferrumsec.authenticator.FfiErrorMessages
 import com.ferrumsec.authenticator.LockState
+import com.ferrumsec.authenticator.PendingDraft
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
 import com.ferrumsec.authenticator.ui.theme.FerrumTheme
 import kotlinx.coroutines.Dispatchers
@@ -166,8 +167,7 @@ private fun UnlockedApp(activity: FragmentActivity, viewModel: AppViewModel) {
     LaunchedEffect(viewModel.pendingDeepLinkUri, viewModel.canOpenDeepLink) {
         val uri = viewModel.takePendingDeepLink() ?: return@LaunchedEffect
         try {
-            val draft = parseOtpauth(uri)
-            viewModel.setPendingDraftFrom(draft)
+            viewModel.setPendingDraftFrom(PendingDraft(parseOtpauth(uri)))
             navController.navigate(Routes.CONFIRM_ENTRY)
         } catch (e: FfiParseException) {
             viewModel.reportDeepLinkError(FfiErrorMessages.forParseError(e))
@@ -373,43 +373,50 @@ private fun UnlockedApp(activity: FragmentActivity, viewModel: AppViewModel) {
                 // this screen needs to describe the existing match without ever comparing
                 // secrets itself (I3: the matching logic lives only in `core`).
                 var duplicateMatch by remember(draft) { mutableStateOf<FfiEntry?>(null) }
+                // A save or a duplicate check that really failed (a full disk, say) says so
+                // here. It used to say nothing — and the duplicate check, which had no catch,
+                // took the app down. `null` also when the vault locked: then nothing is said.
+                var saveError by remember(draft) { mutableStateOf<String?>(null) }
 
                 fun saveDraft() {
                     scope.launch {
                         try {
-                            val saved = withContext(Dispatchers.IO) {
-                                viewModel.vaultRepository.requireHandle().addEntry(draft)
+                            val saved = viewModel.vaultRepository.inSession { handle ->
+                                withContext(Dispatchers.IO) { handle.addEntry(draft.ffi) }
                             }
                             viewModel.markAdded(saved.id)
                             navController.popBackStack(Routes.CODE_LIST, inclusive = false)
                         } catch (e: FfiVaultException) {
-                            // S3 has no dedicated error-toast component yet; surfacing
-                            // nothing silently wrong here would violate FR-AC-5's
-                            // "nothing is written until confirmed" only in the success
-                            // direction, so at minimum this must not pretend to have
-                            // saved. Left as a no-op retry point: the user stays on
-                            // Confirm entry and can tap Save again.
+                            // Nothing was saved (FR-AC-5): the user stays on Confirm entry
+                            // and can tap Save again.
+                            saveError = FfiErrorMessages.forVaultError(e)
                         }
                     }
                 }
 
                 ConfirmEntryScreen(
-                    draft = draft,
+                    draft = draft.ffi,
+                    errorText = saveError,
                     onCancel = {
                         viewModel.clearPendingDraft()
                         navController.popBackStack(Routes.CODE_LIST, inclusive = false)
                     },
                     onSave = {
+                        saveError = null
                         scope.launch {
-                            val duplicate = withContext(Dispatchers.IO) {
-                                viewModel.vaultRepository.requireHandle().findDuplicate(draft)
-                            }
-                            if (duplicate != null) {
-                                // Neither silently added nor silently blocked (FR-AC-6) —
-                                // the user decides via the dialog below.
-                                duplicateMatch = duplicate
-                            } else {
-                                saveDraft()
+                            try {
+                                val duplicate = viewModel.vaultRepository.inSession { handle ->
+                                    withContext(Dispatchers.IO) { handle.findDuplicate(draft.ffi) }
+                                }
+                                if (duplicate != null) {
+                                    // Neither silently added nor silently blocked (FR-AC-6) —
+                                    // the user decides via the dialog below.
+                                    duplicateMatch = duplicate
+                                } else {
+                                    saveDraft()
+                                }
+                            } catch (e: FfiVaultException) {
+                                saveError = FfiErrorMessages.forVaultError(e)
                             }
                         }
                     },

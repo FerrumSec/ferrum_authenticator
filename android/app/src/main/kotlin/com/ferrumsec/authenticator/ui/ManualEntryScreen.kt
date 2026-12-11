@@ -37,9 +37,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ferrumsec.authenticator.FfiErrorMessages
+import com.ferrumsec.authenticator.PendingDraft
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
 import uniffi.ferrum_ffi.FfiAlgorithm
-import uniffi.ferrum_ffi.FfiEntryDraft
 import uniffi.ferrum_ffi.FfiOtpType
 import uniffi.ferrum_ffi.FfiParseException
 import uniffi.ferrum_ffi.validateManualEntry
@@ -53,7 +53,7 @@ import uniffi.ferrum_ffi.validateManualEntry
 @Composable
 fun ManualEntryScreen(
     onBack: () -> Unit,
-    onValidated: (FfiEntryDraft) -> Unit,
+    onValidated: (PendingDraft) -> Unit,
 ) {
     var otpType by remember { mutableStateOf(FfiOtpType.TOTP) }
     var issuer by remember { mutableStateOf("") }
@@ -83,7 +83,7 @@ fun ManualEntryScreen(
                 periodSecs = if (otpType == FfiOtpType.TOTP) period.toULongOrNull() else null,
                 counter = if (otpType == FfiOtpType.HOTP) counter.toULongOrNull() else null,
             )
-            onValidated(draft)
+            onValidated(PendingDraft(draft))
         } catch (e: FfiParseException) {
             errorText = FfiErrorMessages.forParseError(e)
         }

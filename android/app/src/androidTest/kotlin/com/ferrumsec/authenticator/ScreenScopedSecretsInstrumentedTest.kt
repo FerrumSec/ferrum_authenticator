@@ -49,6 +49,13 @@ class ScreenScopedSecretsInstrumentedTest {
         counter = null,
     )
 
+    /** A vault that is open: the only state in which either value can be held at all. */
+    private fun unlockedViewModel(): AppViewModel {
+        val viewModel = scratch.returningUserViewModel()
+        scratch.onMain { viewModel.openVault(scratch.vaultKey) }
+        return viewModel
+    }
+
     private fun outcome(): ImportOutcome =
         ImportOutcome.FerrumVault(FfiMergeReport(added = 1u, updated = 0u, skipped = 0u))
 
@@ -76,9 +83,9 @@ class ScreenScopedSecretsInstrumentedTest {
 
     @Test
     fun arrivingAtConfirmEntry_keepsTheDraft() {
-        val viewModel = scratch.newViewModel()
+        val viewModel = unlockedViewModel()
         scratch.onMain {
-            viewModel.setPendingDraftFrom(draft())
+            viewModel.setPendingDraftFrom(PendingDraft(draft()))
             ScreenScopedSecrets.onDestinationShown(Routes.CONFIRM_ENTRY, viewModel)
         }
 
@@ -90,9 +97,9 @@ class ScreenScopedSecretsInstrumentedTest {
         // The system's back from Confirm entry lands on whichever screen opened it. None of
         // those called clearPendingDraft: only the screen's own Save and Cancel did.
         for (landedOn in listOf(Routes.MANUAL_ENTRY, Routes.SCAN_QR, Routes.CODE_LIST, Routes.ADD_ACCOUNT)) {
-            val viewModel = scratch.newViewModel()
+            val viewModel = unlockedViewModel()
             scratch.onMain {
-                viewModel.setPendingDraftFrom(draft())
+                viewModel.setPendingDraftFrom(PendingDraft(draft()))
                 ScreenScopedSecrets.onDestinationShown(Routes.CONFIRM_ENTRY, viewModel)
                 ScreenScopedSecrets.onDestinationShown(landedOn, viewModel)
             }
@@ -103,7 +110,7 @@ class ScreenScopedSecretsInstrumentedTest {
 
     @Test
     fun theImportOutcome_staysWithinTheImportScreens_andGoesWhenTheyAreLeft() {
-        val viewModel = scratch.newViewModel()
+        val viewModel = unlockedViewModel()
         scratch.onMain {
             viewModel.recordImportOutcome(outcome())
             ScreenScopedSecrets.onDestinationShown(Routes.IMPORT_PLAIN_LIST, viewModel)
@@ -117,10 +124,10 @@ class ScreenScopedSecretsInstrumentedTest {
 
     @Test
     fun arrivingAtConfirmEntry_fromAnImportScreen_dropsTheOutcome_andKeepsTheDraft() {
-        val viewModel = scratch.newViewModel()
+        val viewModel = unlockedViewModel()
         scratch.onMain {
             viewModel.recordImportOutcome(outcome())
-            viewModel.setPendingDraftFrom(draft())
+            viewModel.setPendingDraftFrom(PendingDraft(draft()))
             ScreenScopedSecrets.onDestinationShown(Routes.CONFIRM_ENTRY, viewModel)
         }
 
@@ -130,15 +137,41 @@ class ScreenScopedSecretsInstrumentedTest {
 
     @Test
     fun aLock_dropsBoth_whateverScreenIsShowing() {
-        val viewModel = scratch.newViewModel()
+        val viewModel = unlockedViewModel()
         scratch.onMain {
-            viewModel.setPendingDraftFrom(draft())
+            viewModel.setPendingDraftFrom(PendingDraft(draft()))
             viewModel.recordImportOutcome(outcome())
             viewModel.lockVault()
         }
 
         assertNull(viewModel.pendingDraft)
         assertNull(viewModel.lastImportOutcome)
+    }
+
+    @Test
+    fun aDraftOrAnOutcome_thatArrivesOverALockedVault_isNotHeld() {
+        // A scan that finishes validating, or an import that finishes, just after the lock.
+        val viewModel = unlockedViewModel()
+        scratch.onMain {
+            viewModel.lockVault()
+            viewModel.setPendingDraftFrom(PendingDraft(draft()))
+            viewModel.recordImportOutcome(outcome())
+        }
+
+        assertNull("a seed must not be put behind the Lock screen", viewModel.pendingDraft)
+        assertNull(viewModel.lastImportOutcome)
+    }
+
+    @Test
+    fun aPendingDraft_saysNothingAboutItself() {
+        // The record inside is a generated data class whose toString() prints the secret.
+        // Whatever formats the holder — a template, a log line, a state object's own
+        // toString() — gets this instead.
+        val held = PendingDraft(draft())
+
+        assertEquals("PendingDraft(<redacted>)", held.toString())
+        assertFalse("$held".contains("JBSWY3DPEHPK3PXP"))
+        assertFalse(androidx.compose.runtime.mutableStateOf<PendingDraft?>(held).toString().contains("JBSWY3DPEHPK3PXP"))
     }
 
     @Test

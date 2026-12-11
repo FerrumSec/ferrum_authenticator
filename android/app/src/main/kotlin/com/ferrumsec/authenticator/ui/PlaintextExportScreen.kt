@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import com.ferrumsec.authenticator.ExportActions
 import com.ferrumsec.authenticator.ExportFileWriter
+import com.ferrumsec.authenticator.FfiErrorMessages
 import com.ferrumsec.authenticator.OwnPickerAutoLock
 import com.ferrumsec.authenticator.PendingExportBytes
 import com.ferrumsec.authenticator.SensitiveActionAuth
@@ -56,6 +57,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.launch
+import uniffi.ferrum_ffi.FfiVaultException
 
 private enum class PlaintextFormat(val label: String, val detail: String, val mimeType: String, val extension: String) {
     OTPAUTH_LIST("otpauth:// list", "One line per account, plain text", "text/plain", "txt"),
@@ -135,35 +137,48 @@ fun PlaintextExportScreen(
             errorText = null
             exporting = true
             scope.launch {
-                val handle = vaultRepository.requireHandle()
-                val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-                val authenticate: suspend () -> Boolean = {
-                    SensitiveActionAuth.authenticate(
-                        activity,
-                        title = "Confirm it's you",
-                        subtitle = "Required to export your accounts as an unprotected file",
-                    )
-                }
-                val (bytes, fileName) = when (selectedFormat) {
-                    PlaintextFormat.OTPAUTH_LIST ->
-                        ExportActions.plainOtpauthList(handle, authenticate) to "ferrum-export-$stamp.txt"
-                    PlaintextFormat.CXF ->
-                        ExportActions.plainCxf(handle, authenticate) to "ferrum-export-$stamp.cxf.json"
-                }
-                if (bytes == null) {
-                    errorText = ExportActions.NOT_CONFIRMED_MESSAGE
+                // This had no catch: the two exports could not fail, so nothing was caught.
+                // They can now — the vault can lock under them — and a vault that was not
+                // open used to be an IllegalStateException here, uncaught.
+                try {
+                    val format = selectedFormat
+                    val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+                    val fileName = when (format) {
+                        PlaintextFormat.OTPAUTH_LIST -> "ferrum-export-$stamp.txt"
+                        PlaintextFormat.CXF -> "ferrum-export-$stamp.cxf.json"
+                    }
+                    val authenticate: suspend () -> Boolean = {
+                        SensitiveActionAuth.authenticate(
+                            activity,
+                            title = "Confirm it's you",
+                            subtitle = "Required to export your accounts as an unprotected file",
+                        )
+                    }
+                    // Every seed in the clear. If these bytes come back to a session that has
+                    // ended they are overwritten, not held (VaultRepository.inSession).
+                    val bytes = vaultRepository.inSession { handle ->
+                        when (format) {
+                            PlaintextFormat.OTPAUTH_LIST -> ExportActions.plainOtpauthList(handle, authenticate)
+                            PlaintextFormat.CXF -> ExportActions.plainCxf(handle, authenticate)
+                        }
+                    }
+                    if (bytes == null) {
+                        errorText = ExportActions.NOT_CONFIRMED_MESSAGE
+                        return@launch
+                    }
+                    pendingExport.hold(bytes)
+                    // The user may have left the app while the export was being built; the
+                    // launcher then refuses to open a picker — see [OwnPickerLauncher].
+                    val launch = saveLauncher.launch(fileName)
+                    if (launch != PickerLaunch.LAUNCHED) {
+                        pendingExport.wipe()
+                        errorText = launch.failureMessage
+                    }
+                } catch (e: FfiVaultException) {
+                    errorText = FfiErrorMessages.forVaultError(e)
+                } finally {
                     exporting = false
-                    return@launch
                 }
-                pendingExport.hold(bytes)
-                // The user may have left the app while the export was being built; the
-                // launcher then refuses to open a picker — see [OwnPickerLauncher].
-                val launch = saveLauncher.launch(fileName)
-                if (launch != PickerLaunch.LAUNCHED) {
-                    pendingExport.wipe()
-                    errorText = launch.failureMessage
-                }
-                exporting = false
             }
         }
 

@@ -50,6 +50,13 @@ internal class ScratchVault(private val tag: String) {
     val vaultKey: ByteArray = ByteArray(32).also { SecureRandom().nextBytes(it) }
     var clock = 0L
 
+    /**
+     * What the ViewModels built here are told about the phone's screen lock. The emulator has
+     * none (the suite starts that way on purpose), so the real check would lock every open
+     * vault the moment a test brought the app "to the foreground".
+     */
+    var secureScreenLock = true
+
     private val appPrefsName = "ferrum_scratch_${tag}_app"
     val wrapPrefsName = "ferrum_scratch_${tag}_wrap"
     private val keystorePrefsName = "ferrum_scratch_${tag}_keystore"
@@ -151,6 +158,29 @@ internal class ScratchVault(private val tag: String) {
         lateinit var viewModel: AppViewModel
         onMain {
             val keyStore = keyStore(platform)
+            viewModel = AppViewModel(
+                application = app,
+                vaultRepository = VaultRepository(vaultFile),
+                appPrefs = appPrefs(),
+                autoLockPolicy = AutoLockPolicy(now = { clock }),
+                vaultKeyStore = keyStore,
+                vaultKeyManager = keyManager(keyStore),
+                settingsRepository = settings(),
+                hasSecureScreenLock = { secureScreenLock },
+            )
+        }
+        created += viewModel
+        return viewModel
+    }
+
+    /**
+     * As [newViewModel], but asking the phone itself whether it has a secure screen lock — the
+     * app's own check, for the one test that changes the emulator's screen lock to see it.
+     */
+    fun newViewModelAskingThePhoneAboutItsScreenLock(): AppViewModel {
+        lateinit var viewModel: AppViewModel
+        onMain {
+            val keyStore = keyStore()
             viewModel = AppViewModel(
                 application = app,
                 vaultRepository = VaultRepository(vaultFile),

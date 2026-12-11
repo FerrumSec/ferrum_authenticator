@@ -66,6 +66,71 @@ tasks.named("preBuild") {
     dependsOn(cargoNdkBuildFfi)
 }
 
+// --- Source check: who may name a seed-carrying record, and what app code must never call -----
+// `FfiEntryDraft` and `FfiCodeParams` are generated data classes: their `toString()` prints the
+// account's secret, and the generated file is not ours to change. So that one cannot be
+// formatted by accident, the app carries a draft inside `PendingDraft` (whose text form says
+// nothing) and only the few files that must hand the record to the core, or show its fields,
+// name it at all. This task keeps that true: a new file that names one of these types, or
+// touches `secretBase32`, fails the build until it is added to the list below — on purpose,
+// by someone who has looked at what that file does with it.
+//
+// The second rule is I2's "no logging", and "nothing in saved instance state", as a check rather
+// than a habit: these calls have no business anywhere in the app's own code.
+//
+// It reads source text, so it is exact about names and blind to types. Full-line comments and
+// KDoc are skipped (they may say the words); a trailing comment is not.
+val checkSeedHandling = tasks.register("checkSeedHandling") {
+    description = "Fails the build if a seed-carrying FFI record is named outside the files " +
+        "allowed to touch one, or if app code logs or saves instance state."
+    val sources = fileTree("src/main/kotlin/com") { include("**/*.kt") }
+    val marker = layout.buildDirectory.file("checks/seed-handling.ok")
+    inputs.files(sources)
+    outputs.file(marker)
+    doLast {
+        val seedRecordNames = listOf("FfiEntryDraft", "FfiCodeParams", "FfiCxfExportResult", "secretBase32")
+        val mayNameThem = setOf(
+            "PendingDraft.kt", // holds the draft; the one place its type is wrapped
+            "ConfirmEntryScreen.kt", // shows a draft's fields and asks the core for its preview code
+            "ManualEntryScreen.kt", // passes the typed key to the core's validator, by name
+        )
+        val neverInAppCode = listOf(
+            "android.util.Log", "Log.d(", "Log.e(", "Log.i(", "Log.v(", "Log.w(", "Log.wtf(",
+            "println(", "printStackTrace(", "Timber.",
+            "rememberSaveable", "SavedStateHandle",
+        )
+        val problems = mutableListOf<String>()
+        sources.files.sortedBy { it.path }.forEach { file ->
+            file.readLines().forEachIndexed { index, raw ->
+                val line = raw.trim()
+                if (line.startsWith("//") || line.startsWith("*") || line.startsWith("/*")) return@forEachIndexed
+                val where = "${file.name}:${index + 1}"
+                if (file.name !in mayNameThem) {
+                    seedRecordNames.filter { it in line }.forEach {
+                        problems += "$where names `$it`, a record that carries a seed, outside the files allowed to"
+                    }
+                }
+                neverInAppCode.filter { it in line }.forEach {
+                    problems += "$where uses `$it`"
+                }
+            }
+        }
+        if (problems.isNotEmpty()) {
+            throw GradleException(
+                "checkSeedHandling (see app/build.gradle.kts):\n  " + problems.joinToString("\n  "),
+            )
+        }
+        marker.get().asFile.apply {
+            parentFile.mkdirs()
+            writeText("ok\n")
+        }
+    }
+}
+
+tasks.named("preBuild") {
+    dependsOn(checkSeedHandling)
+}
+
 // FR-ST-2: "a build hash that matches the tagged commit." Read at configuration time, not baked
 // in by hand — `git rev-parse --short HEAD` against this checkout, with an explicit fallback
 // string (never a fabricated hash) if `git` isn't on PATH or this isn't a git checkout at all

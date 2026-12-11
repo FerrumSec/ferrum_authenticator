@@ -76,14 +76,16 @@ fun ImportPlainListScreen(
         importing = true
         scope.launch {
             try {
-                val outcome = withContext(Dispatchers.IO) {
-                    val r = vaultRepository.requireHandle().importPlainOtpauthList(text)
-                    ImportOutcome.PlainOtpauthList(r.report, r.badLines)
+                result = vaultRepository.inSession { handle ->
+                    withContext(Dispatchers.IO) {
+                        val r = handle.importPlainOtpauthList(text)
+                        ImportOutcome.PlainOtpauthList(r.report, r.badLines)
+                    }
                 }
-                result = outcome
             } catch (e: FfiVaultException) {
                 // This call can throw (a failed save, for one) and nothing caught it before: the
-                // app would have gone down with it. Fixed text only (I2).
+                // app would have gone down with it. Fixed text only (I2) — and none at all if
+                // the vault locked meanwhile.
                 errorText = FfiErrorMessages.forVaultError(e)
             } finally {
                 importing = false

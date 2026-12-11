@@ -21,8 +21,11 @@ internal class FakeKeystorePlatform(
         return onLoadKey(alias)
     }
 
+    /** What the probe does; by default it reports [answers]. A test may make it throw. */
+    var onProbe: () -> Boolean = { answers }
+
     override fun answersNow(): Boolean {
         probeCalls += 1
-        return answers
+        return onProbe()
     }
 }

@@ -3,6 +3,8 @@ package com.ferrumsec.authenticator
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.ferrum_ffi.FfiVaultException
@@ -31,7 +33,7 @@ class FfiVaultErrorMessagesInstrumentedTest {
         )
 
         val messages = cases.map { error ->
-            val message = FfiErrorMessages.forVaultError(error)
+            val message = FfiErrorMessages.forVaultError(error)!!
             assertFalse("message for ${error.javaClass.simpleName} must not be blank", message.isBlank())
             // I2: never echo a `v1` diagnostic payload (could be a secret-bearing fragment of the
             // picked file) into a user-facing message.
@@ -51,8 +53,8 @@ class FfiVaultErrorMessagesInstrumentedTest {
 
     @Test
     fun aegisEncrypted_and_twoFasEncrypted_eachNameTheirOwnApp_notAGenericEncryptedMessage() {
-        val aegisMessage = FfiErrorMessages.forVaultError(FfiVaultException.AegisEncrypted())
-        val twoFasMessage = FfiErrorMessages.forVaultError(FfiVaultException.TwoFasEncrypted())
+        val aegisMessage = FfiErrorMessages.forVaultError(FfiVaultException.AegisEncrypted())!!
+        val twoFasMessage = FfiErrorMessages.forVaultError(FfiVaultException.TwoFasEncrypted())!!
 
         assertFalse(aegisMessage == twoFasMessage)
         assert(aegisMessage.contains("Aegis"))
@@ -66,7 +68,7 @@ class FfiVaultErrorMessagesInstrumentedTest {
         // TOTP-only gate means shell code should never actually trigger this for a saved entry,
         // but the mapper must still have a fixed, non-blank message for it rather than an
         // unhandled branch.
-        val message = FfiErrorMessages.forVaultError(FfiVaultException.NotApplicableForHotp())
+        val message = FfiErrorMessages.forVaultError(FfiVaultException.NotApplicableForHotp())!!
         assertFalse(message.isBlank())
     }
 
@@ -76,14 +78,72 @@ class FfiVaultErrorMessagesInstrumentedTest {
         // `VaultHandle.generateHotpCode`'s `FfiVaultException.NotApplicableForTotp` — thrown only
         // if shell code mistakenly calls it on a TOTP entry, but the mapper must still have a
         // fixed, non-blank message for it rather than an unhandled branch.
-        val message = FfiErrorMessages.forVaultError(FfiVaultException.NotApplicableForTotp())
+        val message = FfiErrorMessages.forVaultError(FfiVaultException.NotApplicableForTotp())!!
         assertFalse(message.isBlank())
     }
 
     @Test
+    fun aLockedVault_isNotAnError_andHasNoMessage() {
+        // The vault locked before or during the call. Nothing happened, the Lock screen is what
+        // the user sees, and there is nothing to tell them: every caller shows what it is
+        // given, and for this it is given nothing.
+        assertNull(FfiErrorMessages.forVaultError(FfiVaultException.Locked()))
+    }
+
+    @Test
+    fun everyOtherVaultError_hasAMessage_andNoneOfThemIsEmpty() {
+        // Locked is the only variant that says nothing. A second `null` (or a blank) would be a
+        // real failure shown to nobody.
+        val others: List<FfiVaultException> = listOf(
+            FfiVaultException.Io("x"), FfiVaultException.Malformed("x"),
+            FfiVaultException.UnsupportedFormat(""), FfiVaultException.UnsupportedVersion(9u),
+            FfiVaultException.UnsupportedCipher(""), FfiVaultException.NoPassphraseSlot(),
+            FfiVaultException.Tampered(), FfiVaultException.WrongPassphrase(), FfiVaultException.Kdf("x"),
+            FfiVaultException.InvalidKeyLength(31u), FfiVaultException.EntryNotFound(),
+            FfiVaultException.CodeGeneration("x"), FfiVaultException.NotApplicableForHotp(),
+            FfiVaultException.NotApplicableForTotp(), FfiVaultException.PassphraseTooShort(12u, 3u),
+            FfiVaultException.MigrationMalformed("x"), FfiVaultException.MigrationWrongScheme(""),
+            FfiVaultException.MigrationMissingData(), FfiVaultException.MigrationInvalidBase64(""),
+            FfiVaultException.MigrationInvalidProtobuf("x"), FfiVaultException.CxfMalformed("x"),
+            FfiVaultException.AegisMalformed("x"), FfiVaultException.AegisEncrypted(),
+            FfiVaultException.TwoFasMalformed("x"), FfiVaultException.TwoFasEncrypted(),
+            FfiVaultException.ProtonMalformed("x"), FfiVaultException.ProtonUnsupportedVersion(7UL),
+            FfiVaultException.ProtonPasswordProtected(),
+        )
+        for (error in others) {
+            val message = FfiErrorMessages.forVaultError(error)
+            assertFalse("${error.javaClass.simpleName} must say something", message.isNullOrBlank())
+        }
+    }
+
+    @Test
+    fun theFourVaultErrorsWhosePayloadIsNowAlwaysEmpty_readAsWholeSentences() {
+        // The core no longer says what a file had for a format, a cipher or a scheme: those
+        // payloads are always "". A message built around one would read as `'' isn't supported`.
+        val emptied: List<FfiVaultException> = listOf(
+            FfiVaultException.UnsupportedFormat(""),
+            FfiVaultException.UnsupportedCipher(""),
+            FfiVaultException.MigrationWrongScheme(""),
+            FfiVaultException.MigrationInvalidBase64(""),
+        )
+        for (error in emptied) {
+            val message = FfiErrorMessages.forVaultError(error)!!
+            assertWholeSentence(error.javaClass.simpleName, message)
+        }
+    }
+
+    private fun assertWholeSentence(what: String, message: String) {
+        assertTrue("$what: ends as a sentence", message.endsWith("."))
+        for (hole in listOf("''", "\"\"", "()", "  ", " .", " ,", ": .", "null")) {
+            assertFalse("$what: \"$message\" has a hole where a value used to go ($hole)", message.contains(hole))
+        }
+        assertFalse("$what: shows a bare capped number", message.contains("100000"))
+    }
+
+    @Test
     fun protonPasswordProtected_namesProton_distinctFromProtonUnsupportedVersion() {
-        val passwordMessage = FfiErrorMessages.forVaultError(FfiVaultException.ProtonPasswordProtected())
-        val versionMessage = FfiErrorMessages.forVaultError(FfiVaultException.ProtonUnsupportedVersion(7UL))
+        val passwordMessage = FfiErrorMessages.forVaultError(FfiVaultException.ProtonPasswordProtected())!!
+        val versionMessage = FfiErrorMessages.forVaultError(FfiVaultException.ProtonUnsupportedVersion(7UL))!!
 
         assertFalse(passwordMessage == versionMessage)
         assert(passwordMessage.contains("Proton"))

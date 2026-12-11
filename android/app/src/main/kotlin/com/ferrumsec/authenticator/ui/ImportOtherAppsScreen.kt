@@ -55,10 +55,12 @@ import com.ferrumsec.authenticator.ThirdPartySource
 import com.ferrumsec.authenticator.VaultRepository
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
 import com.ferrumsec.authenticator.ui.theme.FerrumIconTint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.ferrum_ffi.FfiVaultException
+import uniffi.ferrum_ffi.VaultHandle
 
 /**
  * Import > Other authenticator apps (FR-IM-5), matching the Quar design file's `s7_apps` row
@@ -83,7 +85,7 @@ fun ImportOtherAppsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var pendingImport by remember { mutableStateOf<((String) -> ImportOutcome)?>(null) }
+    var pendingImport by remember { mutableStateOf<((VaultHandle, String) -> ImportOutcome)?>(null) }
     var importing by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var result by remember { mutableStateOf<ImportOutcome?>(null) }
@@ -106,11 +108,11 @@ fun ImportOtherAppsScreen(
         importing = true
         scope.launch {
             try {
-                val outcome = withContext(Dispatchers.IO) {
-                    // Bounded: never more than the import limit is read (see ImportSizeLimit).
-                    importFn(ImportSizeLimit.readText(context.contentResolver, uri))
+                // Bounded: never more than the import limit is read (see ImportSizeLimit).
+                val text = withContext(Dispatchers.IO) { ImportSizeLimit.readText(context.contentResolver, uri) }
+                result = vaultRepository.inSession { handle ->
+                    withContext(Dispatchers.IO) { importFn(handle, text) }
                 }
-                result = outcome
             } catch (e: FfiVaultException) {
                 // FR-IM-5: a wrong-format pick (e.g. a .ferrumvault file on the Aegis row) must
                 // fail with a specific reason, not a crash or a silent zero-import — the native
@@ -118,6 +120,8 @@ fun ImportOtherAppsScreen(
                 errorText = FfiErrorMessages.forVaultError(e)
             } catch (e: ImportSizeLimit.TooLargeException) {
                 errorText = ImportSizeLimit.TOO_LARGE_MESSAGE
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 errorText = "This file couldn't be read."
             } finally {
@@ -126,7 +130,7 @@ fun ImportOtherAppsScreen(
         }
     }
 
-    fun pickFile(importFn: (String) -> ImportOutcome) {
+    fun pickFile(importFn: (VaultHandle, String) -> ImportOutcome) {
         pendingImport = importFn
         val launch = openDocumentLauncher.launch(arrayOf("*/*"))
         if (launch != PickerLaunch.LAUNCHED) {
@@ -172,8 +176,8 @@ fun ImportOtherAppsScreen(
                     subtitle = "Plaintext JSON export",
                     enabled = !importing,
                     onClick = {
-                        pickFile { text ->
-                            val r = vaultRepository.requireHandle().importAegis(text)
+                        pickFile { handle, text ->
+                            val r = handle.importAegis(text)
                             ImportOutcome.ThirdParty(r.report, r.total, r.skipped, ThirdPartySource.AEGIS)
                         }
                     },
@@ -184,8 +188,8 @@ fun ImportOtherAppsScreen(
                     subtitle = "Plaintext backup (no password)",
                     enabled = !importing,
                     onClick = {
-                        pickFile { text ->
-                            val r = vaultRepository.requireHandle().importTwofas(text)
+                        pickFile { handle, text ->
+                            val r = handle.importTwofas(text)
                             ImportOutcome.ThirdParty(r.report, r.total, r.skipped, ThirdPartySource.TWOFAS)
                         }
                     },
@@ -196,8 +200,8 @@ fun ImportOtherAppsScreen(
                     subtitle = "Plaintext export",
                     enabled = !importing,
                     onClick = {
-                        pickFile { text ->
-                            val r = vaultRepository.requireHandle().importEnte(text)
+                        pickFile { handle, text ->
+                            val r = handle.importEnte(text)
                             ImportOutcome.Ente(r.report, r.badLines)
                         }
                     },
@@ -208,8 +212,8 @@ fun ImportOtherAppsScreen(
                     subtitle = "JSON export (no password)",
                     enabled = !importing,
                     onClick = {
-                        pickFile { text ->
-                            val r = vaultRepository.requireHandle().importProton(text)
+                        pickFile { handle, text ->
+                            val r = handle.importProton(text)
                             ImportOutcome.ThirdParty(r.report, r.total, r.skipped, ThirdPartySource.PROTON)
                         }
                     },

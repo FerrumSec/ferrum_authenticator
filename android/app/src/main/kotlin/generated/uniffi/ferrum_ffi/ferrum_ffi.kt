@@ -781,6 +781,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_list_entries(
     ): Int
+    external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_lock(
+    ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_next_code(
     ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_reorder(
@@ -856,6 +858,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_list_entries(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_ferrum_ffi_fn_method_vaulthandle_lock(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): Unit
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_next_code(`ptr`: Long,`entryId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_reorder(`ptr`: Long,`orderedIds`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -1002,10 +1006,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ferrum_ffi_checksum_func_parse_otpauth() and 0xFFFF) != 37571) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_func_validate_manual_entry() and 0xFFFF) != 5077) {
+    if ((lib.uniffi_ferrum_ffi_checksum_func_validate_manual_entry() and 0xFFFF) != 54786) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_func_passphrase_strength() and 0xFFFF) != 61661) {
+    if ((lib.uniffi_ferrum_ffi_checksum_func_passphrase_strength() and 0xFFFF) != 34830) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_add_entry() and 0xFFFF) != 50708) {
@@ -1014,28 +1018,28 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_current_code() and 0xFFFF) != 25139) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_delete_entry() and 0xFFFF) != 4537) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_delete_entry() and 0xFFFF) != 16444) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_entry_otpauth_uri() and 0xFFFF) != 4223) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_export_cxf() and 0xFFFF) != 38002) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_export_cxf() and 0xFFFF) != 61728) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_export_otpauth_list() and 0xFFFF) != 48181) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_export_otpauth_list() and 0xFFFF) != 42486) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_export_to_passphrase() and 0xFFFF) != 63577) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_export_to_passphrase() and 0xFFFF) != 24243) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_find_duplicate() and 0xFFFF) != 5638) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_find_duplicate() and 0xFFFF) != 7060) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_generate_hotp_code() and 0xFFFF) != 1547) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_has_changed_since() and 0xFFFF) != 24608) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_has_changed_since() and 0xFFFF) != 802) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_aegis() and 0xFFFF) != 63453) {
@@ -1047,13 +1051,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_ente() and 0xFFFF) != 47620) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_ferrumvault() and 0xFFFF) != 6601) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_ferrumvault() and 0xFFFF) != 3964) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_google_migration() and 0xFFFF) != 41328) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_plain_otpauth_list() and 0xFFFF) != 43688) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_plain_otpauth_list() and 0xFFFF) != 11010) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_proton() and 0xFFFF) != 25362) {
@@ -1062,7 +1066,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_twofas() and 0xFFFF) != 29147) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_list_entries() and 0xFFFF) != 54395) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_list_entries() and 0xFFFF) != 39432) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_lock() and 0xFFFF) != 41997) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_next_code() and 0xFFFF) != 63187) {
@@ -1077,7 +1084,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_update_entry() and 0xFFFF) != 59343) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_constructor_vaulthandle_new() and 0xFFFF) != 64588) {
+    if ((lib.uniffi_ferrum_ffi_checksum_constructor_vaulthandle_new() and 0xFFFF) != 21520) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -1503,8 +1510,12 @@ public object FfiConverterByteArray: FfiConverterRustBuffer<ByteArray> {
 
 /**
  * A UniFFI object: the shell holds one `Arc<VaultHandle>` per unlocked
- * session. Interior mutability (`Mutex`) is needed because UniFFI calls
- * exported object methods on a shared reference.
+ * session, and calls [`VaultHandle::lock`] on it when the session ends.
+ * Interior mutability (`Mutex`) is needed because UniFFI calls exported
+ * object methods on a shared reference.
+ *
+ * What is behind the mutex is the open vault, or — once the handle has
+ * been locked — `None`. See "Locking" in this module's documentation.
  */
 public interface VaultHandleInterface {
     
@@ -1523,14 +1534,21 @@ public interface VaultHandleInterface {
     fun `currentCode`(`entryId`: kotlin.String): FfiCode
     
     /**
-     * Tombstones an entry (FR-OR-4): sets `deleted_at` rather than
-     * physically removing the record, matching `FORMAT.md`'s
-     * tombstone-based deletion/merge semantics (kept so a future sync
-     * phase, or a `.ferrumvault` re-import, can reconcile the delete
-     * instead of silently resurrecting the entry). After this call
-     * succeeds, [`Self::list_entries`] never returns this entry again,
-     * although the tombstone itself survives a reopen-from-disk and an
-     * export/import round trip, exactly like any other entry field.
+     * Deletes an entry (FR-OR-4). The entry is removed, and what takes its
+     * place is a tombstone: its id and the time it was deleted, nothing
+     * else (`FORMAT.md` §3a). Its secret, issuer, account, note and
+     * parameters are kept nowhere — not in this handle, where the secret
+     * is overwritten as the entry is dropped, and not in the vault file
+     * this call writes before it returns.
+     *
+     * After this call succeeds, [`Self::list_entries`] never returns the
+     * entry again. The tombstone stays in the on-device file for 90 days,
+     * so that a later sync can tell "deleted here" from "never seen here";
+     * it is not written into an export, and importing a backup that still
+     * holds the entry brings the entry back.
+     *
+     * If the save fails, nothing was deleted: the entry is still in the
+     * file and still in the list.
      */
     fun `deleteEntry`(`id`: kotlin.String)
     
@@ -1561,6 +1579,9 @@ public interface VaultHandleInterface {
      * **This is not passphrase-protected**, for the same reason and with
      * the same shell-side re-authentication/warning responsibility as
      * [`Self::export_otpauth_list`] above.
+     *
+     * Fails with [`FfiVaultError::Locked`] — and only with that — once the
+     * handle has been locked.
      */
     fun `exportCxf`(): FfiCxfExportResult
     
@@ -1579,6 +1600,10 @@ public interface VaultHandleInterface {
      * *shell's* responsibility (FR-EX-3), exactly as it already is for
      * show-as-QR and delete (FR-LK-5) and for `export_to_passphrase`'s own
      * passphrase-strength guidance.
+     *
+     * Fails with [`FfiVaultError::Locked`] — and only with that — once the
+     * handle has been locked. The text returned is the shell's from then
+     * on: the core keeps no copy, and cannot clear the shell's.
      */
     fun `exportOtpauthList`(): kotlin.String
     
@@ -1590,10 +1615,26 @@ public interface VaultHandleInterface {
      *
      * Rejects a passphrase shorter than [`MIN_EXPORT_PASSPHRASE_LEN`]
      * characters with [`FfiVaultError::PassphraseTooShort`] (a specific
-     * reason, not a generic one) before doing any key derivation. The
-     * shell is expected to have already shown [`crate::passphrase_strength`]
-     * and asked the user to enter the passphrase twice — neither of those
-     * is this method's job.
+     * reason, not a generic one) before doing any key derivation. What is
+     * counted is what the key is derived from: the passphrase in Unicode
+     * NFC (`FORMAT.md` §4a), in code points — so the same visible
+     * passphrase passes or fails, and reports the same `got`, however its
+     * accented characters reached the app, and [`crate::passphrase_strength`]
+     * agrees. The shell is expected to have already shown that strength
+     * and asked the user to enter the passphrase twice — neither is this
+     * method's job.
+     *
+     * The file is sealed under a key generated for this one export; the
+     * device's vault key is not in it in any form. It holds the live
+     * entries (no tombstones). A vault this version's own import would
+     * refuse — more than 5,000 accounts, or a file over 8 MiB — is not
+     * exported: [`FfiVaultError::Malformed`] with a fixed text.
+     *
+     * Slow (one Argon2id derivation, about a second): call it off the main
+     * thread. The vault is not held while the key is derived, so codes
+     * keep working; if the handle is locked meanwhile, the export fails
+     * with [`FfiVaultError::Locked`] and returns no file. The core's copy
+     * of `passphrase` is overwritten before this returns.
      */
     fun `exportToPassphrase`(`passphrase`: kotlin.String): kotlin.ByteArray
     
@@ -1609,6 +1650,10 @@ public interface VaultHandleInterface {
      * the matched *existing* entry's non-secret fields — [`FfiEntry`] has
      * no `secret` field at all — ever cross back out. The shell never sees
      * any existing entry's secret through this call, even on a match.
+     *
+     * Fails with [`FfiVaultError::Locked`] — and only with that — once the
+     * handle has been locked: "no duplicate" would be a claim about a
+     * vault this handle no longer holds.
      */
     fun `findDuplicate`(`draft`: FfiEntryDraft): FfiEntry?
     
@@ -1644,8 +1689,11 @@ public interface VaultHandleInterface {
      * timestamp itself (nothing here persists one), and already has each
      * entry's `updated_at` via [`FfiEntry`]; this is a convenience so the
      * shell doesn't have to call `list_entries` and compare timestamps
-     * itself. Tombstoned entries count too — a delete also means the
-     * last export is stale.
+     * itself. A delete counts too — it also means the last export is
+     * stale.
+     *
+     * Fails with [`FfiVaultError::Locked`] — and only with that — once the
+     * handle has been locked: a locked handle cannot say.
      */
     fun `hasChangedSince`(`unixTime`: kotlin.Long): kotlin.Boolean
     
@@ -1683,10 +1731,28 @@ public interface VaultHandleInterface {
      * came from another Ferrum vault, so their ids are meaningful and are
      * *not* replaced, unlike the third-party importers below).
      *
+     * Only the file's live entries are merged in. An entry that was
+     * deleted here and is in the file is restored; nothing here is ever
+     * deleted by an import.
+     *
      * A wrong passphrase (or a corrupted file) fails via
      * [`vault::open_vault_with_passphrase`]'s own error *before* this
      * method touches `self`'s state at all — nothing already in the
-     * vault is ever mutated by a failed import.
+     * vault is ever mutated by a failed import. So does a file over the
+     * limits every import is held to (`FORMAT.md` §10): more than 8 MiB or
+     * more than 5,000 entries is [`FfiVaultError::Malformed`], and a
+     * passphrase slot asking for Argon2id parameters above 256 MiB, 10
+     * passes or 16 lanes is [`FfiVaultError::Kdf`], refused before any key
+     * is derived. Each carries a fixed text. The other `import_*` methods
+     * apply the same size and count limits to their own formats, reported
+     * through each format's own `…Malformed` variant.
+     *
+     * Slow (one Argon2id derivation): call it off the main thread. The
+     * vault is not held while the file is opened; if the handle is locked
+     * meanwhile, the import fails with [`FfiVaultError::Locked`] and
+     * nothing is merged or written. The same holds for every `import_*`
+     * method. The core's copy of `passphrase` is overwritten before this
+     * returns.
      */
     fun `importFerrumvault`(`bytes`: kotlin.ByteArray, `passphrase`: kotlin.String): FfiMergeReport
     
@@ -1704,6 +1770,15 @@ public interface VaultHandleInterface {
      * lines never fail the whole batch — every good line is still
      * parsed, merged, and persisted; bad lines come back separately with
      * their line number and the specific parse failure.
+     *
+     * The one way the whole list is refused is the import limits: more
+     * than 8 MiB of text, more than 5,000 accounts, or more than 5,000 bad
+     * lines is [`FfiVaultError::Malformed`] with a fixed text, and nothing
+     * is merged.
+     *
+     * The core's copy of `text` — every seed in the list, in the clear —
+     * is overwritten before this returns. The same holds for the text
+     * passed to every other plain-text `import_*` method.
      */
     fun `importPlainOtpauthList`(`text`: kotlin.String): FfiPlainListImportResult
     
@@ -1734,8 +1809,50 @@ public interface VaultHandleInterface {
      * rather than re-sorting it, so both platforms show the same order for
      * the same vault. [`Self::set_favorite`] and [`Self::reorder`] are how
      * a shell changes what this produces.
+     *
+     * Fails with [`FfiVaultError::Locked`] — and only with that — once the
+     * handle has been locked: a locked vault has no list, which is not the
+     * same as an empty one.
      */
     fun `listEntries`(): List<FfiEntry>
+    
+    /**
+     * Locks this handle, for good: wipes the vault key and every seed it
+     * holds, and leaves it unusable. **Call this the moment the app
+     * locks** — do not rely on dropping the handle, which wipes nothing
+     * for as long as any call on it is still running on another thread.
+     *
+     * When this returns:
+     *
+     * - the vault key and every entry's secret held by this handle have
+     * been overwritten in memory;
+     * - every later call on this handle fails with
+     * [`FfiVaultError::Locked`], having read nothing and written
+     * nothing. There is no unlocking it: after the user unlocks the app
+     * again, open a new handle ([`Self::new`]) with the key from the
+     * platform key store;
+     * - no call on this handle will write the vault file again — including
+     * one that was already running on another thread. Such a call ends
+     * in one of two ways. If it was in the middle of reading, changing
+     * or saving the vault, it finishes first and this method waits for
+     * it (a save is never abandoned half-way); its result stands, and
+     * may reach the shell a moment after this method has returned on
+     * the other thread. If it had not got that far — an import still
+     * deriving its key or parsing its file, an export still deriving
+     * its key — it fails with [`FfiVaultError::Locked`] and nothing of
+     * it is written or returned.
+     *
+     * Never fails. Blocks only while another call is touching the vault,
+     * until that call lets go — normally the time of one save; at the very
+     * most, the merge and save of a large import. Calling it again, on
+     * this thread or another, does nothing.
+     *
+     * What this cannot reach is anything the shell was given: a code, an
+     * `otpauth://` link, an export — including the result of a call that
+     * was finishing as the lock arrived. Those are the shell's to clear,
+     * and to discard if they arrive after it has locked.
+     */
+    fun `lock`()
     
     /**
      * Generates the code for the TOTP period immediately *after* the
@@ -1794,8 +1911,12 @@ public interface VaultHandleInterface {
 
 /**
  * A UniFFI object: the shell holds one `Arc<VaultHandle>` per unlocked
- * session. Interior mutability (`Mutex`) is needed because UniFFI calls
- * exported object methods on a shared reference.
+ * session, and calls [`VaultHandle::lock`] on it when the session ends.
+ * Interior mutability (`Mutex`) is needed because UniFFI calls exported
+ * object methods on a shared reference.
+ *
+ * What is behind the mutex is the open vault, or — once the handle has
+ * been locked — `None`. See "Locking" in this module's documentation.
  */
 open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
 {
@@ -1826,6 +1947,21 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * bytes), or — if no file exists there yet — starts a fresh, empty
      * in-memory vault with a freshly generated `vault_id` (first run).
      * Nothing is written to disk until the first [`Self::add_entry`].
+     *
+     * "No file exists there yet" means exactly that: reading the path
+     * failed with "not found". Any other failure to read it — the
+     * directory cannot be searched, the path runs through something that
+     * is not a directory, an I/O error — is [`FfiVaultError::Io`], and no
+     * handle is returned. It is never taken for a first run: a handle that
+     * believed the vault was empty would, on its first save, replace the
+     * real file with that empty vault, and there is no other copy.
+     *
+     * The handle holds the key and the vault's seeds in memory until
+     * [`Self::lock`] is called on it or its last reference is dropped;
+     * call `lock` when the app locks. The core's own copy of the
+     * `vault_key` bytes passed here is overwritten before this returns
+     * (the copy the binding layer made to pass them is not the core's to
+     * wipe — keep the shell's own copy short-lived and wipe it too).
      */
     constructor(`path`: kotlin.String, `vaultKey`: kotlin.ByteArray) :
         this(UniffiWithHandle, 
@@ -1961,14 +2097,21 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
 
     
     /**
-     * Tombstones an entry (FR-OR-4): sets `deleted_at` rather than
-     * physically removing the record, matching `FORMAT.md`'s
-     * tombstone-based deletion/merge semantics (kept so a future sync
-     * phase, or a `.ferrumvault` re-import, can reconcile the delete
-     * instead of silently resurrecting the entry). After this call
-     * succeeds, [`Self::list_entries`] never returns this entry again,
-     * although the tombstone itself survives a reopen-from-disk and an
-     * export/import round trip, exactly like any other entry field.
+     * Deletes an entry (FR-OR-4). The entry is removed, and what takes its
+     * place is a tombstone: its id and the time it was deleted, nothing
+     * else (`FORMAT.md` §3a). Its secret, issuer, account, note and
+     * parameters are kept nowhere — not in this handle, where the secret
+     * is overwritten as the entry is dropped, and not in the vault file
+     * this call writes before it returns.
+     *
+     * After this call succeeds, [`Self::list_entries`] never returns the
+     * entry again. The tombstone stays in the on-device file for 90 days,
+     * so that a later sync can tell "deleted here" from "never seen here";
+     * it is not written into an export, and importing a backup that still
+     * holds the entry brings the entry back.
+     *
+     * If the save fails, nothing was deleted: the entry is still in the
+     * file and still in the list.
      */
     @Throws(FfiVaultException::class)override fun `deleteEntry`(`id`: kotlin.String)
         = 
@@ -2024,10 +2167,14 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * **This is not passphrase-protected**, for the same reason and with
      * the same shell-side re-authentication/warning responsibility as
      * [`Self::export_otpauth_list`] above.
-     */override fun `exportCxf`(): FfiCxfExportResult {
+     *
+     * Fails with [`FfiVaultError::Locked`] — and only with that — once the
+     * handle has been locked.
+     */
+    @Throws(FfiVaultException::class)override fun `exportCxf`(): FfiCxfExportResult {
             return FfiConverterTypeFfiCxfExportResult.lift(
     callWithHandle {
-    uniffiRustCall() { _status ->
+    uniffiRustCallWithError(FfiVaultException) { _status ->
     UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_export_cxf(
         it,
         _status)
@@ -2053,10 +2200,15 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * *shell's* responsibility (FR-EX-3), exactly as it already is for
      * show-as-QR and delete (FR-LK-5) and for `export_to_passphrase`'s own
      * passphrase-strength guidance.
-     */override fun `exportOtpauthList`(): kotlin.String {
+     *
+     * Fails with [`FfiVaultError::Locked`] — and only with that — once the
+     * handle has been locked. The text returned is the shell's from then
+     * on: the core keeps no copy, and cannot clear the shell's.
+     */
+    @Throws(FfiVaultException::class)override fun `exportOtpauthList`(): kotlin.String {
             return FfiConverterString.lift(
     callWithHandle {
-    uniffiRustCall() { _status ->
+    uniffiRustCallWithError(FfiVaultException) { _status ->
     UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_export_otpauth_list(
         it,
         _status)
@@ -2075,10 +2227,26 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      *
      * Rejects a passphrase shorter than [`MIN_EXPORT_PASSPHRASE_LEN`]
      * characters with [`FfiVaultError::PassphraseTooShort`] (a specific
-     * reason, not a generic one) before doing any key derivation. The
-     * shell is expected to have already shown [`crate::passphrase_strength`]
-     * and asked the user to enter the passphrase twice — neither of those
-     * is this method's job.
+     * reason, not a generic one) before doing any key derivation. What is
+     * counted is what the key is derived from: the passphrase in Unicode
+     * NFC (`FORMAT.md` §4a), in code points — so the same visible
+     * passphrase passes or fails, and reports the same `got`, however its
+     * accented characters reached the app, and [`crate::passphrase_strength`]
+     * agrees. The shell is expected to have already shown that strength
+     * and asked the user to enter the passphrase twice — neither is this
+     * method's job.
+     *
+     * The file is sealed under a key generated for this one export; the
+     * device's vault key is not in it in any form. It holds the live
+     * entries (no tombstones). A vault this version's own import would
+     * refuse — more than 5,000 accounts, or a file over 8 MiB — is not
+     * exported: [`FfiVaultError::Malformed`] with a fixed text.
+     *
+     * Slow (one Argon2id derivation, about a second): call it off the main
+     * thread. The vault is not held while the key is derived, so codes
+     * keep working; if the handle is locked meanwhile, the export fails
+     * with [`FfiVaultError::Locked`] and returns no file. The core's copy
+     * of `passphrase` is overwritten before this returns.
      */
     @Throws(FfiVaultException::class)override fun `exportToPassphrase`(`passphrase`: kotlin.String): kotlin.ByteArray {
             return FfiConverterByteArray.lift(
@@ -2107,10 +2275,15 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * the matched *existing* entry's non-secret fields — [`FfiEntry`] has
      * no `secret` field at all — ever cross back out. The shell never sees
      * any existing entry's secret through this call, even on a match.
-     */override fun `findDuplicate`(`draft`: FfiEntryDraft): FfiEntry? {
+     *
+     * Fails with [`FfiVaultError::Locked`] — and only with that — once the
+     * handle has been locked: "no duplicate" would be a claim about a
+     * vault this handle no longer holds.
+     */
+    @Throws(FfiVaultException::class)override fun `findDuplicate`(`draft`: FfiEntryDraft): FfiEntry? {
             return FfiConverterOptionalTypeFfiEntry.lift(
     callWithHandle {
-    uniffiRustCall() { _status ->
+    uniffiRustCallWithError(FfiVaultException) { _status ->
     UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_find_duplicate(
         it,
         
@@ -2167,12 +2340,16 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * timestamp itself (nothing here persists one), and already has each
      * entry's `updated_at` via [`FfiEntry`]; this is a convenience so the
      * shell doesn't have to call `list_entries` and compare timestamps
-     * itself. Tombstoned entries count too — a delete also means the
-     * last export is stale.
-     */override fun `hasChangedSince`(`unixTime`: kotlin.Long): kotlin.Boolean {
+     * itself. A delete counts too — it also means the last export is
+     * stale.
+     *
+     * Fails with [`FfiVaultError::Locked`] — and only with that — once the
+     * handle has been locked: a locked handle cannot say.
+     */
+    @Throws(FfiVaultException::class)override fun `hasChangedSince`(`unixTime`: kotlin.Long): kotlin.Boolean {
             return FfiConverterBoolean.lift(
     callWithHandle {
-    uniffiRustCall() { _status ->
+    uniffiRustCallWithError(FfiVaultException) { _status ->
     UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_has_changed_since(
         it,
         
@@ -2257,10 +2434,28 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * came from another Ferrum vault, so their ids are meaningful and are
      * *not* replaced, unlike the third-party importers below).
      *
+     * Only the file's live entries are merged in. An entry that was
+     * deleted here and is in the file is restored; nothing here is ever
+     * deleted by an import.
+     *
      * A wrong passphrase (or a corrupted file) fails via
      * [`vault::open_vault_with_passphrase`]'s own error *before* this
      * method touches `self`'s state at all — nothing already in the
-     * vault is ever mutated by a failed import.
+     * vault is ever mutated by a failed import. So does a file over the
+     * limits every import is held to (`FORMAT.md` §10): more than 8 MiB or
+     * more than 5,000 entries is [`FfiVaultError::Malformed`], and a
+     * passphrase slot asking for Argon2id parameters above 256 MiB, 10
+     * passes or 16 lanes is [`FfiVaultError::Kdf`], refused before any key
+     * is derived. Each carries a fixed text. The other `import_*` methods
+     * apply the same size and count limits to their own formats, reported
+     * through each format's own `…Malformed` variant.
+     *
+     * Slow (one Argon2id derivation): call it off the main thread. The
+     * vault is not held while the file is opened; if the handle is locked
+     * meanwhile, the import fails with [`FfiVaultError::Locked`] and
+     * nothing is merged or written. The same holds for every `import_*`
+     * method. The core's copy of `passphrase` is overwritten before this
+     * returns.
      */
     @Throws(FfiVaultException::class)override fun `importFerrumvault`(`bytes`: kotlin.ByteArray, `passphrase`: kotlin.String): FfiMergeReport {
             return FfiConverterTypeFfiMergeReport.lift(
@@ -2305,6 +2500,15 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * lines never fail the whole batch — every good line is still
      * parsed, merged, and persisted; bad lines come back separately with
      * their line number and the specific parse failure.
+     *
+     * The one way the whole list is refused is the import limits: more
+     * than 8 MiB of text, more than 5,000 accounts, or more than 5,000 bad
+     * lines is [`FfiVaultError::Malformed`] with a fixed text, and nothing
+     * is merged.
+     *
+     * The core's copy of `text` — every seed in the list, in the clear —
+     * is overwritten before this returns. The same holds for the text
+     * passed to every other plain-text `import_*` method.
      */
     @Throws(FfiVaultException::class)override fun `importPlainOtpauthList`(`text`: kotlin.String): FfiPlainListImportResult {
             return FfiConverterTypeFfiPlainListImportResult.lift(
@@ -2374,10 +2578,15 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * rather than re-sorting it, so both platforms show the same order for
      * the same vault. [`Self::set_favorite`] and [`Self::reorder`] are how
      * a shell changes what this produces.
-     */override fun `listEntries`(): List<FfiEntry> {
+     *
+     * Fails with [`FfiVaultError::Locked`] — and only with that — once the
+     * handle has been locked: a locked vault has no list, which is not the
+     * same as an empty one.
+     */
+    @Throws(FfiVaultException::class)override fun `listEntries`(): List<FfiEntry> {
             return FfiConverterSequenceTypeFfiEntry.lift(
     callWithHandle {
-    uniffiRustCall() { _status ->
+    uniffiRustCallWithError(FfiVaultException) { _status ->
     UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_list_entries(
         it,
         _status)
@@ -2385,6 +2594,54 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
     }
     )
     }
+    
+
+    
+    /**
+     * Locks this handle, for good: wipes the vault key and every seed it
+     * holds, and leaves it unusable. **Call this the moment the app
+     * locks** — do not rely on dropping the handle, which wipes nothing
+     * for as long as any call on it is still running on another thread.
+     *
+     * When this returns:
+     *
+     * - the vault key and every entry's secret held by this handle have
+     * been overwritten in memory;
+     * - every later call on this handle fails with
+     * [`FfiVaultError::Locked`], having read nothing and written
+     * nothing. There is no unlocking it: after the user unlocks the app
+     * again, open a new handle ([`Self::new`]) with the key from the
+     * platform key store;
+     * - no call on this handle will write the vault file again — including
+     * one that was already running on another thread. Such a call ends
+     * in one of two ways. If it was in the middle of reading, changing
+     * or saving the vault, it finishes first and this method waits for
+     * it (a save is never abandoned half-way); its result stands, and
+     * may reach the shell a moment after this method has returned on
+     * the other thread. If it had not got that far — an import still
+     * deriving its key or parsing its file, an export still deriving
+     * its key — it fails with [`FfiVaultError::Locked`] and nothing of
+     * it is written or returned.
+     *
+     * Never fails. Blocks only while another call is touching the vault,
+     * until that call lets go — normally the time of one save; at the very
+     * most, the merge and save of a large import. Calling it again, on
+     * this thread or another, does nothing.
+     *
+     * What this cannot reach is anything the shell was given: a code, an
+     * `otpauth://` link, an export — including the result of a call that
+     * was finishing as the lock arrived. Those are the shell's to clear,
+     * and to discard if they arrive after it has locked.
+     */override fun `lock`()
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_lock(
+        it,
+        _status)
+}
+    }
+    
     
 
     
@@ -3999,6 +4256,19 @@ sealed class FfiVaultException: kotlin.Exception() {
             get() = ""
     }
     
+    /**
+     * The handle was locked ([`VaultHandle::lock`]) — before this call was
+     * made, or while it was running. The call read nothing from the vault,
+     * changed nothing and wrote nothing; whatever it was asked to do did
+     * not happen. The handle stays locked: to go on, the shell opens a new
+     * one once the user has unlocked the app again.
+     */
+    class Locked(
+        ) : FfiVaultException() {
+        override val message
+            get() = ""
+    }
+    
 
     
 
@@ -4083,6 +4353,7 @@ public object FfiConverterTypeFfiVaultError : FfiConverterRustBuffer<FfiVaultExc
                 FfiConverterULong.read(buf),
                 )
             28 -> FfiVaultException.ProtonPasswordProtected()
+            29 -> FfiVaultException.Locked()
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
     }
@@ -4220,6 +4491,10 @@ public object FfiConverterTypeFfiVaultError : FfiConverterRustBuffer<FfiVaultExc
                 // Add the size for the Int that specifies the variant plus the size needed for all fields
                 4UL
             )
+            is FfiVaultException.Locked -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
         }
     }
 
@@ -4354,6 +4629,10 @@ public object FfiConverterTypeFfiVaultError : FfiConverterRustBuffer<FfiVaultExc
             }
             is FfiVaultException.ProtonPasswordProtected -> {
                 buf.putInt(28)
+                Unit
+            }
+            is FfiVaultException.Locked -> {
+                buf.putInt(29)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -4660,12 +4939,20 @@ public object FfiConverterSequenceTypeFfiImportWarning: FfiConverterRustBuffer<L
          * Validates hand-typed Add-by-hand fields (FR-AC-2) into the same kind of
          * confirmable draft [`parse_otpauth`] produces.
          *
-         * Implementation note: this assembles a synthetic `otpauth://` URI from
-         * its arguments and calls `uri::parse_otpauth` on it, rather than
-         * re-implementing Base32 normalization or digit/period range checks here.
-         * That keeps manual entry and QR entry on exactly one validation path
-         * (`uri::parse_otpauth`'s), so the two can never silently drift apart on
-         * what counts as valid.
+         * The issuer and account come back exactly as they were passed in — every
+         * character, surrounding spaces included. The one exception is an issuer
+         * that is empty or only whitespace, which is "no issuer" (`None`). An
+         * account that is empty or only whitespace is rejected with
+         * [`FfiParseError::MissingLabel`], the same answer a link with no label
+         * gets.
+         *
+         * Implementation note: the secret, algorithm, digits and period/counter
+         * are checked by assembling a synthetic `otpauth://` URI from them and
+         * calling `uri::parse_otpauth` on it, rather than re-implementing Base32
+         * normalization or digit/period range checks here. That keeps manual entry
+         * and QR entry on exactly one validation path (`uri::parse_otpauth`'s), so
+         * the two can never silently drift apart on what counts as valid. The
+         * issuer and account do not go through that link at all.
          */
     @Throws(FfiParseException::class) fun `validateManualEntry`(`otpType`: FfiOtpType, `issuer`: kotlin.String?, `account`: kotlin.String, `secretBase32`: kotlin.String, `algorithm`: FfiAlgorithm, `digits`: kotlin.UInt, `periodSecs`: kotlin.ULong?, `counter`: kotlin.ULong?): FfiEntryDraft {
             return FfiConverterTypeFfiEntryDraft.lift(
@@ -4694,6 +4981,16 @@ public object FfiConverterSequenceTypeFfiImportWarning: FfiConverterRustBuffer<L
          * (lowercase, uppercase, digit, other/symbol). Deliberately simple — this
          * is explicitly scoped as "not a cryptographic strength meter", just
          * enough for a UI progress bar.
+         *
+         * What is rated is the passphrase as the key is derived from it: in
+         * Unicode NFC (`FORMAT.md` §4a), counted in code points. The same visible
+         * passphrase therefore gets the same rating — and is "too short" or not —
+         * however its accented characters reached the app, and
+         * `VaultHandle::export_to_passphrase`'s minimum, which counts the same
+         * way, never disagrees with it.
+         *
+         * The core's copy of `passphrase`, and the normalized copy made to rate
+         * it, are overwritten before this returns.
          */ fun `passphraseStrength`(`passphrase`: kotlin.String): FfiPassphraseStrength {
             return FfiConverterTypeFfiPassphraseStrength.lift(
     uniffiRustCall() { _status ->

@@ -57,6 +57,7 @@ import com.ferrumsec.authenticator.R
 import com.ferrumsec.authenticator.VaultRepository
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
 import com.ferrumsec.authenticator.ui.theme.FerrumIconTint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -131,7 +132,9 @@ fun ImportScreen(
                         val text = withContext(Dispatchers.IO) {
                             ImportSizeLimit.readText(context.contentResolver, uri)
                         }
-                        val result = withContext(Dispatchers.IO) { vaultRepository.requireHandle().importCxf(text) }
+                        val result = vaultRepository.inSession { handle ->
+                            withContext(Dispatchers.IO) { handle.importCxf(text) }
+                        }
                         onImported(
                             ImportOutcome.ThirdParty(
                                 result.report,
@@ -144,6 +147,8 @@ fun ImportScreen(
                         cxfError = FfiErrorMessages.forVaultError(e)
                     } catch (e: ImportSizeLimit.TooLargeException) {
                         cxfError = ImportSizeLimit.TOO_LARGE_MESSAGE
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         cxfError = "This file couldn't be read."
                     } finally {
@@ -176,8 +181,11 @@ fun ImportScreen(
                 val bytes = withContext(Dispatchers.IO) {
                     ImportSizeLimit.readBytes(context.contentResolver, uri)
                 }
-                val report = withContext(Dispatchers.IO) {
-                    vaultRepository.requireHandle().importFerrumvault(bytes, passphrase)
+                // The slow part of this (deriving the key) is where a lock is most likely to
+                // land. The core then writes nothing and answers `Locked`; and a report that
+                // comes back to a session that has ended is not shown.
+                val report = vaultRepository.inSession { handle ->
+                    withContext(Dispatchers.IO) { handle.importFerrumvault(bytes, passphrase) }
                 }
                 pickedFileUri = null
                 passphrase = ""
@@ -189,6 +197,8 @@ fun ImportScreen(
                 dialogError = FfiErrorMessages.forVaultError(e)
             } catch (e: ImportSizeLimit.TooLargeException) {
                 dialogError = ImportSizeLimit.TOO_LARGE_MESSAGE
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 dialogError = "This file couldn't be read."
             } finally {

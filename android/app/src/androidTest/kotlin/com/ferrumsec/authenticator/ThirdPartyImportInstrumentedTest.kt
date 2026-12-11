@@ -189,7 +189,7 @@ class ThirdPartyImportInstrumentedTest {
                 handle.importAegis(encryptedJson)
             } catch (e: FfiVaultException.AegisEncrypted) {
                 threw = true
-                val message = FfiErrorMessages.forVaultError(e)
+                val message = FfiErrorMessages.forVaultError(e)!!
                 assertTrue(message.contains("encrypted"))
                 assertTrue(message.contains("Aegis"))
             }

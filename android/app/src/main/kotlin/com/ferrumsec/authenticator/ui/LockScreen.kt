@@ -54,6 +54,7 @@ import com.ferrumsec.authenticator.ui.theme.FerrumIconTint
 import kotlin.coroutines.resume
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import uniffi.ferrum_ffi.FfiVaultException
 
 /**
  * The PRD's dedicated Lock screen (Quar design file artboard `s2`, "2 Lock"), read via
@@ -139,6 +140,11 @@ fun LockScreen(
                 noCredential = true
             } catch (e: DeviceStateUnknownException) {
                 statusText = LockScreenCopy.COULD_NOT_CHECK
+            } catch (e: FfiVaultException.Locked) {
+                // Not something an unlock can meet today (it opens a new handle), but if it
+                // ever did: the vault locked again under the attempt. That is not a failed
+                // unlock, and must not be reported as one.
+                statusText = "Locked"
             } catch (e: Exception) {
                 statusText = "Unlock failed. Try again."
             } finally {

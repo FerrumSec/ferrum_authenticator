@@ -10,12 +10,19 @@ import uniffi.ferrum_ffi.FfiVaultException
  * manual-entry path ([uniffi.ferrum_ffi.validateManualEntry]), since both throw this same type.
  *
  * Deliberately does **not** interpolate any exception's `v1` diagnostic payload into the returned
- * string, and this is a correctness requirement, not a style choice: those payloads can carry
- * fragments of the attempted URI or secret text (e.g. [FfiParseException.InvalidSecret]'s `v1` is
- * the very text the user typed or scanned as a secret) — surfacing them in UI text (which Android
- * can keep in view hierarchies, accessibility trees, or crash/ANR snapshots) or logging them would
- * risk invariant I2 ("seeds never leave via a path other than add/import/export/show-QR"). Every
- * message below is a fixed string per variant instead.
+ * string, and this is a correctness requirement, not a style choice: surfacing a fragment of a
+ * link or a secret in UI text (which Android can keep in view hierarchies, accessibility trees,
+ * or crash/ANR snapshots) or logging it would risk invariant I2 ("seeds never leave via a path
+ * other than add/import/export/show-QR"). Every message below is a fixed string per variant.
+ *
+ * Since 2026-12-11 the core no longer sends such fragments either: the payloads that used to
+ * carry what a link had for a scheme, type, algorithm or number (`WrongScheme`,
+ * `UnsupportedType`, `InvalidAlgorithm`, `Invalid…Value`, and of the vault errors
+ * `UnsupportedFormat`, `UnsupportedCipher`, `MigrationWrongScheme`, `MigrationInvalidBase64`)
+ * are always empty, and a number taken from input is reported as "100000 or more" beyond that.
+ * Nothing here ever read them, so nothing here reads as `'' isn't supported`. The only numbers
+ * shown are [FfiVaultException.PassphraseTooShort]'s: the fixed minimum, and a length that is
+ * by definition below it.
  */
 object FfiErrorMessages {
 
@@ -59,8 +66,17 @@ object FfiErrorMessages {
      * "a wrong passphrase fails without changing the vault, [and looks like one, not corruption]":
      * [FfiVaultException.WrongPassphrase] gets its own distinct sentence rather than falling into
      * the same message as [FfiVaultException.Tampered]/[FfiVaultException.Malformed].
+     *
+     * **`null` means: say nothing.** That is the answer for [FfiVaultException.Locked], and only
+     * for it. The vault was locked before or during the call; nothing was read, changed or
+     * written; and the Lock screen is already what the user is looking at. It is not a failure
+     * of what they asked for, so it must never appear as one — not as "couldn't import", not as
+     * "unlock failed", not as an empty error row. The return type makes every caller decide
+     * what "nothing" looks like where it stands, instead of trusting each to remember.
      */
-    fun forVaultError(error: FfiVaultException): String = when (error) {
+    fun forVaultError(error: FfiVaultException): String? = when (error) {
+        is FfiVaultException.Locked ->
+            null
         is FfiVaultException.WrongPassphrase ->
             "That passphrase doesn't open this file. Check it and try again."
         is FfiVaultException.Tampered ->
