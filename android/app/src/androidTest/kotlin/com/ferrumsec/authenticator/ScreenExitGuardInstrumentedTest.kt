@@ -19,6 +19,11 @@ import org.junit.runner.RunWith
  * nothing throws, which is also why this never showed up in logcat as an exception).
  *
  * [ScreenExitGuard.shouldPopBackForVanishedState] is the one gate all three screens now share.
+ *
+ * Since then the Lock screen has stopped being a navigation destination (`FerrumApp` composes it
+ * in place of the whole navigation host while the app is locked), so that particular pair of
+ * racing navigations can no longer happen. The guard and these tests stay: a closed vault still
+ * means "this screen is about to be discarded, don't navigate from it".
  */
 @RunWith(AndroidJUnit4::class)
 class ScreenExitGuardInstrumentedTest {
@@ -35,14 +40,14 @@ class ScreenExitGuardInstrumentedTest {
     }
 
     @Test
-    fun vaultClosed_meansFerrumAppsOwnIsLockedEffectAlreadyOwnsLeaving_soThisScreenMustNotPop() {
+    fun vaultClosed_meansTheLockScreenIsAlreadyTakingOver_soThisScreenMustNotPop() {
         // The vault closing is exactly what made this screen's local "vanished" condition go
-        // true in the first place (the entry lookup/re-auth both key off vault state) —
-        // FerrumApp's own isLocked effect is already navigating to Lock on this same frame.
-        // Popping here too is the race that corrupted the back stack.
+        // true in the first place (the entry lookup/re-auth both key off vault state) — and a
+        // closed vault means FerrumApp is replacing this screen with the Lock screen. Popping
+        // here too is what once raced a second navigation and corrupted the back stack.
         assertFalse(
-            "a vanished state caused by the vault closing must defer entirely to FerrumApp's " +
-                "own isLocked-driven navigation — this screen must not also mutate the back stack",
+            "a vanished state caused by the vault closing must be left to FerrumApp's lock " +
+                "gate — this screen must not also mutate the back stack",
             ScreenExitGuard.shouldPopBackForVanishedState(vaultStillOpen = false),
         )
     }

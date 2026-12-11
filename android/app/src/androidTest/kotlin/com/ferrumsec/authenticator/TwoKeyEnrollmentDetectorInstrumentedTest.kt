@@ -1,7 +1,6 @@
 package com.ferrumsec.authenticator
 
 import android.content.Context
-import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
@@ -362,12 +361,10 @@ class TwoKeyEnrollmentDetectorInstrumentedTest {
             .setKeySize(256)
             .setUserAuthenticationRequired(true)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            // Duration-based (not per-operation) so a `locksettings set-pin` authentication event
-            // actually satisfies it — see VaultKeyWrappingInstrumentedTest's class doc for why
-            // per-operation auth can't be driven without a live human tap.
-            builder.setUserAuthenticationParameters(300, KeyProperties.AUTH_DEVICE_CREDENTIAL)
-        }
+        // Duration-based (not per-operation) so a `locksettings set-pin` authentication event
+        // actually satisfies it — see VaultKeyWrappingInstrumentedTest's class doc for why
+        // per-operation auth can't be driven without a live human tap.
+        builder.setUserAuthenticationParameters(300, KeyProperties.AUTH_DEVICE_CREDENTIAL)
         if (useStrongBox) {
             builder.setIsStrongBoxBacked(true)
         }

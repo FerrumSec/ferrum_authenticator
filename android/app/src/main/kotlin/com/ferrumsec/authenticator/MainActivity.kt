@@ -34,7 +34,11 @@ class MainActivity : FragmentActivity() {
             WindowManager.LayoutParams.FLAG_SECURE,
         )
 
-        handleDeepLinkIntent(intent)
+        // FR-AC-7: a link that *started* this task is handled once, on first creation only.
+        // `intent` is still that same launch intent on every later re-creation (rotation, theme
+        // change, restore after process death) — see DeepLinkIntents.launchUriOrNull for why
+        // those must not hand the link over again.
+        DeepLinkIntents.launchUriOrNull(intent, savedInstanceState)?.let(viewModel::handleDeepLinkUri)
 
         setContent {
             FerrumApp(viewModel = viewModel)
@@ -43,20 +47,14 @@ class MainActivity : FragmentActivity() {
 
     // FR-AC-7: the manifest's `otpauth://` intent-filter plus `launchMode="singleTask"` means a
     // link opened while this Activity is already running arrives here, not via a fresh onCreate.
+    // Either way the Activity only ever *hands the raw string over* ([DeepLinkIntents] does the
+    // Intent reading, unit-tested on its own): it never inspects, parses, or validates the URI
+    // (I3), and it never navigates. [AppViewModel] holds the link until the vault is open, and
+    // `FerrumApp` takes it from there exactly once — so a link can't put Confirm entry on top of
+    // the Lock screen (I8), however the app was started.
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleDeepLinkIntent(intent)
-    }
-
-    /**
-     * [DeepLinkIntents.otpauthUriOrNull] does the actual Intent reading (unit-tested on its own);
-     * this just forwards a non-null result into [AppViewModel]. Never inspects, parses, or
-     * validates the URI itself (I3; the same string a QR scan decodes gets handed to `core/ffi`'s
-     * `parseOtpauth` exactly the same way, in `FerrumApp`'s own effect, not here).
-     */
-    private fun handleDeepLinkIntent(intent: Intent?) {
-        val uri = DeepLinkIntents.otpauthUriOrNull(intent) ?: return
-        viewModel.handleDeepLinkUri(uri)
+        DeepLinkIntents.otpauthUriOrNull(intent)?.let(viewModel::handleDeepLinkUri)
     }
 
     override fun onDestroy() {
@@ -66,7 +64,9 @@ class MainActivity : FragmentActivity() {
         // VaultHandle it holds — survives that by design (`by viewModels()`); closing it here
         // unconditionally would break every rotation (the next recomposition would find the
         // vault "closed" with no way to reopen it except a fresh BiometricPrompt, mid-session).
-        // Full re-lock-on-background/timeout is S4's job, not this guard's.
+        // Re-lock on background/timeout is AppViewModel's ProcessLifecycleOwner observer, not
+        // this guard. If the system later re-creates this Activity from saved state, it gets a
+        // new AppViewModel over a closed vault — which is "locked" by derivation (LockState).
         if (!isChangingConfigurations) {
             viewModel.lockVault()
         }

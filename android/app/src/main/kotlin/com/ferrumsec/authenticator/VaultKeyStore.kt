@@ -251,15 +251,13 @@ class VaultKeyStore(private val context: Context) {
             // silently assumed to work.
             .setInvalidatedByBiometricEnrollment(true)
 
-        // API 34 (this target) is well above the API 30 threshold where
-        // setUserAuthenticationParameters exists; it lets the keystore itself enforce the
-        // passcode fallback (FR-LK-1) instead of relying on app logic.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            builder.setUserAuthenticationParameters(
-                0,
-                KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL,
-            )
-        }
+        // Lets the keystore itself enforce the passcode fallback (FR-LK-1) instead of relying on
+        // app logic: every use of the key needs a fresh strong-biometric or device-credential
+        // authentication. API 30+, which is this app's minSdk — and the reason for it.
+        builder.setUserAuthenticationParameters(
+            0,
+            KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL,
+        )
 
         if (useStrongBox) {
             builder.setIsStrongBoxBacked(true)
@@ -344,9 +342,7 @@ class VaultKeyStore(private val context: Context) {
             // the platform's enrollment-invalidation guarantee actually applies (see class doc).
             .setInvalidatedByBiometricEnrollment(true)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            builder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
-        }
+        builder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
         if (useStrongBox) {
             builder.setIsStrongBoxBacked(true)
         }
@@ -481,11 +477,10 @@ class VaultKeyStore(private val context: Context) {
         val key = keyStore.getKey(VAULT_KEY_ALIAS, null) as? SecretKey ?: return false
         val factory = SecretKeyFactory.getInstance(key.algorithm, ANDROID_KEYSTORE)
         val keyInfo = factory.getKeySpec(key, KeyInfo::class.java) as KeyInfo
-        // KeyInfo.getSecurityLevel()/SECURITY_LEVEL_STRONGBOX were added in API 31; this app's
-        // minSdk is 28 (Android 9), so fall back to the older isInsideSecureHardware() signal
-        // below API 31 — it can't distinguish StrongBox from TEE on its own, but a true on that
-        // path is never reported as StrongBox-backed here (treated conservatively as false),
-        // since nothing below API 31 can positively confirm StrongBox specifically.
+        // KeyInfo.getSecurityLevel()/SECURITY_LEVEL_STRONGBOX were added in API 31, one above
+        // this app's minSdk (30, Android 11). On API 30 the only signal is the older
+        // isInsideSecureHardware(), which can't tell StrongBox from the TEE — so there this
+        // conservatively reports false rather than claim StrongBox it can't confirm.
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             keyInfo.securityLevel == KeyProperties.SECURITY_LEVEL_STRONGBOX
         } else {

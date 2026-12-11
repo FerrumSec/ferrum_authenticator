@@ -123,12 +123,12 @@ fun CodeListScreen(
 
     // Defensive, not just tidy: this screen's own ticker recomposes once a second regardless of
     // lock state, and FR-LK-2's auto-lock can close the vault (ProcessLifecycleOwner's onStop,
-    // see AppViewModel) in between two ticks, strictly before FerrumApp's own "isLocked -> navigate
-    // to Lock" effect has actually swapped this composable out — a real race hit during manual S4
+    // see AppViewModel) in between two ticks, strictly before FerrumApp's lock gate has actually
+    // swapped this composable out for the Lock screen — a real race hit during manual S4
     // testing (IllegalStateException from requireHandle() crashing the app on a fast
     // background/foreground cycle). Treating "not open" as "nothing to show yet" here is safe
     // (I2/I3: no crypto/parsing happens in this branch either) and self-corrects the moment
-    // navigation actually completes, rather than crashing on an ordering race that isn't fully
+    // the Lock screen takes over, rather than crashing on an ordering race that isn't fully
     // controllable from this composable alone.
     val entries = remember(tick) {
         if (vaultRepository.isOpen()) vaultRepository.requireHandle().listEntries() else emptyList()

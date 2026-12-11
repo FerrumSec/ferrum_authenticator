@@ -2,8 +2,8 @@ package com.ferrumsec.authenticator
 
 /**
  * Whether a screen's own "nothing left here, leave" [androidx.compose.runtime.LaunchedEffect]
- * should call its own `onBack()`/`popBackStack()` right now, or defer entirely to `FerrumApp`'s
- * own `LaunchedEffect(viewModel.isLocked)`.
+ * should call its own `onBack()`/`popBackStack()` right now, or do nothing because the app has
+ * just locked and the whole unlocked UI is about to be replaced by the Lock screen.
  *
  * Several screens each have exactly one `LaunchedEffect(Unit) { onBack() }` for "the thing I was
  * showing just vanished, so there's nothing safe to render — leave": `EntryDetailScreen` when its
@@ -15,16 +15,16 @@ package com.ferrumsec.authenticator
  * right as `onStop` locks the vault, which reports [SensitiveActionAuth.authenticate] failure on
  * the Export screens.
  *
- * `FerrumApp`'s own `LaunchedEffect(viewModel.isLocked)` is *already* calling
- * `navController.navigate(Routes.LOCK) { popUpTo(0) { inclusive = true } }` on that very same
- * frame — a second, independent back-stack mutation (this screen's own `onBack()`) landing
- * alongside it races `NavHostController`'s internal back-stack bookkeeping and corrupts it into a
- * blank, unresponsive screen (not a crash — nothing throws). Gating each of those three local
- * "leave" decisions on the vault still being open avoids the race: once it's closed,
- * `FerrumApp`'s effect already owns navigating this screen away, so doing nothing here is
- * correct, not a missed case — and if the vault is still open, the vanished state really is this
- * screen's own business (its entry was deleted/merged away, or the user's auth attempt was really
- * denied) and popping is exactly right.
+ * In that case leaving is not this screen's business. A closed vault means the app is locked
+ * (`LockState`), and `FerrumApp` shows the Lock screen *instead of* the navigation host these
+ * screens live in — the host, its back stack and this screen are all discarded together, and the
+ * next session starts from the code list. When the Lock screen was still a navigation
+ * destination, a local `onBack()` here raced the app-level "navigate to Lock, clearing the back
+ * stack" on the same frame, and the two back-stack mutations together left a blank, unresponsive
+ * screen (not a crash — nothing throws). That navigation no longer exists, but the rule it
+ * taught does: only pop when the vault is still open, because only then is the vanished state
+ * really this screen's own (its entry was deleted/merged away, or the user's auth attempt was
+ * really denied).
  */
 object ScreenExitGuard {
     fun shouldPopBackForVanishedState(vaultStillOpen: Boolean): Boolean = vaultStillOpen

@@ -42,19 +42,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.ferrumsec.authenticator.FfiErrorMessages
+import com.ferrumsec.authenticator.MainThreadRelay
 import com.ferrumsec.authenticator.QrAnalyzer
 import com.ferrumsec.authenticator.R
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 import uniffi.ferrum_ffi.FfiEntryDraft
 import uniffi.ferrum_ffi.FfiParseException
 import uniffi.ferrum_ffi.parseOtpauth
@@ -80,8 +80,9 @@ fun ScanQrScreen(onBack: () -> Unit, onParsed: (FfiEntryDraft) -> Unit) {
     var errorText by remember { mutableStateOf<String?>(null) }
     // Guards against navigating to Confirm entry more than once: CameraX keeps streaming frames
     // (and may decode the same QR code again) for the brief moment before this screen is
-    // actually replaced in the nav backstack.
-    val navigatedAway = remember { AtomicBoolean(false) }
+    // actually replaced in the nav backstack. Only ever touched on the main thread — that is
+    // where [CameraPreviewWithAnalysis] delivers every decoded string.
+    var navigatedAway by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -153,15 +154,18 @@ fun ScanQrScreen(onBack: () -> Unit, onParsed: (FfiEntryDraft) -> Unit) {
                             .border(1.dp, FerrumColors.Border, RoundedCornerShape(20.dp)),
                     )
                     CameraPreviewWithAnalysis(
+                        // Main thread (see CameraPreviewWithAnalysis): `onParsed` navigates, and
+                        // navigation is main-thread-only.
                         onDecoded = { raw ->
-                            try {
-                                val draft = parseOtpauth(raw)
-                                errorText = null
-                                if (navigatedAway.compareAndSet(false, true)) {
+                            if (!navigatedAway) {
+                                try {
+                                    val draft = parseOtpauth(raw)
+                                    errorText = null
+                                    navigatedAway = true
                                     onParsed(draft)
+                                } catch (e: FfiParseException) {
+                                    errorText = FfiErrorMessages.forParseError(e)
                                 }
-                            } catch (e: FfiParseException) {
-                                errorText = FfiErrorMessages.forParseError(e)
                             }
                         },
                     )
@@ -190,6 +194,18 @@ fun ScanQrScreen(onBack: () -> Unit, onParsed: (FfiEntryDraft) -> Unit) {
 }
 
 /**
+ * The live camera preview plus the QR analysis pipeline behind it: CameraX [Preview] and
+ * [ImageAnalysis] bound to this screen's lifecycle, [QrAnalyzer] (ZXing) on a background executor.
+ *
+ * **[onDecoded] is always called on the main thread.** Frames are analysed on a single
+ * background thread; each decoded string is handed across by a [MainThreadRelay], so a caller
+ * may update Compose state, navigate, or start a coroutine straight from the callback. It can be
+ * called many times for one QR code held in view — the caller decides what a repeat means.
+ *
+ * When this composable leaves the screen the relay is closed (late frames are dropped), the
+ * analyzer is detached and the use cases are unbound, so the camera is released then and there
+ * rather than whenever the owning lifecycle next changes state.
+ *
  * `internal`, not `private`: reused as-is by [ImportGoogleAuthScreen] (S5), which needs the exact
  * same CameraX+ZXing pipeline for a different decode target (`otpauth-migration://` rather than
  * `otpauth://`) — duplicating this would mean two copies of the same camera-binding code to keep
@@ -201,9 +217,17 @@ internal fun CameraPreviewWithAnalysis(onDecoded: (String) -> Unit) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val analyzerExecutor = remember { Executors.newSingleThreadExecutor() }
     val onDecodedState = rememberUpdatedState(onDecoded)
+    val relay = remember {
+        MainThreadRelay(ContextCompat.getMainExecutor(context)) { raw -> onDecodedState.value(raw) }
+    }
+    val binding = remember { CameraBinding() }
 
     DisposableEffect(Unit) {
-        onDispose { analyzerExecutor.shutdown() }
+        onDispose {
+            relay.close()
+            binding.release()
+            analyzerExecutor.shutdown()
+        }
     }
 
     AndroidView(
@@ -213,6 +237,8 @@ internal fun CameraPreviewWithAnalysis(onDecoded: (String) -> Unit) {
             val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
             cameraProviderFuture.addListener(
                 {
+                    // The provider arrives asynchronously; this screen may already be gone.
+                    if (relay.isClosed) return@addListener
                     val cameraProvider = cameraProviderFuture.get()
                     val preview = Preview.Builder().build().also {
                         it.setSurfaceProvider(previewView.surfaceProvider)
@@ -220,10 +246,7 @@ internal fun CameraPreviewWithAnalysis(onDecoded: (String) -> Unit) {
                     val analysis = ImageAnalysis.Builder()
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .build()
-                    analysis.setAnalyzer(
-                        analyzerExecutor,
-                        QrAnalyzer { raw -> onDecodedState.value(raw) },
-                    )
+                    analysis.setAnalyzer(analyzerExecutor, QrAnalyzer(relay::post))
 
                     cameraProvider.unbindAll()
                     cameraProvider.bindToLifecycle(
@@ -232,10 +255,36 @@ internal fun CameraPreviewWithAnalysis(onDecoded: (String) -> Unit) {
                         preview,
                         analysis,
                     )
+                    binding.bound(cameraProvider, preview, analysis)
                 },
                 ContextCompat.getMainExecutor(ctx),
             )
             previewView
         },
     )
+}
+
+/** What [CameraPreviewWithAnalysis] bound, so it can unbind exactly that when it leaves. Main thread only. */
+private class CameraBinding {
+    private var provider: ProcessCameraProvider? = null
+    private var preview: Preview? = null
+    private var analysis: ImageAnalysis? = null
+
+    fun bound(provider: ProcessCameraProvider, preview: Preview, analysis: ImageAnalysis) {
+        this.provider = provider
+        this.preview = preview
+        this.analysis = analysis
+    }
+
+    fun release() {
+        analysis?.clearAnalyzer()
+        val boundPreview = preview
+        val boundAnalysis = analysis
+        if (boundPreview != null && boundAnalysis != null) {
+            provider?.unbind(boundPreview, boundAnalysis)
+        }
+        provider = null
+        preview = null
+        analysis = null
+    }
 }

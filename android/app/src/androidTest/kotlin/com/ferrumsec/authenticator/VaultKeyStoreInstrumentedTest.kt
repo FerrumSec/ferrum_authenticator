@@ -1,7 +1,6 @@
 package com.ferrumsec.authenticator
 
 import android.content.Context
-import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
@@ -161,12 +160,10 @@ class VaultKeyStoreInstrumentedTest {
                 .setKeySize(256)
                 .setUserAuthenticationRequired(true)
                 .setIsStrongBoxBacked(true)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                builder.setUserAuthenticationParameters(
-                    0,
-                    KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL,
-                )
-            }
+            builder.setUserAuthenticationParameters(
+                0,
+                KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL,
+            )
             keyGenerator.init(builder.build())
             keyGenerator.generateKey()
         } catch (e: StrongBoxUnavailableException) {

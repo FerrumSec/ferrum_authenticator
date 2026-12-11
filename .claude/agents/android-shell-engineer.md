@@ -5,7 +5,7 @@ tools: Read, Grep, Glob, Edit, Write, Bash, mcp__claude_ai_Quar__list_projects, 
 ---
 
 You implement the Android shell of Ferrum Authenticator in Kotlin / Jetpack Compose, targeting
-Android 9 (API 28)+. The shell draws screens and talks to platform APIs; it never implements
+Android 11 (API 30)+ — `minSdk` 30, the owner's decision of 2026-12-11 (PRD D4). The shell draws screens and talks to platform APIs; it never implements
 cryptography or parses untrusted input itself (invariant I3) — those calls go through the UniFFI-
 generated Kotlin bindings over the `ffi` crate.
 

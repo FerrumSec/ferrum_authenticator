@@ -1,6 +1,9 @@
 package com.ferrumsec.authenticator
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import java.io.File
 import uniffi.ferrum_ffi.VaultHandle
 
@@ -14,18 +17,27 @@ object VaultPaths {
 /**
  * Thin holder for the single `VaultHandle` of the unlocked session. All parsing/crypto still
  * happens only in `core` (I3) — this class never does more than hold the handle and forward calls.
+ *
+ * Whether a handle is held is the app's one source of truth for "is the vault open":
+ * [AppViewModel.isLocked] is derived from [isOpen], never tracked beside it. The handle therefore
+ * lives in Compose snapshot state, so anything that reads [isOpen] while composing is recomposed
+ * the moment the vault opens or closes. Snapshot state is safe to read from any thread, which the
+ * `Dispatchers.IO` callers of [requireHandle] rely on; [open] and [close] are called on the main
+ * thread only.
  */
-class VaultRepository(private val context: Context) {
+class VaultRepository(private val vaultFile: File) {
 
-    @Volatile
-    private var handle: VaultHandle? = null
+    /** Production: the app's own vault at [VaultPaths.vaultFile]. */
+    constructor(context: Context) : this(VaultPaths.vaultFile(context))
+
+    private var handle: VaultHandle? by mutableStateOf(null)
 
     fun isOpen(): Boolean = handle != null
 
-    /** Opens (or starts a fresh, empty) vault at [VaultPaths.vaultFile] using 32 raw [vaultKey] bytes. */
+    /** Opens (or starts a fresh, empty) vault at this repository's file using 32 raw [vaultKey] bytes. */
     fun open(vaultKey: ByteArray) {
         close()
-        handle = VaultHandle(VaultPaths.vaultFile(context).absolutePath, vaultKey)
+        handle = VaultHandle(vaultFile.absolutePath, vaultKey)
     }
 
     fun requireHandle(): VaultHandle =

@@ -15,6 +15,13 @@ val ndkHome = (System.getenv("ANDROID_NDK_HOME")
     ?: file("${System.getenv("ANDROID_HOME")}/ndk/27.2.12479018").takeIf { it.exists() }?.path
     ?: "")
 
+// Always the optimised core, for every build variant (one `jniLibs` output serves them all). A
+// debug-profile core is not a smaller, friendlier version of the same thing: it is ~100 MB per
+// ABI with debug info, and its Argon2id — the export/import key derivation — measured about 21x
+// slower, which is the difference between a pause and a hang on a phone. Nothing in the Android
+// shell debugs into the Rust code, so there is no variant that wants it.
+val cargoProfile = "release"
+
 val cargoNdkBuildFfi = tasks.register<Exec>("cargoNdkBuildFfi") {
     description = "Cross-compiles the ferrum-ffi Rust crate for Android ABIs via cargo-ndk."
     workingDir = coreDir
@@ -27,8 +34,12 @@ val cargoNdkBuildFfi = tasks.register<Exec>("cargoNdkBuildFfi") {
         "-t", "x86_64",
         "-t", "arm64-v8a",
         "-o", jniLibsDir.path,
-        "build", "-p", "ferrum-ffi",
+        "build", "-p", "ferrum-ffi", "--release",
     )
+    // Declared as an input so Gradle re-runs this task when the profile changes: the
+    // `upToDateWhen` below only asks "do the .so files exist", and a debug-profile .so left over
+    // from before this switch would otherwise satisfy it forever.
+    inputs.property("cargoProfile", cargoProfile)
     inputs.dir(coreDir.resolve("ffi/src"))
     inputs.dir(coreDir.resolve("otp/src"))
     inputs.dir(coreDir.resolve("uri/src"))
@@ -64,7 +75,10 @@ android {
 
     defaultConfig {
         applicationId = "com.ferrumsec.authenticator"
-        minSdk = 28
+        // Android 11. PRD D4, re-decided 2026-12-11: the unlock prompt authorises one Keystore key
+        // by "strong biometric or device credential" with a CryptoObject, which androidx.biometric
+        // only supports from API 30 — on Android 9–10 the app could not be set up or unlocked.
+        minSdk = 30
         targetSdk = 34
         versionCode = 1
         versionName = "0.1.0"

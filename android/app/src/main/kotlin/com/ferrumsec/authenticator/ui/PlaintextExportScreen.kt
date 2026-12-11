@@ -1,7 +1,6 @@
 package com.ferrumsec.authenticator.ui
 
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -47,6 +46,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
+import com.ferrumsec.authenticator.ExportFileWriter
+import com.ferrumsec.authenticator.OwnPickerAutoLock
 import com.ferrumsec.authenticator.SensitiveActionAuth
 import com.ferrumsec.authenticator.VaultRepository
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
@@ -84,6 +85,7 @@ private enum class PlaintextFormat(val label: String, val detail: String, val mi
 fun PlaintextExportScreen(
     activity: FragmentActivity,
     vaultRepository: VaultRepository,
+    ownPickerAutoLock: OwnPickerAutoLock,
     onBack: () -> Unit,
     onExported: () -> Unit,
 ) {
@@ -105,10 +107,10 @@ fun PlaintextExportScreen(
     Surface(modifier = Modifier.fillMaxSize(), color = FerrumColors.Background) {
         when {
             authDenied -> {
-                // See ScreenExitGuard's doc comment / ExportScreen's identical guard: don't race
-                // FerrumApp's own isLocked-driven navigation to Lock with a second, local
-                // back-stack mutation when the auth prompt was cancelled by the same auto-lock
-                // that's already navigating this screen away.
+                // See ScreenExitGuard's doc comment / ExportScreen's identical guard: when the
+                // auth prompt was cancelled by the same auto-lock that just closed the vault,
+                // FerrumApp is already replacing this screen with the Lock screen — don't also
+                // pop the back stack from here.
                 if (com.ferrumsec.authenticator.ScreenExitGuard.shouldPopBackForVanishedState(vaultRepository.isOpen())) {
                     LaunchedEffect(Unit) { onBack() }
                 }
@@ -123,24 +125,32 @@ fun PlaintextExportScreen(
                 var showConfirmDialog by remember { mutableStateOf(false) }
                 var exporting by remember { mutableStateOf(false) }
                 var pendingBytes by remember { mutableStateOf<ByteArray?>(null) }
+                var errorText by remember { mutableStateOf<String?>(null) }
 
-                val saveLauncher = rememberLauncherForActivityResult(
+                // One of the app's own pickers — see [rememberOwnPickerLauncher]: auto-lock is
+                // held off while the user chooses where to save.
+                val saveLauncher = rememberOwnPickerLauncher(
                     ActivityResultContracts.CreateDocument("*/*"),
+                    ownPickerAutoLock,
                 ) { uri: Uri? ->
                     val bytes = pendingBytes
                     pendingBytes = null
                     if (uri == null || bytes == null) {
-                        return@rememberLauncherForActivityResult
+                        return@rememberOwnPickerLauncher
                     }
-                    runCatching {
-                        context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-                    }
+                    val written = ExportFileWriter.write(context.contentResolver, uri, bytes)
                     bytes.fill(0)
-                    onExported()
+                    if (written) {
+                        onExported()
+                    } else {
+                        // Stay here and say so: leaving this screen is how it reports success.
+                        errorText = ExportFileWriter.WRITE_FAILED_MESSAGE
+                    }
                 }
 
                 fun runExport() {
                     showConfirmDialog = false
+                    errorText = null
                     exporting = true
                     scope.launch {
                         val handle = vaultRepository.requireHandle()
@@ -233,6 +243,11 @@ fun PlaintextExportScreen(
                                     }
                                 }
                             }
+                        }
+
+                        if (errorText != null) {
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Text(text = errorText ?: "", color = FerrumColors.Danger, fontSize = 13.sp)
                         }
 
                         Spacer(modifier = Modifier.height(28.dp))

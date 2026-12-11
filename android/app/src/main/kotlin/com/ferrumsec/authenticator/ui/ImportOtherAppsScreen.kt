@@ -1,7 +1,6 @@
 package com.ferrumsec.authenticator.ui
 
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -48,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import com.ferrumsec.authenticator.FfiErrorMessages
 import com.ferrumsec.authenticator.ImportOutcome
 import com.ferrumsec.authenticator.ImportResultFormatting
+import com.ferrumsec.authenticator.OwnPickerAutoLock
 import com.ferrumsec.authenticator.R
 import com.ferrumsec.authenticator.ThirdPartySource
 import com.ferrumsec.authenticator.VaultRepository
@@ -74,6 +74,7 @@ import uniffi.ferrum_ffi.FfiVaultException
 @Composable
 fun ImportOtherAppsScreen(
     vaultRepository: VaultRepository,
+    ownPickerAutoLock: OwnPickerAutoLock,
     onBack: () -> Unit,
     onDone: (ImportOutcome) -> Unit,
 ) {
@@ -85,13 +86,16 @@ fun ImportOtherAppsScreen(
     var errorText by remember { mutableStateOf<String?>(null) }
     var result by remember { mutableStateOf<ImportOutcome?>(null) }
 
-    val openDocumentLauncher = rememberLauncherForActivityResult(
+    // One of the app's own pickers — see [rememberOwnPickerLauncher]: auto-lock is held off for
+    // the round trip, so the vault is still open for the import when the user comes back.
+    val openDocumentLauncher = rememberOwnPickerLauncher(
         ActivityResultContracts.OpenDocument(),
+        ownPickerAutoLock,
     ) { uri: Uri? ->
         val importFn = pendingImport
         pendingImport = null
         if (uri == null || importFn == null) {
-            return@rememberLauncherForActivityResult
+            return@rememberOwnPickerLauncher
         }
         errorText = null
         result = null

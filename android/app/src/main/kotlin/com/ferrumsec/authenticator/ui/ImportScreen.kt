@@ -1,7 +1,6 @@
 package com.ferrumsec.authenticator.ui
 
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -53,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ferrumsec.authenticator.FfiErrorMessages
 import com.ferrumsec.authenticator.ImportOutcome
+import com.ferrumsec.authenticator.OwnPickerAutoLock
 import com.ferrumsec.authenticator.R
 import com.ferrumsec.authenticator.VaultRepository
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
@@ -80,6 +80,7 @@ import uniffi.ferrum_ffi.FfiVaultException
 @Composable
 fun ImportScreen(
     vaultRepository: VaultRepository,
+    ownPickerAutoLock: OwnPickerAutoLock,
     lastImportOutcome: ImportOutcome?,
     onBack: () -> Unit,
     onGoogleAuth: () -> Unit,
@@ -99,12 +100,16 @@ fun ImportScreen(
     var dialogError by remember { mutableStateOf<String?>(null) }
     var cxfError by remember { mutableStateOf<String?>(null) }
 
-    val openDocumentLauncher = rememberLauncherForActivityResult(
+    // One of the app's own pickers: launched through [rememberOwnPickerLauncher] so the default
+    // "Immediately" auto-lock doesn't close the vault while the user is choosing the file — the
+    // import below needs it open when they come back.
+    val openDocumentLauncher = rememberOwnPickerLauncher(
         ActivityResultContracts.OpenDocument(),
+        ownPickerAutoLock,
     ) { uri: Uri? ->
         if (uri == null) {
             pendingKind = null
-            return@rememberLauncherForActivityResult
+            return@rememberOwnPickerLauncher
         }
         when (pendingKind) {
             PendingImportKind.FERRUM_VAULT -> {

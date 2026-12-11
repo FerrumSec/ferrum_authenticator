@@ -14,7 +14,7 @@ per the `quar-design-source` skill).
 | Kotlin | 1.9.24 | Paired with Compose compiler extension `1.5.14` per the JetBrains Kotlin↔Compose-compiler compatibility map. |
 | JDK | 17 (Temurin 17.0.21.1) | Required by AGP 8.x. |
 | compileSdk / targetSdk | 34 | Per the task brief — not chasing the PRD's eventual API 36 target this sprint. |
-| minSdk | 28 | Android 9, per the PRD's platform floor. |
+| minSdk | 30 | Android 11, the PRD's platform floor (D4, re-decided 2026-12-11). The unlock prompt binds one Keystore key to "strong biometric or device credential" with a `CryptoObject`; `androidx.biometric` supports that combination only from API 30, so on Android 9–10 the app could not be set up or unlocked at all. |
 
 All of the above are declared in `build.gradle.kts` (root) and `app/build.gradle.kts`; the pinned
 Gradle version lives in `gradle/wrapper/gradle-wrapper.properties`.
@@ -24,7 +24,7 @@ Gradle version lives in `gradle/wrapper/gradle-wrapper.properties`.
 `app/build.gradle.kts` defines a `cargoNdkBuildFfi` task that runs:
 
 ```sh
-cargo ndk -t x86_64 -t arm64-v8a -o app/src/main/jniLibs build -p ferrum-ffi
+cargo ndk -t x86_64 -t arm64-v8a -o app/src/main/jniLibs build -p ferrum-ffi --release
 ```
 
 from `core/`, and `preBuild` depends on it — so `./gradlew build` (or any other build/test task)
@@ -32,6 +32,13 @@ reproduces `app/src/main/jniLibs/{x86_64,arm64-v8a}/libferrum_ffi.so` from the `
 source automatically; nothing native is committed to the repo (see `.gitignore`). The task is kept
 cheap on repeat runs because `cargo` itself is incremental; Gradle also short-circuits it via
 `outputs.upToDateWhen` once both `.so` files exist.
+
+The core is always built with the **release** profile, for every build variant — debug APKs
+included. A debug-profile core is about 100 MB per ABI and runs the export/import key derivation
+(Argon2id) roughly 21x slower; nothing in the shell needs it. The profile is declared as a task
+input (`cargoProfile`), so Gradle re-runs the task when it changes even though the `.so` files
+already exist. If you only want to rebuild the Kotlin side against the `.so` files you already
+have, exclude the native step: `./gradlew assembleDebug -x cargoNdkBuildFfi`.
 
 This requires `cargo`, `cargo-ndk`, and the Android NDK to be installed and discoverable:
 - `cargo`/`cargo-ndk` on `PATH` (the task also explicitly prepends `~/.cargo/bin`).
@@ -44,7 +51,7 @@ This requires `cargo`, `cargo-ndk`, and the Android NDK to be installed and disc
 cd core
 ANDROID_NDK_HOME=/path/to/ndk cargo ndk -t x86_64 -t arm64-v8a \
     -o ../android/app/src/main/jniLibs \
-    build -p ferrum-ffi
+    build -p ferrum-ffi --release
 ```
 
 Then build/test with Gradle as normal; the Gradle task will see the `.so` files already present
@@ -74,6 +81,15 @@ cd android
 ```
 
 `connectedDebugAndroidTest` requires a running device/emulator (`adb devices` should show one).
+
+**Never run a `connected…AndroidTest` task with a real phone attached.** Gradle runs it on every
+device `adb devices` lists and uninstalls the app from each afterwards, and several tests write to
+the production vault path — on a phone in real use that destroys the vault, and there is no backup
+to restore it from (this happened on 2026-12-11). Unplug the phone, or pin the run to the emulator
+with `ANDROID_SERIAL=emulator-5554 ./gradlew connectedDebugAndroidTest`, after checking with
+`adb devices` that the serial is the emulator's. To put a build on a real phone use
+`adb -s <serial> install -r <apk>`, which keeps the app's data.
+
 It installs the debug APK and test APK and runs
 `com.ferrumsec.authenticator.FerrumVersionInstrumentedTest#ferrumVersion_returnsNonEmptySemverString`
 on-device — this is the test that actually proves the JNI call works, not just that Kotlin

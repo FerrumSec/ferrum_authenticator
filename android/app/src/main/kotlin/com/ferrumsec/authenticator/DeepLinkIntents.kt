@@ -1,6 +1,7 @@
 package com.ferrumsec.authenticator
 
 import android.content.Intent
+import android.os.Bundle
 
 /**
  * FR-AC-7's intent-reading logic, pulled out of [MainActivity] as a plain function so it's
@@ -20,5 +21,23 @@ object DeepLinkIntents {
     fun otpauthUriOrNull(intent: Intent?): String? {
         if (intent?.action != Intent.ACTION_VIEW) return null
         return intent.data?.toString()
+    }
+
+    /**
+     * The link to act on when an Activity instance is *created* — `onCreate`, as opposed to
+     * `onNewIntent`, where the intent is by definition new and [otpauthUriOrNull] is enough.
+     *
+     * `getIntent()` keeps returning the intent that started the task for as long as the task
+     * lives, so `onCreate` sees the same link again on every rotation, theme change and restore
+     * after process death, and again when the task is reopened from Recents after its Activity
+     * finished. Only the first of those is the user opening a link; the rest would bring Confirm
+     * entry back for a link they already saved — or already cancelled. So this returns the link
+     * only when the Activity is being created for the first time ([savedInstanceState] is `null`)
+     * and the system isn't replaying the task's old intent out of history.
+     */
+    fun launchUriOrNull(intent: Intent?, savedInstanceState: Bundle?): String? {
+        if (savedInstanceState != null) return null
+        if (intent != null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return null
+        return otpauthUriOrNull(intent)
     }
 }

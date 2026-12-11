@@ -48,9 +48,13 @@ import kotlinx.coroutines.suspendCancellableCoroutine
  * `get_scene_context` rather than approximated: Hero mark, "Ferrum Authenticator" / "Locked",
  * a circular Face ID button (`assets/icons/face-id.svg`, converted to
  * `res/drawable/ic_face_id.xml`), "Unlock with Face ID", a green "Use device passcode" link, and a
- * footer, "Codes stay hidden until you unlock." Gates everything per FR-LK-1; also the screen
- * `AppViewModel`'s auto-lock (FR-LK-2) navigates back to whenever the app re-locks, from any
- * screen.
+ * footer, "Codes stay hidden until you unlock." Gates everything per FR-LK-1.
+ *
+ * This is not a navigation destination. `FerrumApp` composes it *in place of* the whole unlocked
+ * app for as long as [AppViewModel.isLocked] — on a cold start, after auto-lock (FR-LK-2), and
+ * when the system re-creates the Activity in a new process. So there is no "unlocked" callback
+ * to navigate with either: a successful [AppViewModel.unlockVault] opens the vault, `isLocked`
+ * turns false because of that, and this screen is simply no longer composed.
  *
  * FR-LK-6 ("no device credential") and FR-LK-4 ("demands the passcode once" after an
  * enrollment change, [VaultKeyStore.lastUnlockForcedPasscode]) are both surfaced here as plain
@@ -60,7 +64,6 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 fun LockScreen(
     activity: FragmentActivity,
     viewModel: AppViewModel,
-    onUnlocked: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var isLoading by remember { mutableStateOf(false) }
@@ -87,7 +90,6 @@ fun LockScreen(
             try {
                 viewModel.unlockVault(activity, userRequestedPasscodeOnly)
                 statusText = "Locked"
-                onUnlocked()
             } catch (e: VaultKeyStore.NoDeviceCredentialException) {
                 noCredential = true
             } catch (e: Exception) {

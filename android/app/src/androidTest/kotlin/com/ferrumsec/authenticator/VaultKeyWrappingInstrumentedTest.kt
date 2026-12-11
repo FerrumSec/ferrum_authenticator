@@ -1,6 +1,5 @@
 package com.ferrumsec.authenticator
 
-import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import android.security.keystore.KeyGenParameterSpec
@@ -161,9 +160,7 @@ class VaultKeyWrappingInstrumentedTest {
             .setKeySize(256)
             .setUserAuthenticationRequired(true)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            builder.setUserAuthenticationParameters(300, KeyProperties.AUTH_DEVICE_CREDENTIAL)
-        }
+        builder.setUserAuthenticationParameters(300, KeyProperties.AUTH_DEVICE_CREDENTIAL)
         if (useStrongBox) {
             builder.setIsStrongBoxBacked(true)
         }

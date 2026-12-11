@@ -2,6 +2,7 @@ package com.ferrumsec.authenticator
 
 import android.app.Application
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -11,6 +12,21 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import uniffi.ferrum_ffi.FfiEntryDraft
+
+/**
+ * What a screen is handed so it can open one of the app's own system pickers without the default
+ * "Immediately" auto-lock closing the vault underneath it — see [AutoLockPolicy]'s "The app's own
+ * pickers". Deliberately two narrow calls rather than access to the policy: the only thing a
+ * screen can say is "my picker is opening" and "my picker's result is back". Screens do not call
+ * these directly either; `ui/OwnPickerLauncher.kt` pairs them around every launch.
+ */
+interface OwnPickerAutoLock {
+    /** Immediately before `launch(...)`. */
+    fun pickerLaunching()
+
+    /** When the result callback runs, or the launch itself failed. */
+    fun pickerReturned()
+}
 
 /**
  * Session-scoped state shared across the app's screens: the unlocked [VaultRepository] (or lack
@@ -25,17 +41,34 @@ import uniffi.ferrum_ffi.FfiEntryDraft
  * only fires `onStop`/`onStart` when the *whole app* leaves/returns to the foreground, per
  * `android-platform-security`'s FR-LK-2 guidance) so auto-lock (FR-LK-2) works regardless of which
  * screen the user was on when they left.
+ *
+ * The primary constructor takes its collaborators so tests can point a ViewModel at a scratch
+ * vault file, a scratch preferences file and a fake clock; the app itself only ever uses the
+ * `(Application)` one, which is also the one `by viewModels()` finds.
  */
-class AppViewModel(application: Application) : AndroidViewModel(application), DefaultLifecycleObserver {
+class AppViewModel internal constructor(
+    application: Application,
+    val vaultRepository: VaultRepository,
+    private val appPrefs: SharedPreferences,
+    private val autoLockPolicy: AutoLockPolicy,
+) : AndroidViewModel(application), DefaultLifecycleObserver {
+
+    constructor(application: Application) : this(
+        application,
+        VaultRepository(application),
+        application.getSharedPreferences(APP_PREFS_NAME, Context.MODE_PRIVATE),
+        AutoLockPolicy(),
+    )
 
     val vaultKeyStore = VaultKeyStore(application)
     val vaultKeyManager = VaultKeyManager(application, vaultKeyStore)
-    val vaultRepository = VaultRepository(application)
     val settingsRepository = SettingsRepository(application)
 
-    private val appPrefs = application.getSharedPreferences("ferrum_app_prefs", Context.MODE_PRIVATE)
-    private val autoLockPolicy = AutoLockPolicy()
-
+    /**
+     * The draft a Confirm-entry screen is showing. Holds `secretBase32`, so it is dropped on
+     * every lock ([lockVault]) as well as on save/cancel — a typed or scanned seed must not sit
+     * in memory behind the Lock screen (I2).
+     */
     var pendingDraft by mutableStateOf<FfiEntryDraft?>(null)
         private set
 
@@ -57,11 +90,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application), De
 
     /**
      * S6/FR-AC-7: the raw string from an `otpauth://` link opened from another app, set by
-     * [MainActivity] (`onCreate`/`onNewIntent`) and consumed by `FerrumApp`'s own effect, which
-     * parses it through `core/ffi`'s `parseOtpauth` (the same call [ui.ScanQrScreen] uses) and
-     * routes it into the same Confirm-entry screen a QR scan reaches — never a parallel flow.
-     * `null` once handled (success or failure) so the same link isn't replayed on every
-     * recomposition.
+     * [MainActivity] and held here — untouched, unparsed — until [takePendingDeepLink] hands it
+     * over. Whatever the app is doing when the link arrives (not running, locked, mid-onboarding),
+     * the link waits; it never puts a screen on top of the Lock screen (I8).
      */
     var pendingDeepLinkUri by mutableStateOf<String?>(null)
         private set
@@ -74,40 +105,74 @@ class AppViewModel(application: Application) : AndroidViewModel(application), De
         pendingDeepLinkUri = uri
     }
 
-    fun reportDeepLinkError(message: String) {
-        deepLinkError = message
+    /**
+     * `true` only in the unlocked app proper — see [LockState.canOpenDeepLink]. Read by
+     * `FerrumApp`'s deep-link effect as a key, so the effect re-runs when this turns true.
+     */
+    val canOpenDeepLink: Boolean
+        get() = LockState.canOpenDeepLink(onboardingComplete, vaultRepository.isOpen())
+
+    /**
+     * Hands the held link over **once**: returns it and forgets it in the same call, and only
+     * while [canOpenDeepLink] — otherwise returns `null` and keeps holding it. The caller parses
+     * what it gets through `core/ffi`'s `parseOtpauth` and shows Confirm entry; because the link
+     * is already forgotten by then, no later recomposition, rotation or unlock can replay it,
+     * whether the user saved the account or cancelled.
+     */
+    fun takePendingDeepLink(): String? {
+        if (!canOpenDeepLink) return null
+        val uri = pendingDeepLinkUri ?: return null
         pendingDeepLinkUri = null
+        return uri
     }
 
-    fun clearPendingDeepLink() {
-        pendingDeepLinkUri = null
+    fun reportDeepLinkError(message: String) {
+        deepLinkError = message
     }
 
     fun dismissDeepLinkError() {
         deepLinkError = null
     }
 
+    private var onboardingComplete by mutableStateOf(appPrefs.getBoolean(KEY_ONBOARDING_COMPLETE, false))
+
     /**
-     * I8/FR-LK-2/FR-LK-3: `true` whenever nothing unlocked should be visible — the vault is closed
-     * and the session key is wiped. `FerrumApp` observes this and forces navigation back to the
-     * Lock screen the moment it flips `true`, regardless of which screen was on top.
+     * I8/FR-LK-1/FR-LK-3: `true` whenever nothing unlocked may be visible. Derived, on every
+     * read, from the two facts it depends on — see [LockState] — and both are Compose snapshot
+     * state, so `FerrumApp` recomposes the moment either changes. There is deliberately no
+     * setter and no stored flag: nothing can leave this `false` over a closed vault.
      */
-    var isLocked by mutableStateOf(false)
+    val isLocked: Boolean
+        get() = LockState.isLocked(onboardingComplete, vaultRepository.isOpen())
+
+    /**
+     * The current unlocked stretch of UI — see [UiSession]. Replaced each time the Lock screen is
+     * passed, so nothing the navigation host saved or retained before a lock (or in a previous
+     * process) is carried into what comes after it.
+     */
+    var uiSession by mutableStateOf(UiSession())
         private set
+
+    /** The only handle screens get on auto-lock: mark one of the app's own pickers as opening/returned. */
+    val ownPickerAutoLock: OwnPickerAutoLock = object : OwnPickerAutoLock {
+        override fun pickerLaunching() = autoLockPolicy.beginOwnPickerRoundTrip()
+        override fun pickerReturned() = autoLockPolicy.endOwnPickerRoundTrip()
+    }
 
     init {
         ProcessLifecycleOwner.get().lifecycle.addObserver(this)
     }
 
+    // The policy is consulted on every background/foreground pair, open vault or not: it keeps
+    // per-trip state (the recorded moment, the own-picker mark) that has to be cleared on the way
+    // back in either case. Locking an already-closed vault is a no-op.
     override fun onStop(owner: LifecycleOwner) {
-        if (!vaultRepository.isOpen()) return
         if (autoLockPolicy.onBackground(settingsRepository.autoLockTiming)) {
             lockVault()
         }
     }
 
     override fun onStart(owner: LifecycleOwner) {
-        if (!vaultRepository.isOpen()) return
         if (autoLockPolicy.onForeground(settingsRepository.autoLockTiming)) {
             lockVault()
         }
@@ -115,6 +180,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application), De
 
     override fun onCleared() {
         ProcessLifecycleOwner.get().lifecycle.removeObserver(this)
+        uiSession.close()
     }
 
     fun setPendingDraftFrom(draft: FfiEntryDraft) {
@@ -130,10 +196,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application), De
         pendingDraft = null
     }
 
-    fun isOnboardingComplete(): Boolean = appPrefs.getBoolean("onboarding_complete", false)
+    fun isOnboardingComplete(): Boolean = onboardingComplete
 
     fun setOnboardingComplete() {
-        appPrefs.edit().putBoolean("onboarding_complete", true).apply()
+        onboardingComplete = true
+        appPrefs.edit().putBoolean(KEY_ONBOARDING_COMPLETE, true).apply()
     }
 
     /**
@@ -146,17 +213,42 @@ class AppViewModel(application: Application) : AndroidViewModel(application), De
     suspend fun unlockVault(activity: FragmentActivity, userRequestedPasscodeOnly: Boolean = false) {
         val keyBytes = vaultKeyManager.getOrCreateVaultKey(activity, userRequestedPasscodeOnly)
         try {
-            vaultRepository.open(keyBytes)
+            openVault(keyBytes)
         } finally {
             keyBytes.fill(0)
         }
-        isLocked = false
     }
 
-    /** FR-LK-2/FR-LK-3/I8: close the vault and wipe the in-memory session key. */
+    /**
+     * Everything [unlockVault] does once it holds the key. Opening the vault is what unlocks the
+     * app — [isLocked] follows from it; nothing else is set here to say so. If this open is the
+     * one that passes the Lock screen (as opposed to onboarding's first unlock, where no Lock
+     * screen was showing), the UI starts a fresh [UiSession]: the code list, not wherever a
+     * previous session or a previous process had been.
+     *
+     * `internal` so tests can open a scratch vault without a live `BiometricPrompt`.
+     */
+    internal fun openVault(vaultKey: ByteArray) {
+        val passingTheLockScreen = isLocked
+        vaultRepository.open(vaultKey)
+        if (passingTheLockScreen) {
+            uiSession.close()
+            uiSession = UiSession()
+        }
+    }
+
+    /**
+     * FR-LK-2/FR-LK-3/I8: close the vault and wipe the in-memory session key. [isLocked] follows
+     * from the vault being closed. Also drops [pendingDraft] — it carries a seed.
+     */
     fun lockVault() {
         vaultRepository.close()
         vaultKeyManager.wipeSession()
-        isLocked = true
+        pendingDraft = null
+    }
+
+    companion object {
+        internal const val APP_PREFS_NAME = "ferrum_app_prefs"
+        internal const val KEY_ONBOARDING_COMPLETE = "onboarding_complete"
     }
 }

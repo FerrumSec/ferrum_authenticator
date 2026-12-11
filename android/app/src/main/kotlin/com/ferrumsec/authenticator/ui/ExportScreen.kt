@@ -1,7 +1,6 @@
 package com.ferrumsec.authenticator.ui
 
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -50,8 +49,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
+import com.ferrumsec.authenticator.ExportFileWriter
 import com.ferrumsec.authenticator.ExportValidation
 import com.ferrumsec.authenticator.FfiErrorMessages
+import com.ferrumsec.authenticator.OwnPickerAutoLock
 import com.ferrumsec.authenticator.R
 import com.ferrumsec.authenticator.SensitiveActionAuth
 import com.ferrumsec.authenticator.SettingsRepository
@@ -85,6 +86,7 @@ fun ExportScreen(
     activity: FragmentActivity,
     vaultRepository: VaultRepository,
     settingsRepository: SettingsRepository,
+    ownPickerAutoLock: OwnPickerAutoLock,
     onBack: () -> Unit,
     onExported: () -> Unit,
     onPlaintextExport: () -> Unit,
@@ -109,11 +111,10 @@ fun ExportScreen(
             authDenied -> {
                 // See ScreenExitGuard's doc comment: a BiometricPrompt showing on top of this
                 // screen gets cancelled by the system the instant the whole app backgrounds,
-                // reporting failure here on the exact same frame FR-LK-2's auto-lock flips
-                // `AppViewModel.isLocked` true — which `FerrumApp`'s own effect is *already*
-                // reacting to with its own `popUpTo(0) { inclusive = true }` navigation to Lock.
-                // Only pop locally when the vault is still open; otherwise that other navigation
-                // already owns leaving this screen, and racing it here corrupts the back stack.
+                // reporting failure here just as FR-LK-2's auto-lock closes the vault — at which
+                // point the app is locked and `FerrumApp` replaces this screen, navigation host
+                // and all, with the Lock screen. Only pop locally when the vault is still open;
+                // otherwise leaving this screen is already taken care of.
                 if (com.ferrumsec.authenticator.ScreenExitGuard.shouldPopBackForVanishedState(vaultRepository.isOpen())) {
                     LaunchedEffect(Unit) { onBack() }
                 }
@@ -134,20 +135,27 @@ fun ExportScreen(
                 var exporting by remember { mutableStateOf(false) }
                 var pendingBytes by remember { mutableStateOf<ByteArray?>(null) }
 
-                val saveLauncher = rememberLauncherForActivityResult(
+                // One of the app's own pickers — see [rememberOwnPickerLauncher]: auto-lock is
+                // held off while the user chooses where to save.
+                val saveLauncher = rememberOwnPickerLauncher(
                     ActivityResultContracts.CreateDocument("application/octet-stream"),
+                    ownPickerAutoLock,
                 ) { uri: Uri? ->
                     val bytes = pendingBytes
                     pendingBytes = null
                     if (uri == null || bytes == null) {
-                        return@rememberLauncherForActivityResult
+                        return@rememberOwnPickerLauncher
                     }
-                    runCatching {
-                        context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-                    }
+                    val written = ExportFileWriter.write(context.contentResolver, uri, bytes)
                     bytes.fill(0)
-                    settingsRepository.setLastExportTimestamp(System.currentTimeMillis() / 1000L)
-                    onExported()
+                    if (written) {
+                        // FR-EX-2: "last backed up" is only ever moved by a file that was really
+                        // written — it is what hides the backup reminder.
+                        settingsRepository.setLastExportTimestamp(System.currentTimeMillis() / 1000L)
+                        onExported()
+                    } else {
+                        errorText = ExportFileWriter.WRITE_FAILED_MESSAGE
+                    }
                 }
 
                 val strength = remember(passphrase) { passphraseStrength(passphrase) }

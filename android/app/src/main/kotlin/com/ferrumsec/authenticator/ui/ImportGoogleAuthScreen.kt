@@ -2,6 +2,7 @@ package com.ferrumsec.authenticator.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -26,9 +27,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,8 +44,13 @@ import androidx.core.content.ContextCompat
 import com.ferrumsec.authenticator.FfiErrorMessages
 import com.ferrumsec.authenticator.ImportOutcome
 import com.ferrumsec.authenticator.ImportResultFormatting
+import com.ferrumsec.authenticator.ScannedCodeLedger
 import com.ferrumsec.authenticator.VaultRepository
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import uniffi.ferrum_ffi.FfiVaultException
 
 /**
@@ -57,10 +63,14 @@ import uniffi.ferrum_ffi.FfiVaultException
  * scans and shows "n of m" (via the batch's own `batchIndex`/`batchSize`) until the user taps
  * Done.
  *
- * A short cooldown after each successful scan ([SCAN_COOLDOWN_MILLIS]) stops the same still-framed
- * code from being decoded and imported a second time before the user moves the camera to the next
- * one — there is no dedicated "confirm this scan" tap, matching the continuous-scanning feel of
- * Add-by-QR, just paced instead of single-shot.
+ * There is no dedicated "confirm this scan" tap, matching the continuous-scanning feel of
+ * Add-by-QR — so the camera reports the same still-framed code many times a second, and
+ * [ScannedCodeLedger] is what turns that into "each distinct code is imported once": one import
+ * at a time, never the same code twice, and a short pause after a failed one.
+ *
+ * Threading: [CameraPreviewWithAnalysis] delivers each decoded string on the main thread. The
+ * import itself — a `core/ffi` call that parses the payload and rewrites the vault file — runs on
+ * [Dispatchers.IO]; the totals and status text are updated back on the main thread.
  */
 @Composable
 fun ImportGoogleAuthScreen(
@@ -81,6 +91,9 @@ fun ImportGoogleAuthScreen(
         ActivityResultContracts.RequestPermission(),
     ) { granted -> hasCameraPermission = granted }
 
+    val scope = rememberCoroutineScope()
+    val ledger = remember { ScannedCodeLedger() }
+
     var totalAdded by remember { mutableStateOf(0u) }
     var totalUpdated by remember { mutableStateOf(0u) }
     var totalSkipped by remember { mutableStateOf(0u) }
@@ -89,26 +102,40 @@ fun ImportGoogleAuthScreen(
     var progressLabel by remember { mutableStateOf<String?>(null) }
     var statusText by remember { mutableStateOf("Point the camera at a Google Authenticator export QR code") }
     var isError by remember { mutableStateOf(false) }
-    var cooldownUntilMillis by remember { mutableLongStateOf(0L) }
 
+    // Main thread. `raw` is seed-bearing: it goes to the one `core/ffi` call below and nowhere
+    // else — the ledger keeps a fingerprint of it, not the text (I2).
     fun handleDecoded(raw: String) {
-        val now = System.currentTimeMillis()
-        if (now < cooldownUntilMillis) return
-        try {
-            val result = vaultRepository.requireHandle().importGoogleMigration(raw)
-            totalAdded += result.report.added
-            totalUpdated += result.report.updated
-            totalSkipped += result.report.skipped
-            totalUnsupported += result.unsupported
-            scannedCodes += 1
-            progressLabel = ImportResultFormatting.batchProgressLabel(result.batchIndex, result.batchSize)
-            isError = false
-            statusText = "Scanned code $scannedCodes — point at the next one, or tap Done"
-            cooldownUntilMillis = now + SCAN_COOLDOWN_MILLIS
-        } catch (e: FfiVaultException) {
-            isError = true
-            statusText = FfiErrorMessages.forVaultError(e)
-            cooldownUntilMillis = now + SCAN_COOLDOWN_MILLIS
+        if (!ledger.tryBegin(raw, SystemClock.elapsedRealtime())) return
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    vaultRepository.requireHandle().importGoogleMigration(raw)
+                }
+                ledger.finishImported()
+                totalAdded += result.report.added
+                totalUpdated += result.report.updated
+                totalSkipped += result.report.skipped
+                totalUnsupported += result.unsupported
+                scannedCodes = ledger.importedCount
+                progressLabel = ImportResultFormatting.batchProgressLabel(result.batchIndex, result.batchSize)
+                isError = false
+                statusText = "Scanned code $scannedCodes — point at the next one, or tap Done"
+            } catch (e: FfiVaultException) {
+                ledger.finishFailed(SystemClock.elapsedRealtime())
+                isError = true
+                statusText = FfiErrorMessages.forVaultError(e)
+            } catch (e: CancellationException) {
+                // This screen went away mid-import (back, or the app locked). Nothing to update.
+                ledger.finishFailed(SystemClock.elapsedRealtime())
+                throw e
+            } catch (e: IllegalStateException) {
+                // The vault was closed underneath the import — auto-lock; the Lock screen is
+                // about to replace this screen. Not a parse failure, so not `forVaultError`.
+                ledger.finishFailed(SystemClock.elapsedRealtime())
+                isError = true
+                statusText = "Import was interrupted. Unlock and scan the code again."
+            }
         }
     }
 
@@ -210,5 +237,3 @@ private fun RunningStat(count: UInt, label: String) {
         Text(text = label, color = FerrumColors.TextSecondary, fontSize = 12.sp)
     }
 }
-
-private const val SCAN_COOLDOWN_MILLIS = 1_500L
