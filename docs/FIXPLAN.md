@@ -96,7 +96,9 @@ Samsung Galaxy A51
 - [ ] Two plain-text exports over the same file, the second after deleting an account: the file
       holds only the second list.
 - [ ] Tap Export, press Home during the spinner, return: locked.
-- [ ] Leave a picker open for more than five minutes: locked on return.
+- [ ] Leave a picker open for more than two minutes with Auto-lock on Immediately: locked on
+      return; under two minutes: not. (The grace is two minutes or the user's own auto-lock
+      delay, whichever is longer — `0195326`.)
 - [ ] The light theme: the import result cards, the onboarding chip, every icon.
 - [ ] The Google Authenticator import's scanner shows the viewfinder card and corner marks, and
       the marks can be seen over the camera image in the light theme (they are the dark-green
@@ -189,6 +191,212 @@ lock) are still in progress. New things these changes brought to light:
       not the erase screen. If iOS reports the wrapping key as missing after a mere
       re-enrolment, the new permanent-failure screen would appear wrongly.
 
+### Third review — the shells' evening changes (2026-12-11, `8e3b266..e2e3c63`)
+
+Two independent `security-invariant-reviewer` passes, read-only, one per shell. Neither found an
+invariant gate broken or a path that destroys a vault that can still be opened. Both found the
+new "this vault can't be opened — erase?" verdict too easy to reach. In progress the same evening.
+
+iOS (`8beeab7`, `eebb0a8`)
+
+- [x] *(`aa4a08f`: passcode first, verdict re-read on every return and inside the eraser)* The unopenable verdict is decided before the no-passcode check and never re-read: with the
+      device passcode switched off, the Lock screen may offer "Erase vault and start over" for a
+      vault that setting a passcode again might recover. Passcode first; re-read the verdict on
+      every return and before the confirmation; the eraser refuses with no passcode.
+- [x] *(`aa4a08f`: a "start over" offer, only when the vault file is definitely absent and an unlock failed for a reason that is not the user's own)* No vault file but key material present (an erase-and-restore onto the same iPhone): if the
+      Secure Enclave no longer honours the key, every unlock fails for ever with no way out, and
+      reinstalling does not clear the Keychain. Offer "start over" there — nothing is stored.
+- [x] *(`aa4a08f`)* A failed `unlock()` closes the session without going through `lock()`.
+- [ ] **(device)** Run `SecretHolderTests` and `VaultLockWipeTests` under the address sanitizer
+      (the 10-byte test cannot see a use-after-free without it); run the five device-only
+      file-protection tests on the iPhone; export with the Release build under "Immediately";
+      with a disposable vault, record what the Lock screen shows with the passcode off and on.
+- [x] *(owner, 2026-12-11: keep the newest, as now)* A second `otpauth://` link opened while
+      locked silently replaces a pending one, on both platforms. Confirm entry still shows what
+      is being added before anything is saved.
+- Notes: an erase removes every file whose name begins `vault.ferrumvault`, so a hand-made copy
+  beside the vault goes too; a link arriving after a timed auto-lock has run out in the
+  background is probably consumed and then dropped by the lock (fails closed).
+
+Android (`b930551` … `e2e3c63`)
+
+- [x] *(`f919f89`, `fc45fab`: present / absent / unknown readings, a fresh reading inside the eraser, re-read on foreground and by "Check again")* **Blocks a phone build.** `KEY_MISSING` is inferred from `KeyStore.containsAlias() == false`,
+      which the platform also returns when the Keystore merely failed to answer; an unreadable
+      prefs file reads as "no wrapped key"; the verdict is not re-read and the eraser trusts the
+      remembered one — so a Keystore hiccup at launch could end in the user erasing an intact
+      key. Needs a three-valued reading (present / absent / unknown), a fresh reading inside the
+      eraser, and a re-check on return, as iOS has.
+- [x] *(`f919f89`)* A wrapped key whose `commit()` failed stays in the in-memory prefs for the rest of the
+      process, so setup with a full disk can end with a vault under a key that exists only in RAM.
+- [x] *(`f919f89`, by reading the platform source only — recognised by the exact exception shape; never run on Android 11)* On Android 11 the removed-and-re-added screen lock still dead-ends: `getKey()` throws
+      `UnrecoverableKeyException` wrapping the invalidation, which is treated as a generic
+      failure. **No API 30 image has ever been run** — the minimum supported version is untested,
+      and stays so: the owner decided on 2026-12-11 that emulator testing is on Android 16 only
+      (the Samsung covers Android 13). The fix is by reading the platform source, with seam tests.
+- [x] *(`f919f89`)* Tests that would not fail if the claim broke: "the unlock path never creates a key"; the
+      erase guard against a stale verdict.
+- [x] *(`f919f89`: key material first; a key mismatch has its own text)* Erase order (vault file first) leaves a worse interrupted state than iOS's (key first);
+      one text serves all three reasons, and is untrue for a key mismatch.
+- [x] *(owner, 2026-12-11: accepted — the offer stands, and the screen must say truthfully that
+      the key no longer opens this vault or the file is damaged)* **(decision)** The core reports a damaged vault file and a wrong key alike as `Tampered`,
+      so a bit-flipped file is offered for erase on both platforms, while this plan says a
+      corrupt file is "try again" for ever. A damaged ciphertext can never be opened by any
+      build, so the offer is right; the hazard is a future reader regression looking the same.
+      Accept and document, or have the core tell the two apart?
+
+Core (`6c7c7d7`, `13577f5`, `5300249`, `c4fd747`) — a third reviewer, with reproductions. No path
+found that loses, corrupts or leaks the vault file; the atomic write, merge rules, concurrency,
+cryptography and error texts were found sound. In progress the same evening.
+
+- [x] *(`d90152c`: wiped in place, key bytes in one never-moved heap allocation, a test that observes the bytes)* **Blocks the push.** `lock()` leaves the vault key in the handle: `drop(guard.take())`
+      moves the state out, so the wipe-on-drop cleans the moved copy and the 32 key bytes stay
+      inside the mutex, never to be overwritten. Seeds (heap strings) are wiped. The tests that
+      claimed otherwise infer the wipe from the drop. Needs an explicit in-place wipe, an audit of
+      every move of an inline key, and a test that looks at the bytes.
+- [x] *(`d90152c`: the merge is linear; the longest hold of the mutex is now one save of the vault, about 0.16 s at 5,000 accounts on this Mac)* A crafted import inside the limits (5,000 accounts, long shared secret and issuer) holds
+      the vault mutex for seconds: the merge scans linearly per incoming entry. `lock()` waits on
+      the same mutex, so the key outlives the shell's lock by that long. Make the merge linear.
+- [x] *(`d90152c`)* The read-back before a save compares the number of entries, not their content.
+- [x] *(`d90152c`)* An export gets no read-back; a `.ferrumvault` import adds entries without validating them
+      (`digits` 0, `period` 0, a non-Base32 secret, an `updated_at` in the far future).
+- [x] *(`d90152c`)* The Google migration importer decodes every record before it counts them (589 MiB of heap
+      for a 7.6 MiB link; reachable only from the camera today).
+- [x] *(owner, 2026-12-11: keep them, capped at 64 KiB per account; done `d90152c`, `FORMAT.md` §6 rule 7)* **(decision)** A `.ferrumvault` import keeps each entry's unknown fields (`FORMAT.md` §7).
+      One imported account carrying megabytes of them bloats the device file, slows every save
+      and makes the next backup fail until that account is deleted. Keep, cap per entry, or drop?
+- [x] *(owner, 2026-12-11: refuse an unknown `schema`; done `d90152c`, `FORMAT.md` §3)* **(decision)** The payload's `schema` number is read unchecked and rewritten as 1, so no
+      later version can use it to stop this reader. Refuse an unknown `schema`, as an unknown
+      `version` is refused?
+- Smaller: a skipped record's name can close its own quotes and imitate a second row; `FORMAT.md`
+  does not mention that an Argon2id memory below 8 × lanes is refused; a device file with the
+  same id live and tombstoned opens and saves the contradiction; several tests would not fail
+  if their claim broke (the normalised-passphrase buffer, `sync_all`).
+
+Both
+
+- [ ] *(bindings regenerated in `d4326b8` and `60a9ce8`; open until the suites have run against libraries built from the final core)* Whatever is installed on a phone must be built from a commit where the generated bindings
+      and the native library agree, with the cargo step really run: the Android results of
+      `b930551` … `e2e3c63` were all taken against the library built at 14:44, three core commits
+      old. The full instrumented suite has to be re-run against a freshly built library.
+
+### Second pass of the third review (2026-12-11, late evening)
+
+iOS, `eebb0a8..d4326b8`: the three findings are closed and no shell defect was found that should
+keep the build off the phone. Checked and found sound: passcode-first, the re-reads, the "start
+over" guards (the eraser alone is sufficient there), `lock()` as the only place the vault stops
+being open, every await for late results, silence on `Locked`. Left for the owner or the phone:
+
+- [ ] **(device)** The Lock screen still starts an unlock whenever it appears, including at
+      resign-active under "Immediately", when no prompt can show. Failures are now classified by
+      error domain and code; if iOS reports that moment in a shape not on the list, the user
+      returns to "Ferrum couldn't open your vault. Try again.", and someone with no accounts yet
+      also sees the "start over" offer after merely leaving the app. No data is at risk. Check:
+      under "Immediately", leave from the code list and return; leave with the prompt up and
+      return — one glance unlocks, no stray message.
+- [ ] `refreshEntries`, `hasChangedSince` and `findDuplicate` use `try?`: correct while `Locked`
+      is the only error the core can give there, silent if it ever gains another.
+- [ ] A "key rejected" erase cannot be re-proved by the eraser's own reading (the facts look
+      openable), so it rests on the session's proof and the file-identity check. A key that is
+      present but permanently refused beside a vault file stays "try again"; the way out is
+      delete, reinstall, start over.
+- Note: the generated `lock()` is `try!`, so a panic inside the core's lock would crash the app
+  (fails closed). The classification table is tested against Apple's documented codes, not
+  against what a phone returns.
+
+Android, `e2e3c63..60a9ce8`: nothing blocks the phone build; findings B, C and D are closed as far
+as reading can show, and nothing added can reach an erase. All 30 UniFFI checksums in the packaged
+library match the committed bindings. Every Android 11 claim rests on AOSP source and fakes.
+
+- [ ] A new handle can open the vault while the old one is still saving: after a lock during a
+      large import's merge-and-save, an unlock builds a new handle without waiting for the old
+      session's wipe, reads the pre-import file, and its next save overwrites the import (or the
+      reverse). Realistic only for the largest imports. An open must wait for the previous
+      session's wipe. (In progress, with an upgrade rehearsal on the emulator.)
+- [ ] Dead ends of the new strictness, none of which can erase: an interrupted first setup
+      leaves a partial wrapped-key file that reads "unknown" for ever, so setup refuses for ever
+      (no vault at stake; in progress); a corrupt wrapped-key file beside a vault reads
+      "couldn't check… try again" for ever with no erase offered (left: it needs a new route to
+      the verdict and another review).
+- [ ] `checkSeedHandling` is a tripwire, not a guarantee: `ui/FerrumApp.kt` handles the raw
+      record through `.ffi` without being on its list, and `print(`, `Logger`,
+      `onSaveInstanceState` and exception messages are not checked.
+- [ ] The Android 11 invalidation test builds its exception from the same constant the code
+      compares, so it cannot detect a different platform text; on Android 11 "Set a screen
+      lock… then open Ferrum again" is shown over a key that is already lost.
+- Still open from the first pass: a save-picker result after Activity re-creation returns
+  silently and leaves an empty file.
+
+Core, `d90152c`: **nothing blocks a push.** Every earlier finding is closed, checked by
+reproduction — with an allocator that scans each heap block as it is freed, the key is not in the
+handle before or after `lock()`, exactly one 32-byte block holds it before and none after, and no
+block was freed still holding a key or a seed across open, add, code, save, import, lock, drop,
+failed open and export; the linear merge agrees with the rules of §6 on 300,000 random cases and
+takes 12 ms where it took 2.6 s; a vault filled from every importer fixture and edge value came
+back whole from its own backup; a wrong `schema` cannot strand a vault and never reaches the erase
+verdict. To settle **before the format freezes** (one more core batch):
+
+- [ ] **(decision)** One import can still make the vault unexportable through a *known* field:
+      `issuer`, `account` and `note` are not bounded (`FORMAT.md` §6), so one account with a
+      6 MB note — from a `.ferrumvault` or, with no passphrase, an Aegis file — takes the device
+      file past 8 MiB and `export_to_passphrase` then refuses. Bound text fields at every way in
+      (import, add, edit), or accept it?
+- [ ] An HOTP entry with no counter works on the device (a missing counter is 0) but is skipped
+      by this build's own `.ferrumvault` import. Not reachable today (neither shell builds such a
+      draft). Read a missing counter as 0, as rule 6 already reads a missing period as 30. More
+      generally the export mirrors only rule 7, not rule 6's four checks, and a rejected entry
+      reaches the screen in the same "skipped" count as a duplicate.
+- [ ] `FORMAT.md` §3b (duplicate ids in a device file) says things the code does not do: an id
+      three times with secrets s1, s2, s2 keeps both s2 entries; the same id and secret with
+      different `digits` drops one; a re-identified entry can then merge with a later entry that
+      really has that id. Not reachable from this writer. Make the code and the text agree.
+- [ ] §6 rule 7's size is ambiguous for a repeated member name ("as it is in the imported file"
+      against last-occurrence-wins in the code); 2,800 small numbers count as over 64 KiB because
+      every number counts as 24 bytes; a later version's backup restored here loses a whole
+      over-cap account rather than its extra fields. Confirm and word precisely.
+- Notes: `chacha20` leaves the per-nonce XChaCha subkey on the dead stack after a seal or open
+  (the key itself is not there) — add to the README's list; a skipped record's name can still
+  imitate a second row with look-alike quote characters (U+02BA, U+05F4, U+3003, …); the lock
+  test checks the known pointers and would not notice a second inline copy of the key added
+  later; a `schema` of 2⁶⁴ or more is reported as 0; a future-dated backup re-imported counts as
+  "updated" each time until its date passes.
+
+### Left open by the evening's fixes (2026-12-11)
+
+- [ ] **Android 11 has never been run.** The owner decided to test on the Android 16 emulator
+      only. Everything specific to API 30 — the invalidation recognised by an exact exception
+      shape and message, the throwaway-key probe that makes "the key is absent" believable, the
+      assumption that preferences live at `shared_prefs/<name>.xml` — rests on reading AOSP 11.
+- [ ] A `.ferrumvault` import reports skipped entries only as a count: the core knows each one's
+      position, name and reason, but `FfiMergeReport` carries three numbers. Showing the rows
+      needs an addition to the interface. Four exported doc comments also say less than is now
+      true and wait for that regeneration.
+- [ ] A blank account name is importable (third-party importers and `update_entry` can already
+      produce one), but such an account does not survive the plain `otpauth://` list export.
+- [ ] An entry carrying more than 64 KiB of unknown data on the device (only a later version
+      could write one) is kept on every save and makes `export_to_passphrase` refuse.
+- [ ] Both shells: the mutex a lock waits on is held for one whole save — linear in the vault's
+      size, with no constant bound, because the on-device vault has no size limit by decision.
+      Android therefore ends the session at once and lets the wipe finish on its own thread
+      (the main thread waits at most 50 ms); iOS calls it on the main actor.
+- [ ] Android: an import caught in its merge when the lock lands stands in the file, but its
+      result card is discarded — after unlocking the accounts are there with nothing said.
+      Delete and Show QR still call the handle on the main thread.
+- [ ] iOS: "restored iPhone, unlock works, empty vault" cannot be told from "new user, no
+      accounts yet"; a this-device-only Keychain marker written with the first save would do
+      it. The plain-text imports still parse on the main actor.
+- [ ] Screens assembled without a design in the Quar file: the iOS "start over" offer, the
+      Android unknown-state and "Check again" texts, one-line failure messages on the Android
+      code list (reorder) and Confirm entry (save).
+- [ ] A skipped record's name in Hebrew or Arabic letters still reorders the neutral text
+      beside it in an import report; the fix is a bidi isolate where the shells render the row.
+- [ ] **(device)** iPhone, with this build: ten Face ID unlocks in a row under "Immediately"
+      (the new "a lock overtakes an unlock" rule must never misfire); export and import stay
+      responsive; the five file-protection tests and the Keychain probe
+      (`run-keychain-probe-on-iphone.sh`); with a disposable vault, the passcode off and on.
+- [ ] **(device)** Samsung, with this build: the existing vault unlocks after the upgrade; bars
+      and insets in both themes; the keyboard does not cover fields or buttons; Back leaves each
+      screen once; both scanners; export asks every time; the two-minute picker grace.
+
 ### New findings
 
 Core
@@ -196,17 +404,19 @@ Core
       (`core/ffi/src/vault_handle.rs:420`, `path.exists()`), so any metadata error opens an empty
       vault and the next save replaces the real one, atomically and verified. Low likelihood (no
       realistic trigger identified), total loss. Treat only "not found" as a fresh vault.
-- [ ] **Two live handles on one path lose each other's saves** (`vault_handle.rs:226-232,
+- [ ] *(the reproduced case is closed by the core's `lock()`, `5300249`, once the shells call it
+      before opening a new handle; two handles open at once on one path still overwrite each
+      other — pinned as an open defect by a test)* **Two live handles on one path lose each other's saves** (`vault_handle.rs:226-232,
       339-346`): an import still running on the handle from before a lock writes its result
       over what the handle opened by the next unlock has since saved, or the reverse, with no
       error. Reproduced. The realistic window is a lock and unlock during an in-flight import,
       which Android can do (imports run off the main thread). One live state per path, or refuse
       a stale write.
-- [ ] A `.ferrumvault` import merges entries without validating them (`core/vault/src/lib.rs:
+- [x] *(`d90152c`)* A `.ferrumvault` import merges entries without validating them (`core/vault/src/lib.rs:
       146-187`, `vault_handle.rs:861-866`): `digits: 0`, `period: 0` or `u64::MAX`, an empty or
       non-Base32 secret all import as "added", then fail forever; `next_code` overflows on the
       huge period (`:745`). `add_entry` trusts its draft the same way.
-- [ ] A plain list with CR-only line endings imports one account — with one line's secret and
+- [x] *(`6c7c7d7`: now one bad line with a fixed reason; the residue is listed above)* A plain list with CR-only line endings imports one account — with one line's secret and
       another's issuer — and silently drops the rest (`import/src/plain_list.rs:51`,
       `uri/src/lib.rs:165`). Same for the Ente importer.
 - [x] *(fixed with the tombstone decision, `13577f5`)* A backup taken before a delete cannot bring the deleted entry back: the import reports
@@ -256,7 +466,7 @@ iOS
 - [x] *(fixed, `8beeab7`: every export authenticates)* Re-authentication for export happens once, when the screen opens; after that "Export
       encrypted file" can be tapped any number of times, including by whoever picks up the
       phone inside a 1- or 5-minute auto-lock window (`Export/ExportView.swift:75, 285-308`).
-- [ ] Error wording: cancelling Face ID on Delete, Show QR or Export says "Ferrum couldn't open
+- [x] *(`d4326b8`)* Error wording: cancelling Face ID on Delete, Show QR or Export says "Ferrum couldn't open
       your vault (Authentication canceled.)" (`Vault/VaultSession.swift:77-98, 116-121`); a save
       that fails says a file could not be *read* (`Vault/VaultFileErrorMessage.swift:63-70`).
 - [ ] A malformed `otpauth://` link opened while the code list is showing produces its alert
@@ -267,14 +477,14 @@ iOS
 - [x] *(done, `8beeab7`)* **(decided: switch both off)** The app will be offered on Apple-silicon Macs and Vision Pro unless
       `SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD` / `SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD` are
       switched off; lock, cover and capture behaviour there is unreviewed.
-- [ ] Smaller: the plain-list editor does not turn autocorrection off; the export passphrase
-      fields are not cleared after a successful export; the licences screen lists direct crates
+- [ ] Smaller (the plain-list editor's autocorrection and the uncleared export passphrase
+      fields are fixed, `eebb0a8`): the licences screen lists direct crates
       only and shows no licence texts; a Release build links whatever core library is on disk,
       with no freshness check; `QRScannerView.swift:68-70` is the build's one compiler warning;
       `ASSETCATALOG_COMPILER_APPICON_NAME` is set twice per configuration.
 
 Android
-- [ ] **A real vault error crashes the app** on two paths that have no `catch`: saving a
+- [x] *(`60a9ce8`: every call into the handle is inside a catch; the plain-text export was a third)* **A real vault error crashes the app** on two paths that have no `catch`: saving a
       reorder (`ui/CodeListScreen.kt:266-274`) and the plain-list import
       (`ui/ImportPlainListScreen.kt:63-73`). A failed `addEntry` on Confirm entry is swallowed
       with no message, so Save appears to do nothing (`ui/FerrumApp.kt:351-358`).
@@ -291,20 +501,23 @@ Android
       default back camera, unguarded); three `startActivity` calls have no guard for a missing
       handler; "Allow in Settings" only re-requests the permission, which does nothing once the
       denial is permanent.
-- [ ] Build: `core/Cargo.toml` (which holds the release profile) is not an input of the
-      cargo-ndk task, so a profile-only change leaves the old library packaged; no Gradle
-      dependency verification or wrapper checksum; no release signing config. **(Decided: release ships
-      64-bit ARM only; no 32-bit ARM build.)**
+- [ ] Build: no Gradle dependency verification; no release signing config; AGP cannot strip
+      the native libraries because its default NDK is not installed, so they ship as built.
+      (Done in `2914767`: the Cargo manifests are inputs of the cargo-ndk task, the wrapper's
+      SHA-256 is pinned, and release ships 64-bit ARM only.)
 - [ ] Confirm entry still navigates twice on Save or Cancel (`ui/FerrumApp.kt:329-334`); it
       ends on the code list either way.
-- [ ] The Lock screen tells a user with no screen lock to set one and come back, which cannot
+- [x] *(`b930551`: that message is now shown only while the key is intact)* The Lock screen tells a user with no screen lock to set one and come back, which cannot
       work once a vault exists (`ui/LockScreen.kt:136-137`) — part of the Keystore dead end.
 
 ## Deferred
 
 ### Android `targetSdk` 36 — its own change
 
-- [ ] Raise `compileSdk`/`targetSdk` from 34 to 36. Google Play has required API 36 for new apps
+- [x] *(`2914767`: compileSdk/targetSdk 36, AGP 8.10.1, Gradle 8.11.1, CameraX 1.4.2, 16 KB-aligned
+      libraries, edge-to-edge insets on every Android version; checked on an Android 16 emulator by
+      layout bounds. Still owed: the look of it on the Samsung, and a 16 KB-page device or image)*
+      Raise `compileSdk`/`targetSdk` from 34 to 36. Google Play has required API 36 for new apps
       since 31 August 2026 (PRD, "Platform and non-functional requirements"), so this blocks Play
       submission. It needs the API 36 SDK platform installed, an Android Gradle Plugin version that
       supports it, and a UI regression pass on a real device — edge-to-edge layout and back
@@ -314,7 +527,7 @@ Android
 ### Security gaps — next batch
 
 Core
-- [ ] *(core done `6c7c7d7`, iOS shell done `8beeab7`, Android shell in review)* **No input bounds** (the PRD's T-07 mitigation lists "size and count limits"). Argon2id
+- [x] *(core `6c7c7d7`, iOS shell `8beeab7`, Android shell `93f8d91`)* **No input bounds** (the PRD's T-07 mitigation lists "size and count limits"). Argon2id
       memory/iteration/lane counts are read from an import file's slot with no ceiling or floor
       (`core/vault/src/lib.rs:200`): a huge `m_kib` exhausts memory until the OS kills the app,
       a huge `t` never finishes. Measured in the second review: a 419-byte file made the
@@ -325,7 +538,7 @@ Core
       with `Data(contentsOf:)` (`Import/FerrumVaultImportView.swift:139`, `CxfImportView.swift:150`,
       `ThirdPartyImportView.swift:236, 383`), Android with `readBytes()`/`readText()`
       (`ui/ImportScreen.kt:121, 154`, `ui/ImportOtherAppsScreen.kt:102`).
-- [ ] **Seeds are not wiped on lock**, contrary to the PRD ("The core wipes seeds and key
+- [x] *(core `5300249` and `d90152c`, iOS `eebb0a8` and `d4326b8`, Android `e2e3c63` and `60a9ce8`: an explicit `lock()` that overwrites the key and every seed in place, called by both shells; what cannot be wiped is listed in `core/README.md`, "Secrets in memory")* **Seeds are not wiped on lock**, contrary to the PRD ("The core wipes seeds and key
       material on lock"). Only `crypto::VaultKey`/`DerivedKey` zeroize. Not wiped: `Entry.secret`
       strings, decrypted payload buffers in `vault`, decoded secret bytes in
       `core/ffi/src/codegen.rs:120`, the key copies made at the FFI boundary
@@ -347,7 +560,7 @@ Core
       survive. Unknown top-level fields are also outside the authenticated header, and the
       payload's `schema` number is never checked. Either carry them through or narrow the spec —
       before the first release freezes it for real.
-- [ ] **Raw parser text reaches the screen.** Import result rows show the core's error strings
+- [x] *(core `c4fd747`: every error and reason is a fixed text; iOS `d4326b8`: no message is built from an error object's description)* **Raw parser text reaches the screen.** Import result rows show the core's error strings
       verbatim (`core/import/src/plain_list.rs:89-92`, `core/uri/src/lib.rs:90-116`; iOS
       `Import/ImportSummaryText.swift:42-44, 75-77`; Android `ImportResultFormatting.kt:26, 34`),
       and a pasted line shaped `SECRET:label` is echoed back as the "scheme". Replace with
@@ -358,7 +571,7 @@ Core
       and pull the bindgen toolchain (including an unmaintained `basic-toml`) into its dependency
       tree; the release profile has no overflow checks or LTO; `crypto::
       wrap_key_with_passphrase_params` is a public weak-parameter escape hatch used only by tests.
-- [ ] **Exports get no read-back check.** The on-device file is re-opened before it is written
+- [x] *(`d90152c`)* **Exports get no read-back check.** The on-device file is re-opened before it is written
       (round 1), but `export_to_passphrase` hands back whatever `seal_vault_for_export` produced.
       Re-open the sealed bytes with the export key inside that function (no key derivation needed)
       so a future seal-path bug can't yield a backup that only fails when it is restored.
@@ -377,11 +590,11 @@ Core
       metadata also says `MIT OR Apache-2.0` while the repo and store listing say MIT.
 
 iOS
-- [ ] Export and `.ferrumvault` import run Argon2id and whole-file reads on the main actor
+- [x] *(`d4326b8`: both run off the main actor; the plain-text imports still parse on it)* Export and `.ferrumvault` import run Argon2id and whole-file reads on the main actor
       (`Export/ExportView.swift:292-307`, `Import/FerrumVaultImportView.swift:139-140`) — the UI
       freezes, the spinner never renders, and a resign-active during the stall can't raise the
       privacy cover.
-- [ ] A lock that lands during an in-flight unlock isn't sticky: nothing after the `await` in
+- [x] *(`d4326b8`: a lock that overtakes an unlock ends it)* A lock that lands during an in-flight unlock isn't sticky: nothing after the `await` in
       `VaultSession.unlock` (`Vault/VaultSession.swift:148-164`) checks whether `lock()` ran.
 - [x] *(done, `8beeab7`)* **(decided: 2 minutes)** Round 1 excuses a resign-active caused by the app's own prompt for up to 300
       seconds while the prompt is on screen (`AutoLockController.maximumPromptSuppression`). A
@@ -405,18 +618,20 @@ iOS
       (`:264-270, 367-372`), after which the user only ever sees "authentication cancelled".
 - [ ] Third-party keyboards are allowed on the seed-entry fields
       (`AddAccount/ManualEntryView.swift:41-45`, `Import/PlainListImportView.swift:50-57`).
-- [ ] Seed-bearing buffers kept longer than needed: every raw migration payload for the life of
+- [x] *(`eebb0a8`; the held link stays across a lock by the owner's decision)* Seed-bearing buffers kept longer than needed: every raw migration payload for the life of
       the screen (`Import/GoogleMigrationImportView.swift:48, 198`), the plaintext export until
       the save sheet completes (`Export/PlainTextExportView.swift:86, 236-258`), and a pending
       deep-link draft across a lock (`DeepLink/DeepLinkCoordinator.swift:44`).
-- [ ] The vault directory gets only the default file-protection class
+- [x] *(`eebb0a8`: `.complete` on the directory, the vault file and the temp file, by attribute.
+      **(device)**: five tests assert it only on a real iPhone and have not run there yet)* The vault directory gets only the default file-protection class
       (`Vault/VaultPaths.swift:56-58`); `.complete` costs nothing here.
 - [ ] Submission paperwork: dangling `NextCodePreview` build-file references remain in
       `project.pbxproj`. (`ITSAppUsesNonExemptEncryption` = NO is now in `Info.plist`, `8beeab7`
       — the owner's declaration.)
 
 Android
-- [ ] **A missing or invalidated Keystore key gives a permanent "Unlock failed" with no way out**
+- [x] *(Android `b930551`, iOS `8beeab7`; seen live on both emulators, not on a phone — it cannot
+      be provoked on a phone in real use without destroying its key)* **A missing or invalidated Keystore key gives a permanent "Unlock failed" with no way out**
       (`VaultKeyStore.kt:550-555`, `ui/LockScreen.kt:93-94`): a fresh key is silently generated
       when the alias is gone, and removing then re-adding the screen lock invalidates the key for
       good. With no `dataExtractionRules`/`fullBackupContent` (`AndroidManifest.xml:26`), a
@@ -429,18 +644,18 @@ Android
 - [ ] A copied code is not cleared from the clipboard once the user leaves the app on Android 10+
       (`ClipboardHelper.kt:49-61` reads the clipboard to compare first, and the platform returns
       null to an unfocused app). Matters most for HOTP codes.
-- [ ] The secret field and the pasted-list field use an ordinary learning keyboard
+- [x] *(`e2e3c63`: password-type keyboard, auto-correct off, on those and the passphrase fields)* The secret field and the pasted-list field use an ordinary learning keyboard
       (`ui/ManualEntryScreen.kt:117-121`, `ui/ImportPlainListScreen.kt:104-117`).
 - [ ] With a 1- or 5-minute setting the open vault stays in memory for as long as the process is
       backgrounded (the timeout is only evaluated at the next foreground), and under "Immediately"
       a round trip shorter than about 700 ms doesn't lock at all (`AutoLockPolicy.kt`).
-- [ ] **(decided: 2 minutes)** Round 1 keeps the vault open behind one of the app's own document pickers
+- [x] *(`0195326`: two minutes, or the user's own auto-lock delay if that is longer)* **(decided: 2 minutes)** Round 1 keeps the vault open behind one of the app's own document pickers
       for up to five minutes under every auto-lock setting
       (`AutoLockPolicy.OWN_PICKER_GRACE_MILLIS`). Android gives the app no signal for "Home was
       pressed while the picker was on top", so unlike iOS the grace cannot be cut short by
       really leaving: Export → picker → Home → reopen within five minutes → Back lands in the
       unlocked app. Shorten it (it is the same question as iOS's 300-second prompt exemption)?
-- [ ] Some screens that work on the vault in the background catch only `FfiVaultException`
+- [x] *(`60a9ce8`: "not open" is `Locked` everywhere)* Some screens that work on the vault in the background catch only `FfiVaultException`
       (`ui/EntryDetailScreen.kt`, `ui/ExportScreen.kt`, `ui/FerrumApp.kt`;
       `ui/PlaintextExportScreen.kt` catches nothing), so a vault closed under them (a lock
       landing mid-operation) is an uncaught exception. The import screens now handle it.

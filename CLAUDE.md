@@ -7,18 +7,25 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Sprints S0–S6 are done and the app is feature-complete on both platforms. Still open: S7's
 fuzz gate (24 CPU-hours **per target**, on the final code, with the Mac to itself — see the
 `fuzz-gate-machine-contention` memory) and S8 (release). A whole-app code and security review on
-2026-12-11 found the app **not yet store-ready**; `docs/FIXPLAN.md` tracks what it found. Round 1,
-the release blockers, was fixed the same day, but its lock, cover and scanning fixes are **not
-yet confirmed on the real phones** — the checklist is in that file — and a long list of deferred
-security and correctness items is still open. A second whole-app review of the fixed code, the
-same day, found no new blocker and could not defeat any round-1 fix; what it did find, and what
-now stands between the app and a store release, is in that file's "Second review" section. Read
-it before starting any fix work, and tick items off there as they land. The repo has:
+2026-12-11 found the app **not yet store-ready**; `docs/FIXPLAN.md` tracks what it found and
+everything since. Round 1, the release blockers, was fixed the same day. A second whole-app
+review found no new blocker and could not defeat any round-1 fix. That evening the owner's
+decisions were built — an unopenable vault says so and can be erased, the format's last
+pre-release decisions, Android `targetSdk` 36, and an explicit `lock()` in the core that both
+shells call — and a third review (one reviewer per layer, with a second pass over the fixes)
+went through all of it; its findings are in that file too. The iPhone's round-1 checks are
+confirmed; the Samsung's are not all, the evening's changes have device checks of their own, and
+**Android 11, the minimum supported version, has never been run** (emulator testing is on
+Android 16 only, by the owner's decision). A long list of deferred items is still open. Read the
+fix plan before starting any fix work, and tick items off there as they land. The repo has:
 
 - `core/` — the Cargo workspace: the `otp`, `uri`, `vault`, `crypto`, `import` crates and the `ffi`
   crate (UniFFI, proc-macro "library mode", no `.udl`). Build: `cd core && cargo build`. Test:
   `cargo test --workspace`. Lint: `cargo clippy --workspace --all-targets`. Regenerate bindings:
-  `core/generate-bindings.sh`. See `core/README.md`, including the iOS linking recipe (direct
+  `core/generate-bindings.sh` — a change to the exported surface, **including an exported doc
+  comment** (it is part of UniFFI's checksum), must land together with regenerated bindings and
+  shells that compile against them, and anything installed on a phone must take its bindings and
+  its native library from the same core commit. See `core/README.md`, including the iOS linking recipe (direct
   static-lib link, not an XCFramework yet). Fuzz targets live in `core/fuzz/`; on this machine build
   them with `--sanitizer none` (see the `asan-macos-fuzz-crash` memory).
 - `ios/FerrumAuthenticator/` — the SwiftUI app and its XCTest target. The Debug configuration links
@@ -30,7 +37,8 @@ it before starting any fix work, and tick items off there as they land. The repo
   `xcodebuild-test-sandbox-limitation` memory) — ask the user to run it themselves rather than
   retrying it here.
 - `android/` — the Compose app (`minSdk` 30) and its instrumented tests, run against a real emulator
-  (AVD `ferrum_test`, API 34, `google_apis/x86_64`). `core/ffi` cross-compiles via `cargo-ndk` as a
+  (AVD `ferrum_api36`, API 36, `google_apis/x86_64`; the older API 34 AVD `ferrum_test` was
+  deleted on 2026-12-11 to free disk space). `core/ffi` cross-compiles via `cargo-ndk` as a
   Gradle task, **in release profile** (`./gradlew build` reproduces the `.so` from Rust source). See
   `android/README.md`. **Never run a `connected…AndroidTest` Gradle task, or any instrumented
   test, with a real phone attached** — it uninstalls the app and deletes that phone's vault; pin
@@ -126,7 +134,10 @@ explicit decision, not a quiet workaround:
 - **Only reviewed primitives, fixed parameters.** Argon2id (64 MiB, 3 passes, 4 lanes per RFC 9106),
   XChaCha20-Poly1305. No custom crypto schemes.
 - **The vault key is hardware-backed** (Secure Enclave / Android Keystore+StrongBox) and released
-  only after user authentication; both core and shell wipe it on lock. It is never written into an
+  only after user authentication; both core and shell wipe it on lock. Locking goes through one
+  place per shell (`VaultSession.lock()` on iOS, `AppViewModel.lockVault()` on Android), which
+  calls the core's `VaultHandle.lock()`; don't add a second way for the vault to stop being open,
+  and check any result awaited from the vault against the session it started in before using it. It is never written into an
   export, not even wrapped: every `.ferrumvault` export is sealed under its own fresh random key
   (decided 2026-12-11, `FORMAT.md` §10).
 - **No telemetry, no third-party SDKs, no analytics/crash SDKs, no ads.**
@@ -138,6 +149,9 @@ explicit decision, not a quiet workaround:
   app doesn't recognise in a **third-party import** (CXF, Aegis, 2FAS, Proton, …) are dropped, never
   kept in `Entry::ext` (decided 2026-12-11) — a kept key named like one of Ferrum's own entry
   fields made the saved vault impossible to reopen.
+- **The "this vault can't be opened — erase?" verdict needs positive evidence, read at that
+  moment.** A key store or file that failed to answer is "unknown", never "absent"; unknown
+  means "try again"; and the eraser takes its own fresh reading instead of trusting the screen.
 - **A save must never be able to destroy the vault.** There are no OS backups by design, so the
   vault file is the only copy: writes are atomic (temp file, fsync, rename) and the core reads back
   what it sealed before it writes. Don't replace either with something simpler.
