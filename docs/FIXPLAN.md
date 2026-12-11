@@ -162,10 +162,37 @@ Decided, to be implemented:
   Quar version 56; the store images are regenerated).
 - The fuzz gate starts **when the owner says** the Mac can be left alone for a day.
 
+### After the fixes of 2026-12-11 (evening)
+
+Core `6c7c7d7` and `13577f5`, iOS `8beeab7`; the Android half and a third core batch (wipe on
+lock) are still in progress. New things these changes brought to light:
+
+- [ ] A vault with more than 5,000 live accounts, or one that would seal to more than 8 MiB,
+      can no longer be exported as `.ferrumvault` (the writer refuses what its own reader would
+      refuse). Nothing stops a vault growing that large, and the shells show their generic
+      "contents don't look right" text for it.
+- [ ] The shells' own passphrase pre-checks count differently from the core: iOS counts
+      grapheme clusters, Android UTF-16 units, the core NFC code points. The core is the
+      enforced floor; the shells should ask `passphraseStrength` instead of counting.
+- [ ] A link with a percent-encoded `Issuer%3Aaccount` label and no `issuer` parameter now
+      imports as account "Issuer:account" with no issuer, and a label written as
+      `Issuer:%20account` keeps its leading space — the price of an exact round trip. Parameter
+      names are case-sensitive: `Digits=8` is ignored. No real-world QR corpus was checked.
+- [ ] A plain list with CR-only line endings is now one bad line with a fixed reason instead of
+      one mangled account; the accounts in it are still not imported.
+- [ ] iOS: a set-up phone whose vault file is gone but whose keys still work unlocks into an
+      empty list without a word; a corrupt (not key-rejected) vault file is "try again" for
+      ever, by design, because a later build might read it. The new Lock-screen and onboarding
+      layouts were assembled from existing elements — there is no design for them in the Quar
+      file — and have not been seen by a designer.
+- [ ] iOS **(device)**: after re-enrolling Face ID the app must show "enrolled Face ID changed",
+      not the erase screen. If iOS reports the wrapping key as missing after a mere
+      re-enrolment, the new permanent-failure screen would appear wrongly.
+
 ### New findings
 
 Core
-- [ ] **`VaultHandle::new` treats "cannot stat the file" as "no vault yet"**
+- [x] *(fixed, `6c7c7d7`)* **`VaultHandle::new` treats "cannot stat the file" as "no vault yet"**
       (`core/ffi/src/vault_handle.rs:420`, `path.exists()`), so any metadata error opens an empty
       vault and the next save replaces the real one, atomically and verified. Low likelihood (no
       realistic trigger identified), total loss. Treat only "not found" as a fresh vault.
@@ -182,7 +209,7 @@ Core
 - [ ] A plain list with CR-only line endings imports one account — with one line's secret and
       another's issuer — and silently drops the rest (`import/src/plain_list.rs:51`,
       `uri/src/lib.rs:165`). Same for the Ente importer.
-- [ ] A backup taken before a delete cannot bring the deleted entry back: the import reports
+- [x] *(fixed with the tombstone decision, `13577f5`)* A backup taken before a delete cannot bring the deleted entry back: the import reports
       "skipped" and shows nothing, because the local tombstone is newer. Part of the tombstone
       decision.
 - [ ] `has_changed_since` misses entries gained through a `.ferrumvault` import (they keep their
@@ -191,16 +218,15 @@ Core
       non-canonical secret string does not match its canonical form (`vault/src/lib.rs:529-531`).
 - [ ] The HOTP counter wraps at `u64::MAX` (`otp/src/lib.rs:169`) and an id-matched import with
       a newer timestamp can move it backwards (`vault/src/lib.rs:588-590`).
-- [ ] **(decided: NFC)** The export passphrase's byte encoding is neither specified nor normalised
+- [x] *(done, `13577f5`; `FORMAT.md` §4a)* **(decided: NFC)** The export passphrase's byte encoding is neither specified nor normalised
       (`crypto/src/lib.rs:201`; `FORMAT.md` §4a): a passphrase with an accented character typed
       composed on one platform and decomposed on the other fails as a wrong passphrase. Decide
       (raw UTF-8 as typed, or NFC) and write it into §4a before the first release.
 - [ ] Fuzzing never reaches a decrypted payload (`fuzz_targets/vault_open.rs` uses a fixed key,
       so every input stops at the AEAD) and the `core/fuzz` corpus is git-ignored although the
       PRD asks for one in the repository. Add a target that seals fuzzer bytes as the payload.
-- [ ] Release builds of the core are not run with `--locked`. `core/README.md` still lists every
-      crate as a stub; `FORMAT.md` §3 points at §4a for entries (it is §3a) and still speaks of
-      "the future `import` crate".
+- [ ] Release builds of the core are not run with `--locked`. (The stale `core/README.md` and
+      `FORMAT.md` cross-references noted with it are fixed, `13577f5`.)
 
 iOS
 - [ ] **(device)** The passphrase fields invite Password AutoFill (`textContentType(.password)` /
@@ -217,7 +243,7 @@ iOS
 - [ ] The Lock screen says "Unlock with Face ID" and shows the Face ID glyph on every device
       (`Lock/LockScreenView.swift:74, 147`), including Touch ID and passcode-only ones. Settings
       already reads the biometry type correctly.
-- [ ] **(decided: treat as a first run; in progress)** After an iCloud restore to a new phone the onboarding flag comes along but
+- [x] *(done, `8beeab7`)* **(decided: treat as a first run; in progress)** After an iCloud restore to a new phone the onboarding flag comes along but
       the vault and its key do not: onboarding is skipped, the first unlock reports a changed
       Face ID enrolment, and "Continue" opens an empty code list with no word that codes do not
       transfer (`RootView.swift:30-31`, `VaultKeyStore.swift:257-259, 340-355`).
@@ -227,7 +253,7 @@ iOS
 - [ ] The other branch of the Control Centre item under Deferred: if iOS refuses the automatic
       prompt because the app is inactive, every return under "Immediately" shows "Authentication
       was cancelled" and needs a tap.
-- [ ] Re-authentication for export happens once, when the screen opens; after that "Export
+- [x] *(fixed, `8beeab7`: every export authenticates)* Re-authentication for export happens once, when the screen opens; after that "Export
       encrypted file" can be tapped any number of times, including by whoever picks up the
       phone inside a 1- or 5-minute auto-lock window (`Export/ExportView.swift:75, 285-308`).
 - [ ] Error wording: cancelling Face ID on Delete, Show QR or Export says "Ferrum couldn't open
@@ -238,7 +264,7 @@ iOS
 - [ ] The Google Authenticator import marks a code as processed before its import succeeds, so
       a failed one cannot be retried on that screen (`Import/GoogleMigrationImportView.swift:
       194-198`).
-- [ ] **(decided: switch both off)** The app will be offered on Apple-silicon Macs and Vision Pro unless
+- [x] *(done, `8beeab7`)* **(decided: switch both off)** The app will be offered on Apple-silicon Macs and Vision Pro unless
       `SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD` / `SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD` are
       switched off; lock, cover and capture behaviour there is unreviewed.
 - [ ] Smaller: the plain-list editor does not turn autocorrection off; the export passphrase
@@ -288,7 +314,7 @@ Android
 ### Security gaps — next batch
 
 Core
-- [ ] **No input bounds** (the PRD's T-07 mitigation lists "size and count limits"). Argon2id
+- [ ] *(core done `6c7c7d7`, iOS shell done `8beeab7`, Android shell in review)* **No input bounds** (the PRD's T-07 mitigation lists "size and count limits"). Argon2id
       memory/iteration/lane counts are read from an import file's slot with no ceiling or floor
       (`core/vault/src/lib.rs:200`): a huge `m_kib` exhausts memory until the OS kills the app,
       a huge `t` never finishes. Measured in the second review: a 419-byte file made the
@@ -309,13 +335,13 @@ Core
       vault key before the prompt (`VaultKeyManager.kt:61-64`). Also: `argon2` is built without
       its `zeroize` feature, and the core has no explicit lock/wipe call — wiping the key relies
       on the last reference to the handle being dropped.
-- [ ] **Deleted accounts keep their seed forever (decided: wipe the seed; an import restores).** Tombstones retain `secret`, are
+- [x] *(done, `13577f5`)* **Deleted accounts keep their seed forever (decided: wipe the seed; an import restores).** Tombstones retain `secret`, are
       never purged (the 90-day window is documented but nothing enforces it), ride every encrypted
       export (`vault_handle.rs:688`), and are matched by duplicate detection
       (`core/vault/src/lib.rs:509`, `vault_handle.rs:532`) — so an account the user deleted can't
       be restored by a third-party import, and re-scanning its QR warns about an entry they can't
       see. Needs a decision on what a tombstone should carry and whether exports include them.
-- [ ] **`FORMAT.md` promises more than the code does (decided: make the code keep them).** Unknown top-level fields,
+- [x] *(done, `13577f5`)* **`FORMAT.md` promises more than the code does (decided: make the code keep them).** Unknown top-level fields,
       unknown payload-level fields and unknown slot types are dropped when the app opens and
       re-saves a vault (`core/vault/src/lib.rs:309, 355, 373`); only entry-level unknown fields
       survive. Unknown top-level fields are also outside the authenticated header, and the
@@ -336,7 +362,7 @@ Core
       (round 1), but `export_to_passphrase` hands back whatever `seal_vault_for_export` produced.
       Re-open the sealed bytes with the export key inside that function (no key derivation needed)
       so a future seal-path bug can't yield a backup that only fails when it is restored.
-- [ ] **The open path still forwards the parser's text for a decrypted payload**
+- [x] *(fixed, `13577f5`)* **The open path still forwards the parser's text for a decrypted payload**
       (`core/vault/src/lib.rs`, `Malformed("payload is not valid JSON: {e}")`): a wrongly typed
       field is quoted with its value. Both shells map it to a fixed string today; drop `{e}` at
       that one site anyway.
@@ -357,7 +383,7 @@ iOS
       privacy cover.
 - [ ] A lock that lands during an in-flight unlock isn't sticky: nothing after the `await` in
       `VaultSession.unlock` (`Vault/VaultSession.swift:148-164`) checks whether `lock()` ran.
-- [ ] **(decided: 2 minutes)** Round 1 excuses a resign-active caused by the app's own prompt for up to 300
+- [x] *(done, `8beeab7`)* **(decided: 2 minutes)** Round 1 excuses a resign-active caused by the app's own prompt for up to 300
       seconds while the prompt is on screen (`AutoLockController.maximumPromptSuppression`). A
       phone put down with the passcode sheet up stays unlocked behind it for that long unless the
       device locks or the app is backgrounded. Shorten to 60–120 s?
@@ -385,8 +411,9 @@ iOS
       deep-link draft across a lock (`DeepLink/DeepLinkCoordinator.swift:44`).
 - [ ] The vault directory gets only the default file-protection class
       (`Vault/VaultPaths.swift:56-58`); `.complete` costs nothing here.
-- [ ] Submission paperwork: `ITSAppUsesNonExemptEncryption` is absent from `Info.plist`; two
-      dangling build-file references remain in `project.pbxproj` (around lines 497 and 535).
+- [ ] Submission paperwork: dangling `NextCodePreview` build-file references remain in
+      `project.pbxproj`. (`ITSAppUsesNonExemptEncryption` = NO is now in `Info.plist`, `8beeab7`
+      — the owner's declaration.)
 
 Android
 - [ ] **A missing or invalidated Keystore key gives a permanent "Unlock failed" with no way out**
@@ -396,7 +423,9 @@ Android
       device-to-device transfer can copy the ciphertext and wrapped blob to a phone that can never
       open them. Needs backup rules that exclude everything, detection of "blob without matching
       key", and an explicit reset-and-import path. iOS has no recovery path for an unreadable
-      vault either.
+      vault either. *(iOS half done, `8beeab7`: a vault that can no longer be opened says so and
+      can be erased, and a restored iPhone starts as a first run. Android half: committed by the
+      engineer as `b930551`, in review. Both still need the phone checks.)*
 - [ ] A copied code is not cleared from the clipboard once the user leaves the app on Android 10+
       (`ClipboardHelper.kt:49-61` reads the clipboard to compare first, and the platform returns
       null to an unfocused app). Matters most for HOTP codes.
@@ -444,7 +473,7 @@ Android
 
 ### Correctness bugs — next batch
 
-- [ ] **`otpauth://` export is not round-trip safe — fix before release**
+- [x] *(fixed, `6c7c7d7`)* **`otpauth://` export is not round-trip safe — fix before release**
       (`core/uri/src/lib.rs:26, 283-341, 199-202`; `core/ffi/src/entry.rs:327-331`). The writer
       leaves `&`, `=`, `+` and `%` unescaped and the parser lets the last duplicate parameter
       win, so: "AT&T" comes back as "AT", "Disney+" as "Disney " and an account containing `:` is
@@ -517,7 +546,7 @@ Android
 
 ### Store listing
 
-- [ ] **(decided: iPhone only for 1.0)** The Xcode project builds for iPhone and iPad (`TARGETED_DEVICE_FAMILY =
+- [x] *(done, `8beeab7`)* **(decided: iPhone only for 1.0)** The Xcode project builds for iPhone and iPad (`TARGETED_DEVICE_FAMILY =
       "1,2"`). Nothing was designed or tested for iPad, and App Store Connect will require iPad
       screenshots. Ship iPhone-only, or design and test the iPad layout.
 - [x] **(done: renamed in the design, images regenerated)** The design's demo accounts use real company names (GitHub, AWS, Cloudflare,
