@@ -201,7 +201,6 @@ fn build_entry(
         sort: 0,
         created_at: unix_time,
         updated_at: unix_time,
-        deleted_at: None,
         ext: Default::default(),
     })
 }

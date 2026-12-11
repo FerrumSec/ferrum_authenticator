@@ -27,6 +27,18 @@ zeroize = { version = "1", features = ["derive"] }
 # standard `rand_core`/`getrandom` wrapper (the same crate family the
 # `rand` crate and `argon2`/`chacha20poly1305`'s own dependencies use).
 rand_core = { version = "0.9", features = ["os_rng"] }
+# Unicode NFC normalization of an export passphrase before it reaches
+# Argon2id (FORMAT.md §4a; decided 2026-12-11), so that the same passphrase
+# typed with composed characters on one platform and decomposed ones on the
+# other derives the same key. Not a crypto primitive. ICU4X's normalizer, by
+# the Unicode Consortium (licence: Unicode-3.0) — chosen because it is
+# already in this workspace's dependency tree and `Cargo.lock` (`url` ->
+# `idna` -> `idna_adapter` -> `icu_normalizer`), so nothing new is
+# downloaded or linked. The feature list is exactly the one that route
+# already enables: the normalization data compiled in, nothing else. No
+# networking; the only build script in its tree (`icu_normalizer_data`'s)
+# checks one environment variable and emits `cfg` lines.
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 thiserror = "1"
 
 [dev-dependencies]

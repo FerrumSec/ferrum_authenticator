@@ -148,7 +148,6 @@ fn try_from_link(
         sort: 0,
         created_at: unix_time,
         updated_at: unix_time,
-        deleted_at: None,
         ext: Default::default(),
     })
 }
@@ -223,7 +222,6 @@ fn build_manual(
         sort: 0,
         created_at: unix_time,
         updated_at: unix_time,
-        deleted_at: None,
         ext: Default::default(),
     })
 }

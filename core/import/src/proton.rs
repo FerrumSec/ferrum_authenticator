@@ -136,7 +136,6 @@ fn build_entry(entry_val: &JsonValue, unix_time: i64) -> Result<vault::Entry, St
         sort: 0,
         created_at: unix_time,
         updated_at: unix_time,
-        deleted_at: None,
         ext: Default::default(),
     })
 }

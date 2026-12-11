@@ -36,16 +36,20 @@ fn must_survive_save_and_reopen(importer: &str, entries: &[vault::Entry]) {
     }
 
     let key = crypto::VaultKey::from_bytes([0x42; crypto::KEY_LEN]);
-    let (merged, _report) = vault::merge_entries(&[], entries);
-
     // `Default::default()` is the nil UUID: the vault id plays no part in
     // what is being checked, and this crate has no `uuid` dependency.
-    let Ok(sealed) = vault::seal_vault(Default::default(), &merged, &key) else {
+    let empty = vault::VaultContents::new(Default::default());
+    let (merged, _report) = vault::merge_entries(&empty, entries, UNIX_TIME);
+
+    let Ok(sealed) = vault::seal_vault(&merged, &key) else {
         panic!("{importer}: importer output could not be sealed");
     };
     let Ok(reopened) = vault::open_vault(&sealed, &key) else {
         panic!("{importer}: a vault sealed from importer output could not be opened again");
     };
+    // Everything, not only the entries: a stray `deleted_at` that reached
+    // an entry would come back as a tombstone here, and the comparison
+    // would see one entry fewer.
     assert!(
         reopened == merged,
         "{importer}: importer output changed between being sealed and being opened again"

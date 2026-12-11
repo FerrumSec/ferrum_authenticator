@@ -96,7 +96,6 @@ pub fn parse_plain_otpauth_list(text: &str, unix_time: i64) -> Result<PlainListB
                     sort: 0,
                     created_at: unix_time,
                     updated_at: unix_time,
-                    deleted_at: None,
                     ext: Default::default(),
                 });
             }

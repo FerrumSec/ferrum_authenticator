@@ -11,11 +11,36 @@
 //! specification this module implements byte-for-byte. The constants and
 //! comments below exist to keep the code honest against that document, not
 //! to replace it.
+//!
+//! # What one vault file holds
+//!
+//! [`open_vault`] returns everything in a file as a [`VaultContents`], and
+//! [`seal_vault`] writes one back. Besides the vault's id there are three
+//! things in it:
+//!
+//! - **the live entries** ([`Entry`]) — the accounts;
+//! - **the tombstones** ([`Tombstone`]) — for each deleted account, its
+//!   `id` and when it was deleted, and nothing else. A deleted account's
+//!   secret, names, note and parameters are gone the moment it is deleted
+//!   (`FORMAT.md` §3a, decided 2026-12-11);
+//! - **what this version does not understand** ([`Carried`]) — fields a
+//!   later version put in the file at the top level, inside a slot, as a
+//!   slot of a type unknown here, or at the top of the payload. They are
+//!   read, held and written back untouched, so that opening and saving a
+//!   vault with this version loses nothing a later version stored in it
+//!   (invariant I9). Each entry keeps its own unknown fields in
+//!   [`Entry::ext`].
+//!
+//! There is deliberately no way to open a vault and get *only* its entries:
+//! a caller that re-sealed from such a list would drop the rest, which is
+//! exactly what this crate did until 2026-12-11.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
+use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use uuid::Uuid;
@@ -52,18 +77,22 @@ pub const PAYLOAD_SCHEMA: u32 = 1;
 // The third limit of that decision, the ceiling on a passphrase slot's
 // Argon2id parameters, lives with the key derivation it protects:
 // `crypto::Argon2Params::check_limits`.
+//
+// [`seal_vault_for_export`] holds what it writes to the same two limits, so
+// that this version never produces a backup its own import would refuse.
 
 /// The largest file an import reads, in bytes: 8 MiB. Checked before the
 /// file is parsed at all.
 pub const MAX_IMPORT_BYTES: usize = 8 * 1024 * 1024;
 
 /// The most accounts one import may yield. Checked before anything is
-/// merged into the vault. For a `.ferrumvault` file this counts every entry
-/// in the payload, tombstones included.
+/// merged into the vault. For a `.ferrumvault` file this counts the live
+/// entries in the payload; tombstones are not accounts, an import ignores
+/// them, and they are not counted.
 pub const MAX_IMPORT_ENTRIES: usize = 5_000;
 
 /// The one message for an import over [`MAX_IMPORT_BYTES`]. Fixed text,
-/// like the two below: nothing from the file is ever quoted in it.
+/// like the others below: nothing from the file is ever quoted in them.
 pub const IMPORT_TOO_LARGE: &str = "the import is larger than the 8 MiB limit";
 
 /// The one message for an import over [`MAX_IMPORT_ENTRIES`].
@@ -73,6 +102,25 @@ pub const IMPORT_TOO_MANY_ENTRIES: &str = "the import holds more than the limit 
 /// `crypto` crate refuses to derive a key with.
 pub const IMPORT_KDF_PARAMS_REFUSED: &str =
     "the file's passphrase slot asks for Argon2id parameters this app does not accept";
+
+/// The one message for an export refused because the vault holds more
+/// accounts than an import accepts ([`MAX_IMPORT_ENTRIES`]).
+pub const EXPORT_TOO_MANY_ENTRIES: &str =
+    "the vault holds more than the 5,000 accounts a backup file may hold; it cannot be exported as one";
+
+/// The one message for an export refused because the sealed file would be
+/// larger than an import accepts ([`MAX_IMPORT_BYTES`]).
+pub const EXPORT_TOO_LARGE: &str = "the backup file would be larger than the 8 MiB an import accepts";
+
+/// The one message for a payload that decrypted but is not a valid entries
+/// document. Fixed on purpose: the parser's own text for such a failure can
+/// quote a field's value, and the payload's values are the user's secrets
+/// (I2).
+pub const PAYLOAD_MALFORMED: &str = "the decrypted payload is not a valid entries document";
+
+/// How long a tombstone is kept: 90 days (`FORMAT.md` §3a). See
+/// [`VaultContents::purge_expired_tombstones`].
+pub const TOMBSTONE_RETENTION_SECS: i64 = 90 * 24 * 60 * 60;
 
 /// Everything that can go wrong opening or sealing a vault file. Decryption
 /// failures are deliberately coarse (`Tampered`/`WrongPassphrase` never say
@@ -125,8 +173,10 @@ fn default_digits() -> u32 {
     6
 }
 
-/// Every JSON key [`Entry`] itself serializes: the names in `FORMAT.md`
-/// §3a's entry table, in the same order as the struct's fields below.
+/// Every JSON key an element of the payload's `entries` array can carry
+/// with a meaning of its own: the names in `FORMAT.md` §3a's entry table —
+/// the fields [`Entry`] itself serializes, in the same order as the
+/// struct's fields below, and `deleted_at`, which marks a [`Tombstone`].
 ///
 /// [`Entry::ext`] is flattened into the same JSON object as these fields,
 /// so an `ext` key with one of these names would be written *alongside* the
@@ -135,17 +185,18 @@ fn default_digits() -> u32 {
 /// is written: a duplicated key or a wrongly typed value makes the next
 /// [`open_vault`] fail outright, so the file can never be opened again, and
 /// a correctly typed value is worse still — it opens, with a field the
-/// entry never had (a `deleted_at` that turns a live entry into a
-/// tombstone, say).
+/// entry never had. The worst of these is `deleted_at`: an `ext` key of
+/// that name would turn a live entry into a tombstone at the next open, and
+/// everything else about the entry would be discarded.
 ///
 /// These names are therefore reserved. The seal path
 /// ([`seal_vault`]/[`seal_vault_for_export`]) removes them from every
 /// entry's `ext` before serializing, so no caller can write such a payload
 /// whatever it put in `ext`; the entry's real fields always win.
 ///
-/// `reserved_entry_fields_are_exactly_the_keys_entry_serializes` (in this
-/// module's tests) fails if a field is added to [`Entry`] without being
-/// added here.
+/// `reserved_entry_fields_are_exactly_the_keys_an_entries_element_can_carry`
+/// (in this module's tests) fails if a field is added to [`Entry`] or
+/// [`Tombstone`] without being added here.
 pub const RESERVED_ENTRY_FIELDS: &[&str] = &[
     "id",
     "type",
@@ -164,7 +215,24 @@ pub const RESERVED_ENTRY_FIELDS: &[&str] = &[
     "deleted_at",
 ];
 
-/// One vault entry — an account whose codes Ferrum can generate.
+/// The seven top-level keys of a vault file (`FORMAT.md` §2): what
+/// [`VaultFile`] itself serializes. A carried top-level field
+/// ([`Carried::file_fields`]) with one of these names is never written —
+/// the same guard as [`RESERVED_ENTRY_FIELDS`], one level up: written, it
+/// would duplicate the real key and the file could not be opened again.
+pub const RESERVED_FILE_FIELDS: &[&str] = &["format", "version", "vault_id", "slots", "cipher", "nonce", "payload"];
+
+/// The two keys of the payload document this version writes itself
+/// (`FORMAT.md` §3). A carried payload-level field
+/// ([`Carried::payload_fields`]) with one of these names is never written.
+pub const RESERVED_PAYLOAD_FIELDS: &[&str] = &["schema", "entries"];
+
+/// The one key every slot object has that is not in [`Slot::fields`]
+/// (`FORMAT.md` §4). A slot field with this name is never written: it
+/// would duplicate the slot's real `type`.
+pub const RESERVED_SLOT_FIELDS: &[&str] = &["type"];
+
+/// One live vault entry — an account whose codes Ferrum can generate.
 ///
 /// Field types and defaults follow `FORMAT.md`'s entry table exactly.
 /// `ext` captures any JSON field this build doesn't recognize (via
@@ -179,6 +247,10 @@ pub const RESERVED_ENTRY_FIELDS: &[&str] = &[
 /// crate's third-party importers leave it empty — and a key in it named
 /// like one of this struct's own fields ([`RESERVED_ENTRY_FIELDS`]) is
 /// never written.
+///
+/// There is no `deleted_at` here: an entry is live for as long as it
+/// exists. Deleting it does not flag it — it replaces it with a
+/// [`Tombstone`], and this struct, secret and all, is dropped.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
     pub id: Uuid,
@@ -212,18 +284,35 @@ pub struct Entry {
     pub created_at: i64,
     /// Unix seconds; decides merge precedence (see [`merge_entries`]).
     pub updated_at: i64,
-    /// Unix seconds; a tombstone, kept for 90 days for future sync. `None`
-    /// for a live entry.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deleted_at: Option<i64>,
     /// Unknown fields, preserved verbatim on a round trip (I9) — except a
     /// key named in [`RESERVED_ENTRY_FIELDS`], which is never written.
     #[serde(flatten)]
     pub ext: BTreeMap<String, JsonValue>,
 }
 
+/// What is left of a deleted entry: its `id` and when it was deleted
+/// (`FORMAT.md` §3a; decided 2026-12-11). Kept so that a later sync can
+/// tell "deleted here" from "never seen here".
+///
+/// Nothing else, by construction — there is no field here a secret, an
+/// issuer, an account, a note or a parameter could be kept in, and no map
+/// of unknown fields either: an element of `entries` that carries a
+/// `deleted_at` is read as these two values and everything else on it is
+/// discarded. That is how a file from before this rule (where a deleted
+/// entry was the whole entry with `deleted_at` set) loses its deleted
+/// accounts' secrets the first time it is saved again.
+///
+/// In a file, a tombstone is the object `{"id": …, "deleted_at": …}` among
+/// the payload's `entries`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tombstone {
+    pub id: Uuid,
+    /// Unix seconds.
+    pub deleted_at: i64,
+}
+
 /// `entry` exactly as the seal path writes it: a copy with every `ext` key
-/// that collides with one of the entry's own serialized fields
+/// that collides with a name an `entries` element gives a meaning to
 /// ([`RESERVED_ENTRY_FIELDS`]) removed. Every other `ext` key is kept, so
 /// the I9 round trip of genuinely unknown fields is unaffected — a payload
 /// [`open_vault`] produced never has a reserved key in `ext` to begin with
@@ -235,6 +324,89 @@ fn without_reserved_ext_keys(entry: &Entry) -> Entry {
         .ext
         .retain(|key, _| !RESERVED_ENTRY_FIELDS.contains(&key.as_str()));
     entry
+}
+
+/// One element of the payload's `entries` array as it is read: a live
+/// [`Entry`], or a [`Tombstone`]. What tells them apart is `deleted_at` —
+/// present and not `null` means the entry is deleted.
+enum EntryRecord {
+    Live(Box<Entry>),
+    Tombstone(Tombstone),
+}
+
+impl<'de> Deserialize<'de> for EntryRecord {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct RecordVisitor;
+
+        impl<'de> Visitor<'de> for RecordVisitor {
+            type Value = EntryRecord;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("an entry object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<EntryRecord, A::Error> {
+                // Every key, in order, repeats included: a key that appears
+                // twice must stay visible to the checks below (and to
+                // `Entry`'s own), not be silently resolved by a map.
+                let mut pairs: Vec<(String, JsonValue)> = Vec::new();
+                while let Some(pair) = map.next_entry::<String, JsonValue>()? {
+                    pairs.push(pair);
+                }
+
+                let mut markers = pairs.iter().filter(|(key, _)| key == "deleted_at").map(|(_, value)| value);
+                let marker = markers.next().cloned();
+                if markers.next().is_some() {
+                    return Err(de::Error::duplicate_field("deleted_at"));
+                }
+
+                match marker {
+                    // Deleted. Only `id` and `deleted_at` are read; whatever
+                    // else the object carries — a whole entry, in a file
+                    // from before 2026-12-11 — is not looked at and not
+                    // kept.
+                    Some(value) if !value.is_null() => {
+                        let deleted_at = value
+                            .as_i64()
+                            .ok_or_else(|| de::Error::custom("`deleted_at` is not a whole number of seconds"))?;
+
+                        let mut ids = pairs.iter().filter(|(key, _)| key == "id").map(|(_, value)| value);
+                        let id = ids.next().ok_or_else(|| de::Error::missing_field("id"))?;
+                        if ids.next().is_some() {
+                            return Err(de::Error::duplicate_field("id"));
+                        }
+                        let id = id
+                            .as_str()
+                            .and_then(|text| Uuid::parse_str(text).ok())
+                            .ok_or_else(|| de::Error::custom("a tombstone's `id` is not a UUID"))?;
+
+                        Ok(EntryRecord::Tombstone(Tombstone { id, deleted_at }))
+                    }
+                    // Live. A `"deleted_at": null` says the same as no
+                    // `deleted_at` at all and is dropped rather than kept
+                    // as an unknown field.
+                    _ => {
+                        pairs.retain(|(key, _)| key != "deleted_at");
+                        let entry = Entry::deserialize(de::value::MapDeserializer::<_, serde_json::Error>::new(
+                            pairs.into_iter(),
+                        ))
+                        .map_err(de::Error::custom)?;
+                        Ok(EntryRecord::Live(Box::new(entry)))
+                    }
+                }
+            }
+        }
+
+        deserializer.deserialize_map(RecordVisitor)
+    }
+}
+
+/// One element of the payload's `entries` array as it is written.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum RecordOut<'a> {
+    Live(Box<Entry>),
+    Tombstone(&'a Tombstone),
 }
 
 // ---------------------------------------------------------------------
@@ -327,6 +499,11 @@ impl Slot {
 /// already caught for free (decrypting with a different nonce than the one
 /// used to seal fails to authenticate on its own).
 ///
+/// It also excludes every top-level field this version does not recognize
+/// ([`Carried::file_fields`]): the authenticated header is exactly these
+/// five fields and is frozen (`FORMAT.md` §5a), so a field added beside
+/// them is carried but **not authenticated**.
+///
 /// Field order here is fixed (struct declaration order, which
 /// `serde_json` preserves) so the same bytes are reproduced on seal and on
 /// open — this is an internal implementation detail, not part of the
@@ -366,13 +543,121 @@ pub struct VaultFile {
     pub ext: BTreeMap<String, JsonValue>,
 }
 
-/// The payload document, once decrypted: `{"schema": 1, "entries": [...]}`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct VaultPayload {
-    schema: u32,
-    entries: Vec<Entry>,
+/// The parts of a vault file this version reads but does not interpret,
+/// and writes back exactly as it found them when the same vault is saved
+/// again (`FORMAT.md` §7, invariant I9). Empty for a vault this version
+/// created.
+///
+/// "Exactly" means as JSON values: a string, a boolean, `null`, an array
+/// or an object comes back the same, and so does a number that is a whole
+/// number between −2⁶³ and 2⁶⁴−1 or a double. Not preserved are the order of
+/// an object's keys, insignificant whitespace, the spelling of a number
+/// (`1e2` comes back as `100.0`), and the digits of a number that is
+/// neither of those two kinds, which is rounded to the nearest double when
+/// it is first read.
+///
+/// A name this version writes itself is never written from here, at any
+/// level ([`RESERVED_FILE_FIELDS`], [`RESERVED_PAYLOAD_FIELDS`],
+/// [`RESERVED_SLOT_FIELDS`]); a file this crate read never puts one here.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Carried {
+    /// Top-level keys of the file other than the seven of `FORMAT.md` §2.
+    /// **Not authenticated**: they sit outside both the encrypted payload
+    /// and the authenticated header (§5a), so anyone who can write the file
+    /// can add, change or remove them without the file failing to open.
+    pub file_fields: BTreeMap<String, JsonValue>,
+    /// The file's slots, every field of each. Authenticated (they are part
+    /// of the header, §5a). For the on-device file, which this version
+    /// writes no slot of its own into, these can only be slots a later
+    /// version added: they are carried, never used.
+    pub slots: Vec<Slot>,
+    /// Keys of the decrypted payload document other than `schema` and
+    /// `entries` (`FORMAT.md` §3). Encrypted and authenticated with the
+    /// rest of the payload.
+    pub payload_fields: BTreeMap<String, JsonValue>,
+}
+
+/// Everything one vault file holds once it is open. See this module's
+/// documentation for the three parts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VaultContents {
+    /// Identifies the vault across re-seals (`FORMAT.md` §2). Callers
+    /// generate one once (`Uuid::new_v4()`) when a vault is first created
+    /// and keep it for every later seal of that vault.
+    pub vault_id: Uuid,
+    /// The live entries, in the order the file listed them.
+    pub entries: Vec<Entry>,
+    /// The deleted entries' markers.
+    pub tombstones: Vec<Tombstone>,
+    /// What this version does not interpret and writes back unchanged.
+    pub carried: Carried,
+}
+
+impl VaultContents {
+    /// A new, empty vault.
+    pub fn new(vault_id: Uuid) -> Self {
+        Self::with_entries(vault_id, Vec::new())
+    }
+
+    /// A vault holding `entries` and nothing else: no tombstones, nothing
+    /// carried.
+    pub fn with_entries(vault_id: Uuid, entries: Vec<Entry>) -> Self {
+        Self { vault_id, entries, tombstones: Vec::new(), carried: Carried::default() }
+    }
+
+    /// Drops every tombstone that was made more than
+    /// [`TOMBSTONE_RETENTION_SECS`] (90 days) before `now`, and returns how
+    /// many were dropped (`FORMAT.md` §3a: a tombstone is kept for 90
+    /// days).
+    ///
+    /// A tombstone exists only so that a later sync can learn the entry was
+    /// deleted; after the retention window it is nothing but a record of
+    /// when the user deleted something. This crate has no clock, so the
+    /// caller says what time it is — in practice `ffi`, each time a vault
+    /// is opened; the tombstones it drops are gone from the file at the
+    /// next save. A tombstone dated in the future (the clock was ahead when
+    /// it was made) is kept until `now` catches up.
+    pub fn purge_expired_tombstones(&mut self, now: i64) -> usize {
+        let oldest_kept = now.saturating_sub(TOMBSTONE_RETENTION_SECS);
+        let before = self.tombstones.len();
+        self.tombstones.retain(|tombstone| tombstone.deleted_at >= oldest_kept);
+        before - self.tombstones.len()
+    }
+}
+
+/// The payload document as it is read: `{"schema": 1, "entries": [...]}`
+/// plus whatever else a later version put beside those two keys.
+///
+/// `schema` is read and not checked, and [`PAYLOAD_SCHEMA`] is what is
+/// always written — both exactly as `FORMAT.md` §3 leaves it.
+#[derive(Deserialize)]
+struct PayloadIn {
+    #[serde(rename = "schema")]
+    _schema: u32,
+    entries: Vec<EntryRecord>,
     #[serde(flatten)]
     ext: BTreeMap<String, JsonValue>,
+}
+
+/// The payload document as it is written.
+#[derive(Serialize)]
+struct PayloadOut<'a> {
+    schema: u32,
+    entries: Vec<RecordOut<'a>>,
+    #[serde(flatten)]
+    ext: BTreeMap<&'a str, &'a JsonValue>,
+}
+
+/// `fields` without the names in `reserved`, borrowed for writing.
+fn without_reserved<'a>(
+    fields: &'a BTreeMap<String, JsonValue>,
+    reserved: &[&str],
+) -> BTreeMap<&'a str, &'a JsonValue> {
+    fields
+        .iter()
+        .filter(|(key, _)| !reserved.contains(&key.as_str()))
+        .map(|(key, value)| (key.as_str(), value))
+        .collect()
 }
 
 /// Validates the fields every reader checks regardless of which key
@@ -391,10 +676,19 @@ fn validate_header(file: &VaultFile) -> Result<(), VaultError> {
     Ok(())
 }
 
+/// Parses `bytes` as a vault file and checks its header.
+fn read_file(bytes: &[u8]) -> Result<VaultFile, VaultError> {
+    let file: VaultFile = serde_json::from_slice(bytes)
+        .map_err(|e| VaultError::Malformed(format!("not valid vault JSON: {e}")))?;
+    validate_header(&file)?;
+    Ok(file)
+}
+
 /// Decrypts `file`'s payload under `vault_key`, having already validated
-/// the header. Shared by [`open_vault`] and [`open_vault_with_passphrase`]
-/// once each has obtained the key by its own means.
-fn decrypt_payload(file: &VaultFile, vault_key: &crypto::VaultKey) -> Result<Vec<Entry>, VaultError> {
+/// the header, and returns everything the file holds. Shared by
+/// [`open_vault`] and [`open_vault_with_passphrase`] once each has obtained
+/// the key by its own means.
+fn decrypt_contents(file: VaultFile, vault_key: &crypto::VaultKey) -> Result<VaultContents, VaultError> {
     let nonce_bytes = BASE64
         .decode(&file.nonce)
         .map_err(|e| VaultError::Malformed(format!("nonce is not valid base64: {e}")))?;
@@ -409,28 +703,114 @@ fn decrypt_payload(file: &VaultFile, vault_key: &crypto::VaultKey) -> Result<Vec
     let plaintext = crypto::open(vault_key.as_bytes(), &nonce, &aad, &ciphertext)
         .map_err(|_| VaultError::Tampered)?;
 
-    let payload: VaultPayload = serde_json::from_slice(&plaintext)
-        .map_err(|e| VaultError::Malformed(format!("payload is not valid JSON: {e}")))?;
-    Ok(payload.entries)
+    // The parser's own error is deliberately not forwarded: it can quote a
+    // field's value, and these values are the user's secrets.
+    let payload: PayloadIn =
+        serde_json::from_slice(&plaintext).map_err(|_| VaultError::Malformed(PAYLOAD_MALFORMED.to_string()))?;
+
+    let mut entries = Vec::new();
+    let mut tombstones = Vec::new();
+    for record in payload.entries {
+        match record {
+            EntryRecord::Live(entry) => entries.push(*entry),
+            EntryRecord::Tombstone(tombstone) => tombstones.push(tombstone),
+        }
+    }
+
+    Ok(VaultContents {
+        vault_id: file.vault_id,
+        entries,
+        tombstones,
+        carried: Carried { file_fields: file.ext, slots: file.slots, payload_fields: payload.ext },
+    })
 }
 
-/// Seals `entries` for on-device, at-rest storage: `slots` is empty, since
-/// the vault key lives only in the platform key store (`FORMAT.md`) — this
-/// crate never talks to a key store, so the caller (the shell, via `ffi`)
-/// is responsible for keeping `vault_key` safe between calls.
-///
-/// `vault_id` identifies the vault across re-seals (e.g. for future sync);
-/// callers generate one once (`Uuid::new_v4()`) when a vault is first
-/// created and pass the same value on every subsequent seal of that vault.
-pub fn seal_vault(
+/// Everything [`seal_file`] writes besides the key it writes it under.
+struct FileParts<'a> {
     vault_id: Uuid,
-    entries: &[Entry],
-    vault_key: &crypto::VaultKey,
-) -> Result<Vec<u8>, VaultError> {
-    seal_vault_with_slots(vault_id, entries, vault_key, Vec::new())
+    entries: &'a [Entry],
+    tombstones: &'a [Tombstone],
+    payload_fields: &'a BTreeMap<String, JsonValue>,
+    slots: Vec<Slot>,
+    file_fields: &'a BTreeMap<String, JsonValue>,
 }
 
-/// Seals `entries` for export, under a key that exists only for this one
+/// The one place a vault file is written. Every name this version writes
+/// itself is kept out of what is carried, at every level, so that nothing
+/// this crate seals can fail to open again:
+///
+/// - an entry's `ext` loses [`RESERVED_ENTRY_FIELDS`];
+/// - the payload's carried fields lose [`RESERVED_PAYLOAD_FIELDS`];
+/// - each slot's fields lose [`RESERVED_SLOT_FIELDS`];
+/// - the file's carried fields lose [`RESERVED_FILE_FIELDS`].
+fn seal_file(parts: FileParts<'_>, vault_key: &crypto::VaultKey) -> Result<Vec<u8>, VaultError> {
+    let mut records: Vec<RecordOut<'_>> = parts
+        .entries
+        .iter()
+        .map(|entry| RecordOut::Live(Box::new(without_reserved_ext_keys(entry))))
+        .collect();
+    records.extend(parts.tombstones.iter().map(RecordOut::Tombstone));
+
+    let payload = PayloadOut {
+        schema: PAYLOAD_SCHEMA,
+        entries: records,
+        ext: without_reserved(parts.payload_fields, RESERVED_PAYLOAD_FIELDS),
+    };
+    let payload_bytes = serde_json::to_vec(&payload)
+        .map_err(|e| VaultError::Malformed(format!("failed to serialize payload: {e}")))?;
+
+    let mut slots = parts.slots;
+    for slot in &mut slots {
+        slot.fields.retain(|key, _| !RESERVED_SLOT_FIELDS.contains(&key.as_str()));
+    }
+
+    let nonce = crypto::random_nonce();
+    let aad = header_aad(FORMAT_NAME, CURRENT_VERSION, parts.vault_id, &slots, CIPHER_NAME);
+    let ciphertext = crypto::seal(vault_key.as_bytes(), &nonce, &aad, &payload_bytes)
+        .map_err(|e| VaultError::Malformed(format!("failed to seal payload: {e}")))?;
+
+    let file = VaultFile {
+        format: FORMAT_NAME.to_string(),
+        version: CURRENT_VERSION,
+        vault_id: parts.vault_id,
+        slots,
+        cipher: CIPHER_NAME.to_string(),
+        nonce: BASE64.encode(nonce),
+        payload: BASE64.encode(ciphertext),
+        ext: without_reserved(parts.file_fields, RESERVED_FILE_FIELDS)
+            .into_iter()
+            .map(|(key, value)| (key.to_string(), value.clone()))
+            .collect(),
+    };
+
+    serde_json::to_vec(&file).map_err(|e| VaultError::Malformed(format!("failed to serialize file: {e}")))
+}
+
+/// Seals `contents` as the on-device, at-rest file, under the vault key
+/// the caller obtained from the platform key store — this crate never talks
+/// to a key store, so the caller (the shell, via `ffi`) is responsible for
+/// keeping `vault_key` safe between calls.
+///
+/// Everything in `contents` is written: the live entries, the tombstones,
+/// and everything carried — the unknown top-level fields, the slots exactly
+/// as they were read, and the unknown payload-level fields. For a vault
+/// this version created that means `slots` is empty (`FORMAT.md` §1: the
+/// on-device file carries no key slots of its own).
+pub fn seal_vault(contents: &VaultContents, vault_key: &crypto::VaultKey) -> Result<Vec<u8>, VaultError> {
+    seal_file(
+        FileParts {
+            vault_id: contents.vault_id,
+            entries: &contents.entries,
+            tombstones: &contents.tombstones,
+            payload_fields: &contents.carried.payload_fields,
+            slots: contents.carried.slots.clone(),
+            file_fields: &contents.carried.file_fields,
+        },
+        vault_key,
+    )
+}
+
+/// Seals `contents` for export, under a key that exists only for this one
 /// export.
 ///
 /// A fresh random 256-bit key is generated here
@@ -447,74 +827,89 @@ pub fn seal_vault(
 /// payload key, so cracking one would decrypt them all. A caller therefore
 /// has no way to supply a key here — neither the device's nor one reused
 /// from an earlier export (`FORMAT.md` §5 and §10, decision of 2026-12-11).
-/// The file's shape is unchanged; [`open_vault_with_passphrase`] reads an
-/// export sealed this way exactly as it reads one sealed before the change.
+///
+/// # What of `contents` goes into an export
+///
+/// An export is a new file, not a copy of the on-device one
+/// (`FORMAT.md` §10, 2026-12-11):
+///
+/// - **the live entries**, each with its own unknown fields — written;
+/// - **the unknown payload-level fields** — written: they are part of the
+///   vault's contents, and a backup that left them out would silently lose
+///   whatever a later version keeps there;
+/// - **the tombstones** — not written. An export is a backup of accounts;
+///   an import ignores tombstones in any case;
+/// - **the carried slots** — not written. They wrap the *device's* key,
+///   which is not the key this file is encrypted under; an export has
+///   exactly its one `passphrase` slot (`FORMAT.md` §2);
+/// - **the unknown top-level fields** — not written. They describe the
+///   on-device file, nothing authenticates them, and this version cannot
+///   know that they are fit to leave the device.
+///
+/// # An export this version's import would refuse is not written
+///
+/// A vault with more than [`MAX_IMPORT_ENTRIES`] live entries, or one that
+/// seals to more than [`MAX_IMPORT_BYTES`], is refused here with
+/// [`VaultError::Malformed`] ([`EXPORT_TOO_MANY_ENTRIES`] /
+/// [`EXPORT_TOO_LARGE`]) — the first before any key is derived. Better an
+/// error while the vault is still there to export some other way than a
+/// backup that turns out to be unreadable on the day it is needed.
 ///
 /// Uses the standard Argon2id parameters
 /// ([`crypto::Argon2Params::STANDARD`]) — there is no parameter override
 /// in this crate's public API, matching invariant I4.
-pub fn seal_vault_for_export(
-    vault_id: Uuid,
-    entries: &[Entry],
+pub fn seal_vault_for_export(contents: &VaultContents, passphrase: &str) -> Result<Vec<u8>, VaultError> {
+    seal_export(contents, passphrase, crypto::Argon2Params::STANDARD)
+}
+
+/// [`seal_vault_for_export`] with the Argon2id parameters spelled out.
+/// Private: the only caller outside this module's tests passes the standard
+/// parameters, and the tests use cheaper ones only so that the checks
+/// around the derivation can be exercised without paying for it each time.
+fn seal_export(
+    contents: &VaultContents,
     passphrase: &str,
+    params: crypto::Argon2Params,
 ) -> Result<Vec<u8>, VaultError> {
+    if contents.entries.len() > MAX_IMPORT_ENTRIES {
+        return Err(VaultError::Malformed(EXPORT_TOO_MANY_ENTRIES.to_string()));
+    }
+
     let export_key = crypto::VaultKey::generate();
-    let wrapped = crypto::wrap_key_with_passphrase(&export_key, passphrase)
+    let wrapped = crypto::wrap_key_with_passphrase_params(&export_key, passphrase, params)
         .map_err(|e| VaultError::Kdf(e.to_string()))?;
-    let slot = Slot::from_passphrase(&wrapped);
-    seal_vault_with_slots(vault_id, entries, &export_key, vec![slot])
+    let sealed = seal_file(
+        FileParts {
+            vault_id: contents.vault_id,
+            entries: &contents.entries,
+            tombstones: &[],
+            payload_fields: &contents.carried.payload_fields,
+            slots: vec![Slot::from_passphrase(&wrapped)],
+            file_fields: &BTreeMap::new(),
+        },
+        &export_key,
+    )?;
+
+    if sealed.len() > MAX_IMPORT_BYTES {
+        return Err(VaultError::Malformed(EXPORT_TOO_LARGE.to_string()));
+    }
+    Ok(sealed)
 }
 
-fn seal_vault_with_slots(
-    vault_id: Uuid,
-    entries: &[Entry],
-    vault_key: &crypto::VaultKey,
-    slots: Vec<Slot>,
-) -> Result<Vec<u8>, VaultError> {
-    let payload = VaultPayload {
-        schema: PAYLOAD_SCHEMA,
-        // The one place entries are serialized for writing: strip any
-        // `ext` key that would collide with a real entry field, so that
-        // nothing this crate seals can fail to open again (see
-        // `RESERVED_ENTRY_FIELDS`).
-        entries: entries.iter().map(without_reserved_ext_keys).collect(),
-        ext: BTreeMap::new(),
-    };
-    let payload_bytes = serde_json::to_vec(&payload)
-        .map_err(|e| VaultError::Malformed(format!("failed to serialize payload: {e}")))?;
-
-    let nonce = crypto::random_nonce();
-    let aad = header_aad(FORMAT_NAME, CURRENT_VERSION, vault_id, &slots, CIPHER_NAME);
-    let ciphertext = crypto::seal(vault_key.as_bytes(), &nonce, &aad, &payload_bytes)
-        .map_err(|e| VaultError::Malformed(format!("failed to seal payload: {e}")))?;
-
-    let file = VaultFile {
-        format: FORMAT_NAME.to_string(),
-        version: CURRENT_VERSION,
-        vault_id,
-        slots,
-        cipher: CIPHER_NAME.to_string(),
-        nonce: BASE64.encode(nonce),
-        payload: BASE64.encode(ciphertext),
-        ext: BTreeMap::new(),
-    };
-
-    serde_json::to_vec(&file).map_err(|e| VaultError::Malformed(format!("failed to serialize file: {e}")))
-}
-
-/// Opens an at-rest vault file (`slots` expected empty) with the vault key
-/// the caller already obtained from the platform key store.
+/// Opens an at-rest vault file with the vault key the caller already
+/// obtained from the platform key store, and returns everything in it —
+/// see [`VaultContents`].
 ///
 /// Rejects an unknown `version` outright (I9) rather than guessing at a
 /// different layout; any header tampering (a swapped slot, a swapped
 /// cipher name, etc., since those are authenticated together with the
 /// payload) or ciphertext tampering fails the same way as a wrong key:
-/// [`VaultError::Tampered`], never a silently wrong set of entries.
-pub fn open_vault(bytes: &[u8], vault_key: &crypto::VaultKey) -> Result<Vec<Entry>, VaultError> {
-    let file: VaultFile = serde_json::from_slice(bytes)
-        .map_err(|e| VaultError::Malformed(format!("not valid vault JSON: {e}")))?;
-    validate_header(&file)?;
-    decrypt_payload(&file, vault_key)
+/// [`VaultError::Tampered`], never a silently wrong set of entries. A slot
+/// in the file is never *used* here, whatever its type — the key comes from
+/// the caller — only carried.
+pub fn open_vault(bytes: &[u8], vault_key: &crypto::VaultKey) -> Result<VaultContents, VaultError> {
+    let file = read_file(bytes)?;
+    decrypt_contents(file, vault_key)
 }
 
 /// Opens an export file using `passphrase`: finds the `passphrase` slot,
@@ -523,6 +918,13 @@ pub fn open_vault(bytes: &[u8], vault_key: &crypto::VaultKey) -> Result<Vec<Entr
 /// on a wrong passphrase or a tampered slot/payload — [`VaultError::WrongPassphrase`]
 /// covers both "wrong passphrase" and "export file is corrupted", since
 /// distinguishing them is itself information an attacker could use.
+///
+/// The passphrase is normalized to Unicode NFC before the key is derived
+/// (`crypto::normalize_passphrase`), as it was when the file was written,
+/// so it opens the file however its characters were typed.
+///
+/// What comes back is everything the file holds. An import
+/// ([`merge_entries`]) takes the live entries from it and nothing else.
 ///
 /// # Limits
 ///
@@ -540,21 +942,21 @@ pub fn open_vault(bytes: &[u8], vault_key: &crypto::VaultKey) -> Result<Vec<Entr
 ///    run. That is deliberately not [`VaultError::WrongPassphrase`]: no
 ///    passphrase would ever open such a file here.
 /// 3. **Entries, before returning** (and so before any merge). A payload
-///    with more than [`MAX_IMPORT_ENTRIES`] (5,000) entries, tombstones
-///    included, is [`VaultError::Malformed`] with
-///    [`IMPORT_TOO_MANY_ENTRIES`].
+///    with more than [`MAX_IMPORT_ENTRIES`] (5,000) live entries is
+///    [`VaultError::Malformed`] with [`IMPORT_TOO_MANY_ENTRIES`].
+///    Tombstones are not counted: an import does nothing with them.
 ///
 /// [`open_vault`] has none of these: it reads the on-device vault, which
 /// has no passphrase slot and is never refused for its size.
-pub fn open_vault_with_passphrase(bytes: &[u8], passphrase: &str) -> Result<Vec<Entry>, VaultError> {
+pub fn open_vault_with_passphrase(bytes: &[u8], passphrase: &str) -> Result<VaultContents, VaultError> {
     if bytes.len() > MAX_IMPORT_BYTES {
         return Err(VaultError::Malformed(IMPORT_TOO_LARGE.to_string()));
     }
 
-    let file: VaultFile = serde_json::from_slice(bytes)
-        .map_err(|e| VaultError::Malformed(format!("not valid vault JSON: {e}")))?;
-    validate_header(&file)?;
+    let file = read_file(bytes)?;
 
+    // The first well-formed `passphrase` slot. A slot of any other type —
+    // one a later version defined — is skipped here and never used.
     let slot = file
         .slots
         .iter()
@@ -569,24 +971,24 @@ pub fn open_vault_with_passphrase(bytes: &[u8], passphrase: &str) -> Result<Vec<
         _ => VaultError::WrongPassphrase,
     })?;
 
-    let entries = decrypt_payload(&file, &vault_key).map_err(|e| match e {
+    let contents = decrypt_contents(file, &vault_key).map_err(|e| match e {
         VaultError::Tampered => VaultError::WrongPassphrase,
         other => other,
     })?;
 
-    if entries.len() > MAX_IMPORT_ENTRIES {
+    if contents.entries.len() > MAX_IMPORT_ENTRIES {
         return Err(VaultError::Malformed(IMPORT_TOO_MANY_ENTRIES.to_string()));
     }
-    Ok(entries)
+    Ok(contents)
 }
 
 // ---------------------------------------------------------------------
-// Merge rules on import (FORMAT.md)
+// Merge rules on import (FORMAT.md §6)
 // ---------------------------------------------------------------------
 
 /// Counts reported back to an import flow's result screen (`FORMAT.md`
-/// rule 5): how many entries were added, updated, or skipped (duplicates
-/// kept-as-existing, stale updates, and tombstones that didn't apply).
+/// rule 5): how many accounts were added (restored ones included), updated,
+/// or skipped (duplicates kept-as-existing and stale updates).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MergeReport {
     pub added: usize,
@@ -612,6 +1014,9 @@ fn matches_secret_issuer_account(entry: &Entry, secret: &str, issuer: Option<&st
 /// or `VaultHandle::add_entry`, e.g. to warn "you already have this
 /// account" right after a QR scan or hand-typed entry.
 ///
+/// `existing` is a vault's *live* entries. A deleted account can never
+/// match: its [`Tombstone`] has no secret, issuer or account to compare.
+///
 /// Deliberately takes the draft's fields as plain `&str`/`Option<&str>`
 /// rather than a whole `Entry` — a not-yet-saved draft has no `id`,
 /// `created_at`, etc. yet, and this function has no business requiring a
@@ -628,38 +1033,56 @@ pub fn find_duplicate<'e>(
         .find(|e| matches_secret_issuer_account(e, secret, issuer, account))
 }
 
-/// Merges `incoming` into `existing`, per `FORMAT.md`'s merge rules:
+/// Merges `incoming` — the live entries of an imported file — into
+/// `existing`, per `FORMAT.md` §6, and returns the vault as it should be
+/// saved together with what happened. **An import adds and restores; it
+/// never deletes** (decided 2026-12-11):
 ///
-/// 1. Match by `id`. The entry with the newer `updated_at` wins.
-/// 2. No `id` match, but same `secret` + `issuer` + `account`: keep the
-///    existing entry, count a duplicate.
-/// 3. A tombstone (`deleted_at` set) newer than its matching entry deletes
-///    it; an older tombstone is ignored.
+/// 1. **The incoming entry's `id` is a live entry here.** The one with the
+///    newer `updated_at` wins.
+/// 2. **No live entry has its `id`, but one has the same `secret` +
+///    `issuer` + `account`.** The existing entry is kept and the incoming
+///    one is counted as a duplicate (skipped).
+/// 3. **Its `id` is an entry that was deleted here** (there is a
+///    [`Tombstone`] for it), and rule 2 does not apply. It is restored,
+///    whatever the timestamps say: the tombstone is removed and the entry
+///    is live again, with its `updated_at` set to `now` if that is later
+///    than its own — it changed here, now. Counted as added. (Rule 2 comes
+///    first so that an account the user has already added back by hand is
+///    not restored a second time beside it.)
+///
+///    Tombstones in the imported file take no part at all: the caller does
+///    not pass them, they delete nothing, they are not kept, and they are
+///    not counted. The tombstones already in `existing` are left as they
+///    are, except for the ones restored entries replace.
 /// 4. Entries imported from a third-party app always get a new `id` —
-///    **this is the caller's responsibility**, applied *before* calling
-///    this function (a plain, pure function over two entry lists has no
-///    way to know whether `incoming` came from another Ferrum vault file
-///    or a third-party importer). The future `import` crate assigns fresh
-///    `Uuid::new_v4()` ids to third-party entries before merging them in.
+///    **this is the caller's responsibility**, applied *before* calling this
+///    function (a plain, pure function has no way to know whether
+///    `incoming` came from another Ferrum vault file or a third-party
+///    importer). The `import` crate assigns fresh `Uuid::new_v4()` ids to
+///    everything it produces, so such an entry is either a duplicate under
+///    rule 2 or new.
 /// 5. Returns a [`MergeReport`] of what happened, for the import result
 ///    screen.
 ///
-/// An incoming tombstone with no matching existing entry at all (neither
-/// by `id` nor by secret/issuer/account) has nothing to delete — it is
-/// counted as skipped, not inserted as a dangling tombstone.
-pub fn merge_entries(existing: &[Entry], incoming: &[Entry]) -> (Vec<Entry>, MergeReport) {
-    let mut result: Vec<Entry> = existing.to_vec();
+/// An incoming entry none of rules 1–3 applies to is added.
+///
+/// Nothing else of `existing` changes: its `vault_id` and everything it
+/// carries are returned as they are. Nothing of the imported file other
+/// than its live entries (each with its own unknown fields) is taken.
+///
+/// `now` is the time of the import, in Unix seconds; this crate has no
+/// clock.
+pub fn merge_entries(existing: &VaultContents, incoming: &[Entry], now: i64) -> (VaultContents, MergeReport) {
+    let mut result = existing.clone();
     let mut report = MergeReport::default();
 
     for inc in incoming {
-        if let Some(idx) = result.iter().position(|e| e.id == inc.id) {
-            // Rule 1 / Rule 3: match by id. Newer `updated_at` wins,
-            // whether or not either side is a tombstone — a tombstone is
-            // just an entry whose `deleted_at` happens to be set, and "the
-            // entry with the newer `updated_at` wins" already describes
-            // exactly what rule 3 asks for.
-            if inc.updated_at > result[idx].updated_at {
-                result[idx] = inc.clone();
+        // Rule 1: match by id against a live entry. Newer `updated_at`
+        // wins.
+        if let Some(idx) = result.entries.iter().position(|e| e.id == inc.id) {
+            if inc.updated_at > result.entries[idx].updated_at {
+                result.entries[idx] = inc.clone();
                 report.updated += 1;
             } else {
                 report.skipped += 1;
@@ -667,23 +1090,25 @@ pub fn merge_entries(existing: &[Entry], incoming: &[Entry]) -> (Vec<Entry>, Mer
             continue;
         }
 
-        // Rule 2: no id match — same secret/issuer/account is a duplicate.
-        // Shares its comparator with `find_duplicate` rather than redefining
-        // "same account" a second time.
-        let duplicate = find_duplicate(&result, &inc.secret, inc.issuer.as_deref(), &inc.account).is_some();
-        if duplicate {
+        // Rule 2: no live id match — the same secret/issuer/account as a
+        // live entry is a duplicate. Shares its comparator with
+        // `find_duplicate` rather than redefining "same account" a second
+        // time.
+        if find_duplicate(&result.entries, &inc.secret, inc.issuer.as_deref(), &inc.account).is_some() {
             report.skipped += 1;
             continue;
         }
 
-        // An orphan tombstone (nothing locally to delete) is a no-op, not
-        // a new dead entry.
-        if inc.deleted_at.is_some() {
-            report.skipped += 1;
-            continue;
+        // Rule 3: the entry was deleted here, and the file being imported
+        // still has it. Importing it is how the user asks for it back.
+        let mut entry = inc.clone();
+        if let Some(idx) = result.tombstones.iter().position(|t| t.id == inc.id) {
+            result.tombstones.remove(idx);
+            entry.updated_at = entry.updated_at.max(now);
         }
 
-        result.push(inc.clone());
+        // New here (or restored): added.
+        result.entries.push(entry);
         report.added += 1;
     }
 
@@ -693,6 +1118,7 @@ pub fn merge_entries(existing: &[Entry], incoming: &[Entry]) -> (Vec<Entry>, Mer
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::strategy::Strategy;
     use std::collections::BTreeSet;
 
     fn entry(id: Uuid, issuer: &str, account: &str, secret: &str, updated_at: i64) -> Entry {
@@ -711,15 +1137,92 @@ mod tests {
             sort: 0,
             created_at: 1_000,
             updated_at,
-            deleted_at: None,
             ext: BTreeMap::new(),
         }
     }
 
-    fn tombstone_of(mut e: Entry, deleted_at: i64) -> Entry {
-        e.deleted_at = Some(deleted_at);
-        e.updated_at = deleted_at;
-        e
+    // The older tests below are about entries alone. These four keep them
+    // short: a vault that holds `entries` and nothing else, sealed and
+    // opened through the real functions.
+
+    fn seal_entries(vault_id: Uuid, entries: &[Entry], key: &crypto::VaultKey) -> Result<Vec<u8>, VaultError> {
+        seal_vault(&VaultContents::with_entries(vault_id, entries.to_vec()), key)
+    }
+
+    fn open_entries(bytes: &[u8], key: &crypto::VaultKey) -> Result<Vec<Entry>, VaultError> {
+        open_vault(bytes, key).map(|contents| contents.entries)
+    }
+
+    fn export_entries(vault_id: Uuid, entries: &[Entry], passphrase: &str) -> Result<Vec<u8>, VaultError> {
+        seal_vault_for_export(&VaultContents::with_entries(vault_id, entries.to_vec()), passphrase)
+    }
+
+    fn import_entries(bytes: &[u8], passphrase: &str) -> Result<Vec<Entry>, VaultError> {
+        open_vault_with_passphrase(bytes, passphrase).map(|contents| contents.entries)
+    }
+
+    // And three for looking at a file from outside this crate's own reading
+    // of it: writing one this version would never write, and reading back
+    // what was really written.
+
+    /// A vault file with exactly `payload` — any bytes at all — as its
+    /// payload, `slots` as its slots and `file_fields` as extra top-level
+    /// keys: what a later version, an earlier one, or anyone else who knows
+    /// the key could have written.
+    fn seal_raw_bytes(
+        payload: &[u8],
+        key: &crypto::VaultKey,
+        slots: Vec<Slot>,
+        file_fields: &[(&str, JsonValue)],
+    ) -> Vec<u8> {
+        let vault_id = Uuid::new_v4();
+        let nonce = crypto::random_nonce();
+        let aad = header_aad(FORMAT_NAME, CURRENT_VERSION, vault_id, &slots, CIPHER_NAME);
+        let ciphertext = crypto::seal(key.as_bytes(), &nonce, &aad, payload).unwrap();
+        let mut file = serde_json::json!({
+            "format": FORMAT_NAME,
+            "version": CURRENT_VERSION,
+            "vault_id": vault_id,
+            "slots": slots,
+            "cipher": CIPHER_NAME,
+            "nonce": BASE64.encode(nonce),
+            "payload": BASE64.encode(ciphertext),
+        });
+        for (name, value) in file_fields {
+            file[*name] = value.clone();
+        }
+        serde_json::to_vec(&file).unwrap()
+    }
+
+    fn seal_raw(payload: &JsonValue, key: &crypto::VaultKey) -> Vec<u8> {
+        seal_raw_bytes(&serde_json::to_vec(payload).unwrap(), key, Vec::new(), &[])
+    }
+
+    /// The decrypted payload document of `bytes`, as the JSON that is
+    /// really in the file.
+    fn payload_json(bytes: &[u8], key: &crypto::VaultKey) -> JsonValue {
+        let file: VaultFile = serde_json::from_slice(bytes).unwrap();
+        let nonce: [u8; crypto::NONCE_LEN] = BASE64.decode(&file.nonce).unwrap().try_into().unwrap();
+        let aad = header_aad(&file.format, file.version, file.vault_id, &file.slots, &file.cipher);
+        let plaintext =
+            crypto::open(key.as_bytes(), &nonce, &aad, &BASE64.decode(&file.payload).unwrap()).unwrap();
+        serde_json::from_slice(&plaintext).unwrap()
+    }
+
+    fn live_json(id: Uuid, account: &str, secret: &str) -> JsonValue {
+        serde_json::json!({
+            "id": id, "type": "totp", "issuer": "Example", "account": account, "secret": secret,
+            "algorithm": "SHA1", "digits": 6, "period": 30, "favorite": false, "sort": 0,
+            "created_at": 1_000, "updated_at": 2_000
+        })
+    }
+
+    fn payload_of(entries: Vec<JsonValue>) -> JsonValue {
+        serde_json::json!({ "schema": 1, "entries": entries })
+    }
+
+    fn malformed_payload() -> Result<VaultContents, VaultError> {
+        Err(VaultError::Malformed(PAYLOAD_MALFORMED.to_string()))
     }
 
     // ---- Entry (de)serialization ---------------------------------------
@@ -807,33 +1310,49 @@ mod tests {
             sort: 3,
             created_at: 1_000,
             updated_at: 2_000,
-            deleted_at: Some(3_000),
             ext: BTreeMap::new(),
         }
     }
 
+    fn keys_of(value: &JsonValue) -> BTreeSet<String> {
+        value.as_object().expect("a JSON object").keys().cloned().collect()
+    }
+
+    fn names(list: &[&str]) -> BTreeSet<String> {
+        let set: BTreeSet<String> = list.iter().map(|name| name.to_string()).collect();
+        assert_eq!(set.len(), list.len(), "a reserved-name list names something twice");
+        set
+    }
+
     #[test]
-    fn reserved_entry_fields_are_exactly_the_keys_entry_serializes() {
-        let value = serde_json::to_value(fully_populated_entry()).unwrap();
-        let serialized: BTreeSet<&str> = value
-            .as_object()
-            .expect("an entry serializes to a JSON object")
-            .keys()
-            .map(String::as_str)
-            .collect();
-        let reserved: BTreeSet<&str> = RESERVED_ENTRY_FIELDS.iter().copied().collect();
+    fn reserved_entry_fields_are_exactly_the_keys_an_entries_element_can_carry() {
+        // An element of `entries` is a live entry or a tombstone; between
+        // them these are all the keys this version gives a meaning to.
+        let mut serialized = keys_of(&serde_json::to_value(fully_populated_entry()).unwrap());
+        serialized.extend(keys_of(&serde_json::to_value(Tombstone { id: Uuid::new_v4(), deleted_at: 3_000 }).unwrap()));
 
         assert_eq!(
-            reserved.len(),
-            RESERVED_ENTRY_FIELDS.len(),
-            "RESERVED_ENTRY_FIELDS lists a name more than once"
+            serialized,
+            names(RESERVED_ENTRY_FIELDS),
+            "RESERVED_ENTRY_FIELDS must list exactly the JSON keys `Entry` and `Tombstone` serialize — a \
+             field was added to (or removed from) one of them without updating the list, which would let \
+             an `ext` key shadow it and make a sealed vault unopenable"
         );
-        assert_eq!(
-            serialized, reserved,
-            "RESERVED_ENTRY_FIELDS must list exactly the JSON keys `Entry` serializes — a field was \
-             added to (or removed from) `Entry` without updating the list, which would let an `ext` \
-             key shadow it and make a sealed vault unopenable"
-        );
+    }
+
+    #[test]
+    fn the_other_reserved_name_lists_are_exactly_what_this_version_writes_at_each_level() {
+        // The file: a vault with nothing carried has exactly the seven keys.
+        let key = crypto::VaultKey::generate();
+        let sealed = seal_vault(&VaultContents::new(Uuid::new_v4()), &key).unwrap();
+        assert_eq!(keys_of(&serde_json::from_slice(&sealed).unwrap()), names(RESERVED_FILE_FIELDS));
+
+        // The payload document: exactly the two.
+        assert_eq!(keys_of(&payload_json(&sealed, &key)), names(RESERVED_PAYLOAD_FIELDS));
+
+        // A slot: `type`, and then whatever its fields are.
+        let slot = Slot { slot_type: "passphrase".to_string(), fields: BTreeMap::new() };
+        assert_eq!(keys_of(&serde_json::to_value(slot).unwrap()), names(RESERVED_SLOT_FIELDS));
     }
 
     /// An entry whose `ext` holds every reserved name (with a value of the
@@ -873,41 +1392,43 @@ mod tests {
         );
 
         let vault_key = crypto::VaultKey::generate();
-        let sealed = seal_vault(Uuid::new_v4(), &[colliding.clone(), untouched.clone()], &vault_key).unwrap();
-        let opened = open_vault(&sealed, &vault_key).expect("a vault this crate sealed must always open again");
+        let sealed = seal_entries(Uuid::new_v4(), &[colliding.clone(), untouched.clone()], &vault_key).unwrap();
+        let opened = open_entries(&sealed, &vault_key).expect("a vault this crate sealed must always open again");
 
         assert_eq!(opened, vec![without_the_reserved_keys(colliding), untouched]);
     }
 
     #[test]
-    fn seal_never_lets_an_ext_key_fill_in_an_absent_optional_field() {
-        // The quiet variant of the same bug: `entry()` leaves `note`,
-        // `counter` and `deleted_at` as `None`, so they are skipped on
-        // serialization — and correctly typed `ext` values under those
-        // names would be read back *as* those fields, with no error at all.
+    fn seal_never_lets_an_ext_key_fill_in_an_absent_field_or_delete_the_entry() {
+        // The quiet variant of the same bug: `entry()` leaves `note` and
+        // `counter` as `None`, so they are skipped on serialization — and
+        // correctly typed `ext` values under those names would be read back
+        // *as* those fields, with no error at all. Worst of all is
+        // `deleted_at`, which is not a field of a live entry at all: an
+        // element of `entries` that carries one is a tombstone.
         let mut e = entry(Uuid::new_v4(), "Example", "alice@example.com", "JBSWY3DPEHPK3PXP", 100);
         e.ext.insert("deleted_at".to_string(), serde_json::json!(1));
         e.ext.insert("note".to_string(), serde_json::json!("injected"));
         e.ext.insert("counter".to_string(), serde_json::json!(99));
 
-        let as_is: Entry = serde_json::from_slice(&serde_json::to_vec(&e).unwrap()).unwrap();
-        assert_eq!(
-            as_is.deleted_at,
-            Some(1),
-            "precondition: serialized as it stands, the `ext` key would turn a live entry into a tombstone"
+        let as_is: EntryRecord = serde_json::from_slice(&serde_json::to_vec(&e).unwrap()).unwrap();
+        assert!(
+            matches!(as_is, EntryRecord::Tombstone(Tombstone { deleted_at: 1, .. })),
+            "precondition: serialized as it stands, the `ext` key would turn a live entry into a tombstone \
+             and throw the rest of it away"
         );
 
         let vault_key = crypto::VaultKey::generate();
-        let sealed = seal_vault(Uuid::new_v4(), std::slice::from_ref(&e), &vault_key).unwrap();
+        let sealed = seal_entries(Uuid::new_v4(), std::slice::from_ref(&e), &vault_key).unwrap();
         let opened = open_vault(&sealed, &vault_key).unwrap();
 
-        assert_eq!(opened.len(), 1);
-        assert_eq!(opened[0].deleted_at, None, "the entry must still be live");
-        assert_eq!(opened[0].note, None);
-        assert_eq!(opened[0].counter, None);
-        assert!(opened[0].ext.is_empty());
-        assert_eq!(opened[0].id, e.id);
-        assert_eq!(opened[0].secret, e.secret);
+        assert!(opened.tombstones.is_empty(), "the entry must still be live");
+        assert_eq!(opened.entries.len(), 1);
+        assert_eq!(opened.entries[0].note, None);
+        assert_eq!(opened.entries[0].counter, None);
+        assert!(opened.entries[0].ext.is_empty());
+        assert_eq!(opened.entries[0].id, e.id);
+        assert_eq!(opened.entries[0].secret, e.secret);
     }
 
     #[test]
@@ -916,9 +1437,9 @@ mod tests {
         // this pins that an export can't be made unopenable either.
         let colliding = entry_with_colliding_ext();
         let sealed =
-            seal_vault_for_export(Uuid::new_v4(), std::slice::from_ref(&colliding), "correct horse battery staple")
+            export_entries(Uuid::new_v4(), std::slice::from_ref(&colliding), "correct horse battery staple")
                 .unwrap();
-        let opened = open_vault_with_passphrase(&sealed, "correct horse battery staple")
+        let opened = import_entries(&sealed, "correct horse battery staple")
             .expect("an export this crate sealed must always open again");
 
         assert_eq!(opened, vec![without_the_reserved_keys(colliding)]);
@@ -935,8 +1456,8 @@ mod tests {
             entry(Uuid::new_v4(), "Другой", "bob@example.com", "KRSXG5CTMVRXEZLU", 200),
         ];
 
-        let sealed = seal_vault(vault_id, &entries, &vault_key).unwrap();
-        let opened = open_vault(&sealed, &vault_key).unwrap();
+        let sealed = seal_entries(vault_id, &entries, &vault_key).unwrap();
+        let opened = open_entries(&sealed, &vault_key).unwrap();
 
         assert_eq!(opened, entries);
     }
@@ -944,7 +1465,7 @@ mod tests {
     #[test]
     fn vault_round_trip_at_rest_has_empty_slots() {
         let vault_key = crypto::VaultKey::generate();
-        let sealed = seal_vault(Uuid::new_v4(), &[], &vault_key).unwrap();
+        let sealed = seal_entries(Uuid::new_v4(), &[], &vault_key).unwrap();
         let file: VaultFile = serde_json::from_slice(&sealed).unwrap();
         assert!(file.slots.is_empty());
         assert_eq!(file.format, FORMAT_NAME);
@@ -957,13 +1478,13 @@ mod tests {
         let vault_id = Uuid::new_v4();
         let entries = vec![entry(Uuid::new_v4(), "Example", "alice@example.com", "JBSWY3DPEHPK3PXP", 100)];
 
-        let sealed = seal_vault_for_export(vault_id, &entries, "correct horse battery staple").unwrap();
+        let sealed = export_entries(vault_id, &entries, "correct horse battery staple").unwrap();
 
         let file: VaultFile = serde_json::from_slice(&sealed).unwrap();
         assert_eq!(file.slots.len(), 1);
         assert_eq!(file.slots[0].slot_type, "passphrase");
 
-        let opened = open_vault_with_passphrase(&sealed, "correct horse battery staple").unwrap();
+        let opened = import_entries(&sealed, "correct horse battery staple").unwrap();
         assert_eq!(opened, entries);
     }
 
@@ -981,7 +1502,7 @@ mod tests {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/s5_export_sample.ferrumvault");
         let bytes = std::fs::read(path).expect("fixture file must exist and be readable");
 
-        let entries = open_vault_with_passphrase(&bytes, "s5-fixture-passphrase-do-not-reuse")
+        let entries = import_entries(&bytes, "s5-fixture-passphrase-do-not-reuse")
             .expect("the golden S5 export fixture must still open with its documented passphrase");
 
         assert_eq!(entries.len(), 2);
@@ -1012,15 +1533,15 @@ mod tests {
         // Wrong passphrase against the same real-world fixture file must
         // still fail cleanly, not just in a freshly-sealed-in-memory test.
         assert_eq!(
-            open_vault_with_passphrase(&bytes, "wrong passphrase"),
+            import_entries(&bytes, "wrong passphrase"),
             Err(VaultError::WrongPassphrase)
         );
     }
 
     #[test]
     fn export_wrong_passphrase_fails_cleanly() {
-        let sealed = seal_vault_for_export(Uuid::new_v4(), &[], "right passphrase").unwrap();
-        let result = open_vault_with_passphrase(&sealed, "wrong passphrase");
+        let sealed = export_entries(Uuid::new_v4(), &[], "right passphrase").unwrap();
+        let result = import_entries(&sealed, "wrong passphrase");
         assert_eq!(result, Err(VaultError::WrongPassphrase));
     }
 
@@ -1056,8 +1577,8 @@ mod tests {
 
         // Same vault, same entries, same passphrase — everything a caller
         // controls is identical, so any difference comes from the writer.
-        let first = seal_vault_for_export(vault_id, &entries, passphrase).unwrap();
-        let second = seal_vault_for_export(vault_id, &entries, passphrase).unwrap();
+        let first = export_entries(vault_id, &entries, passphrase).unwrap();
+        let second = export_entries(vault_id, &entries, passphrase).unwrap();
 
         assert_ne!(
             wrapped_key_text(&first),
@@ -1077,26 +1598,26 @@ mod tests {
 
         // And each key opens only its own export: recovering one export's
         // key (say, by cracking its passphrase) gives nothing on the other.
-        assert_eq!(open_vault(&first, &first_key).unwrap(), entries);
-        assert_eq!(open_vault(&second, &second_key).unwrap(), entries);
-        assert_eq!(open_vault(&first, &second_key), Err(VaultError::Tampered));
-        assert_eq!(open_vault(&second, &first_key), Err(VaultError::Tampered));
+        assert_eq!(open_entries(&first, &first_key).unwrap(), entries);
+        assert_eq!(open_entries(&second, &second_key).unwrap(), entries);
+        assert_eq!(open_entries(&first, &second_key), Err(VaultError::Tampered));
+        assert_eq!(open_entries(&second, &first_key), Err(VaultError::Tampered));
     }
 
     #[test]
     fn at_rest_file_opened_with_wrong_key_fails_cleanly() {
         let vault_key = crypto::VaultKey::generate();
         let wrong_key = crypto::VaultKey::generate();
-        let sealed = seal_vault(Uuid::new_v4(), &[], &vault_key).unwrap();
-        let result = open_vault(&sealed, &wrong_key);
+        let sealed = seal_entries(Uuid::new_v4(), &[], &vault_key).unwrap();
+        let result = open_entries(&sealed, &wrong_key);
         assert_eq!(result, Err(VaultError::Tampered));
     }
 
     #[test]
     fn at_rest_file_has_no_passphrase_slot_to_open_with_a_passphrase() {
         let vault_key = crypto::VaultKey::generate();
-        let sealed = seal_vault(Uuid::new_v4(), &[], &vault_key).unwrap();
-        let result = open_vault_with_passphrase(&sealed, "anything");
+        let sealed = seal_entries(Uuid::new_v4(), &[], &vault_key).unwrap();
+        let result = import_entries(&sealed, "anything");
         assert_eq!(result, Err(VaultError::NoPassphraseSlot));
     }
 
@@ -1106,7 +1627,7 @@ mod tests {
     fn tampered_payload_byte_fails_to_open() {
         let vault_key = crypto::VaultKey::generate();
         let entries = vec![entry(Uuid::new_v4(), "Example", "alice@example.com", "JBSWY3DPEHPK3PXP", 1)];
-        let sealed = seal_vault(Uuid::new_v4(), &entries, &vault_key).unwrap();
+        let sealed = seal_entries(Uuid::new_v4(), &entries, &vault_key).unwrap();
 
         let mut file: VaultFile = serde_json::from_slice(&sealed).unwrap();
         // Flip a byte in the middle of the base64 payload text.
@@ -1116,13 +1637,13 @@ mod tests {
         file.payload = String::from_utf8(payload_bytes).unwrap();
 
         let tampered = serde_json::to_vec(&file).unwrap();
-        assert_eq!(open_vault(&tampered, &vault_key), Err(VaultError::Tampered));
+        assert_eq!(open_entries(&tampered, &vault_key), Err(VaultError::Tampered));
     }
 
     #[test]
     fn tampered_nonce_fails_to_open() {
         let vault_key = crypto::VaultKey::generate();
-        let sealed = seal_vault(Uuid::new_v4(), &[], &vault_key).unwrap();
+        let sealed = seal_entries(Uuid::new_v4(), &[], &vault_key).unwrap();
 
         let mut file: VaultFile = serde_json::from_slice(&sealed).unwrap();
         let mut nonce_bytes = file.nonce.into_bytes();
@@ -1131,7 +1652,7 @@ mod tests {
         file.nonce = String::from_utf8(nonce_bytes).unwrap();
 
         let tampered = serde_json::to_vec(&file).unwrap();
-        assert_eq!(open_vault(&tampered, &vault_key), Err(VaultError::Tampered));
+        assert_eq!(open_entries(&tampered, &vault_key), Err(VaultError::Tampered));
     }
 
     #[test]
@@ -1141,54 +1662,54 @@ mod tests {
         // cipher itself — this is exactly what authenticating the header
         // alongside the payload is for (`FORMAT.md`).
         let vault_key = crypto::VaultKey::generate();
-        let sealed = seal_vault(Uuid::new_v4(), &[], &vault_key).unwrap();
+        let sealed = seal_entries(Uuid::new_v4(), &[], &vault_key).unwrap();
 
         let mut file: VaultFile = serde_json::from_slice(&sealed).unwrap();
         file.vault_id = Uuid::new_v4();
 
         let tampered = serde_json::to_vec(&file).unwrap();
-        assert_eq!(open_vault(&tampered, &vault_key), Err(VaultError::Tampered));
+        assert_eq!(open_entries(&tampered, &vault_key), Err(VaultError::Tampered));
     }
 
     #[test]
     fn corrupted_header_json_fails_cleanly_not_a_panic() {
         let vault_key = crypto::VaultKey::generate();
-        let sealed = seal_vault(Uuid::new_v4(), &[], &vault_key).unwrap();
+        let sealed = seal_entries(Uuid::new_v4(), &[], &vault_key).unwrap();
         let mut corrupted = sealed.clone();
         // Truncate the file mid-header — this must be a clean error, never
         // a panic, since a corrupted file is exactly what this test
         // simulates (accidental truncation, a bad transfer, disk damage).
         corrupted.truncate(10);
-        let result = open_vault(&corrupted, &vault_key);
+        let result = open_entries(&corrupted, &vault_key);
         assert!(matches!(result, Err(VaultError::Malformed(_))));
     }
 
     #[test]
     fn garbage_bytes_fail_cleanly_not_a_panic() {
         let vault_key = crypto::VaultKey::generate();
-        let result = open_vault(b"not json at all", &vault_key);
+        let result = open_entries(b"not json at all", &vault_key);
         assert!(matches!(result, Err(VaultError::Malformed(_))));
     }
 
     #[test]
     fn unknown_version_is_rejected() {
         let vault_key = crypto::VaultKey::generate();
-        let sealed = seal_vault(Uuid::new_v4(), &[], &vault_key).unwrap();
+        let sealed = seal_entries(Uuid::new_v4(), &[], &vault_key).unwrap();
         let mut file: VaultFile = serde_json::from_slice(&sealed).unwrap();
         file.version = 999;
         let tampered = serde_json::to_vec(&file).unwrap();
-        assert_eq!(open_vault(&tampered, &vault_key), Err(VaultError::UnsupportedVersion(999)));
+        assert_eq!(open_entries(&tampered, &vault_key), Err(VaultError::UnsupportedVersion(999)));
     }
 
     #[test]
     fn unsupported_format_name_is_rejected() {
         let vault_key = crypto::VaultKey::generate();
-        let sealed = seal_vault(Uuid::new_v4(), &[], &vault_key).unwrap();
+        let sealed = seal_entries(Uuid::new_v4(), &[], &vault_key).unwrap();
         let mut file: VaultFile = serde_json::from_slice(&sealed).unwrap();
         file.format = "some-other-vault-format".to_string();
         let tampered = serde_json::to_vec(&file).unwrap();
         assert_eq!(
-            open_vault(&tampered, &vault_key),
+            open_entries(&tampered, &vault_key),
             Err(VaultError::UnsupportedFormat("some-other-vault-format".to_string()))
         );
     }
@@ -1196,7 +1717,7 @@ mod tests {
     #[test]
     fn vault_file_preserves_unknown_top_level_fields_on_round_trip() {
         let vault_key = crypto::VaultKey::generate();
-        let sealed = seal_vault(Uuid::new_v4(), &[], &vault_key).unwrap();
+        let sealed = seal_entries(Uuid::new_v4(), &[], &vault_key).unwrap();
         let mut value: serde_json::Value = serde_json::from_slice(&sealed).unwrap();
         value["sync_hint"] = serde_json::json!("future-phase-3-field");
 
@@ -1209,89 +1730,191 @@ mod tests {
         assert_eq!(round_tripped, value);
     }
 
-    // ---- Merge rules, each exercised independently -----------------------
+    // ---- Merge rules, each exercised independently (FORMAT.md §6) ---------
+
+    /// The time of the import in these tests: later than every timestamp
+    /// the entries carry unless a test says otherwise.
+    const NOW: i64 = 10_000;
+
+    fn vault_of(entries: Vec<Entry>) -> VaultContents {
+        VaultContents::with_entries(Uuid::new_v4(), entries)
+    }
 
     #[test]
     fn merge_rule1_newer_updated_at_wins_by_id() {
         let id = Uuid::new_v4();
-        let existing = vec![entry(id, "Example", "alice@example.com", "SECRETAAAA", 100)];
-        let mut newer = existing[0].clone();
+        let existing = vault_of(vec![entry(id, "Example", "alice@example.com", "SECRETAAAA", 100)]);
+        let mut newer = existing.entries[0].clone();
         newer.account = "alice-new@example.com".to_string();
         newer.updated_at = 200;
 
-        let (merged, report) = merge_entries(&existing, &[newer.clone()]);
-        assert_eq!(merged, vec![newer]);
+        let (merged, report) = merge_entries(&existing, std::slice::from_ref(&newer), NOW);
+        assert_eq!(merged.entries, vec![newer], "taken as it is — an update is not re-stamped");
         assert_eq!(report, MergeReport { added: 0, updated: 1, skipped: 0 });
     }
 
     #[test]
     fn merge_rule1_older_updated_at_is_skipped() {
         let id = Uuid::new_v4();
-        let existing = vec![entry(id, "Example", "alice@example.com", "SECRETAAAA", 200)];
-        let mut older = existing[0].clone();
+        let existing = vault_of(vec![entry(id, "Example", "alice@example.com", "SECRETAAAA", 200)]);
+        let mut older = existing.entries[0].clone();
         older.account = "alice-old@example.com".to_string();
         older.updated_at = 100;
 
-        let (merged, report) = merge_entries(&existing, &[older]);
+        let (merged, report) = merge_entries(&existing, &[older], NOW);
         assert_eq!(merged, existing);
         assert_eq!(report, MergeReport { added: 0, updated: 0, skipped: 1 });
     }
 
     #[test]
     fn merge_rule2_no_id_match_same_secret_issuer_account_is_duplicate() {
-        let existing = vec![entry(Uuid::new_v4(), "Example", "alice@example.com", "SECRETAAAA", 100)];
+        let existing = vault_of(vec![entry(Uuid::new_v4(), "Example", "alice@example.com", "SECRETAAAA", 100)]);
         // Different id, but same secret/issuer/account.
         let incoming = entry(Uuid::new_v4(), "Example", "alice@example.com", "SECRETAAAA", 500);
 
-        let (merged, report) = merge_entries(&existing, &[incoming]);
+        let (merged, report) = merge_entries(&existing, &[incoming], NOW);
         assert_eq!(merged, existing, "existing entry is kept, not overwritten");
         assert_eq!(report, MergeReport { added: 0, updated: 0, skipped: 1 });
     }
 
     #[test]
-    fn merge_rule3_newer_tombstone_deletes_matching_entry() {
+    fn merge_rule3_an_entry_deleted_here_is_restored_whatever_the_timestamps_say() {
+        // The account was deleted at 500; the backup being imported was
+        // made before that and has it as of 100. Until 2026-12-11 "the
+        // newer one wins" made this a skip: the user imported their backup
+        // and the account stayed gone, with nothing on screen to say why.
         let id = Uuid::new_v4();
-        let existing = vec![entry(id, "Example", "alice@example.com", "SECRETAAAA", 100)];
-        let tombstone = tombstone_of(existing[0].clone(), 200);
+        let from_the_backup = entry(id, "Example", "alice@example.com", "SECRETAAAA", 100);
+        let mut existing = vault_of(vec![entry(Uuid::new_v4(), "Other", "bob@example.com", "SECRETBBBB", 50)]);
+        existing.tombstones.push(Tombstone { id, deleted_at: 500 });
 
-        let (merged, report) = merge_entries(&existing, std::slice::from_ref(&tombstone));
-        assert_eq!(merged, vec![tombstone]);
-        assert_eq!(report, MergeReport { added: 0, updated: 1, skipped: 0 });
+        let (merged, report) = merge_entries(&existing, std::slice::from_ref(&from_the_backup), NOW);
+
+        assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: 0 }, "a restored account is an added one");
+        assert!(merged.tombstones.is_empty(), "the marker is gone: the entry is not deleted any more");
+        assert_eq!(merged.entries.len(), 2);
+        let restored = &merged.entries[1];
+        // Everything about it is as the backup had it…
+        assert_eq!(Entry { updated_at: 100, ..restored.clone() }, from_the_backup);
+        // …except that it changed here, now: later than the delete, and
+        // later than any export made while it was gone.
+        assert_eq!(restored.updated_at, NOW);
     }
 
     #[test]
-    fn merge_rule3_older_tombstone_is_ignored() {
+    fn merge_rule3_restores_also_when_the_backup_copy_is_the_newer_one_and_keeps_its_time() {
+        // Deleted here at 500, edited somewhere else at 20,000 — later than
+        // the import itself. Restored all the same, and its own, later
+        // timestamp is not moved back.
         let id = Uuid::new_v4();
-        let existing = vec![entry(id, "Example", "alice@example.com", "SECRETAAAA", 500)];
-        let stale_tombstone = tombstone_of(existing[0].clone(), 100);
+        let mut existing = vault_of(Vec::new());
+        existing.tombstones.push(Tombstone { id, deleted_at: 500 });
+        let edited_later = entry(id, "Example", "alice@example.com", "SECRETAAAA", 20_000);
 
-        let (merged, report) = merge_entries(&existing, &[stale_tombstone]);
-        assert_eq!(merged, existing, "the live entry must survive a stale tombstone");
+        let (merged, report) = merge_entries(&existing, std::slice::from_ref(&edited_later), NOW);
+        assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: 0 });
+        assert_eq!(merged.entries, vec![edited_later]);
+        assert!(merged.tombstones.is_empty());
+    }
+
+    #[test]
+    fn merge_rule3_does_not_restore_beside_a_copy_the_user_already_added_back() {
+        // Deleted, then added again by hand (a new id, the same account).
+        // The old backup's copy is that same account: a duplicate under
+        // rule 2, not a second entry.
+        let old_id = Uuid::new_v4();
+        let added_back = entry(Uuid::new_v4(), "Example", "alice@example.com", "SECRETAAAA", 900);
+        let mut existing = vault_of(vec![added_back]);
+        existing.tombstones.push(Tombstone { id: old_id, deleted_at: 500 });
+
+        let from_the_backup = entry(old_id, "Example", "alice@example.com", "SECRETAAAA", 100);
+        let (merged, report) = merge_entries(&existing, &[from_the_backup], NOW);
+
+        assert_eq!(merged, existing, "nothing changes — the marker for the old id included");
         assert_eq!(report, MergeReport { added: 0, updated: 0, skipped: 1 });
     }
 
     #[test]
-    fn merge_orphan_tombstone_with_no_match_is_skipped_not_inserted() {
-        let existing: Vec<Entry> = vec![];
-        let orphan_tombstone = tombstone_of(
-            entry(Uuid::new_v4(), "Ghost", "nobody@example.com", "GHOSTSECRET", 100),
-            150,
+    fn merge_rule3_a_tombstone_in_an_imported_file_never_deletes_a_live_entry() {
+        // An export from another phone on which this account was deleted
+        // *after* this phone last touched it. Under the old rule 3 that
+        // newer tombstone deleted the account here. An import adds and
+        // restores; it never deletes.
+        let id = Uuid::new_v4();
+        let key = crypto::VaultKey::generate();
+        let wrapped = crypto::wrap_key_with_passphrase_params(&key, PASSPHRASE, FAST).unwrap();
+        let other_id = Uuid::new_v4();
+        let file = seal_raw_bytes(
+            &serde_json::to_vec(&payload_of(vec![
+                serde_json::json!({ "id": id, "deleted_at": 9_000 }),
+                live_json(other_id, "new@example.com", "SECRETNEW00"),
+                serde_json::json!({ "id": Uuid::new_v4(), "deleted_at": 9_000 }),
+            ]))
+            .unwrap(),
+            &key,
+            vec![Slot::from_passphrase(&wrapped)],
+            &[],
         );
+        let imported = open_vault_with_passphrase(&file, PASSPHRASE).unwrap();
+        assert_eq!(imported.tombstones.len(), 2, "the file's tombstones are read…");
 
-        let (merged, report) = merge_entries(&existing, &[orphan_tombstone]);
-        assert!(merged.is_empty());
-        assert_eq!(report, MergeReport { added: 0, updated: 0, skipped: 1 });
+        let existing = vault_of(vec![entry(id, "Example", "alice@example.com", "SECRETAAAA", 100)]);
+        // …and that is all that happens to them: `merge_entries` takes the
+        // file's live entries and has no parameter a tombstone could come
+        // in through.
+        let (merged, report) = merge_entries(&existing, &imported.entries, NOW);
+
+        assert_eq!(merged.entries.len(), 2);
+        assert_eq!(merged.entries[0], existing.entries[0], "still there, still live, untouched");
+        assert_eq!(merged.entries[1].id, other_id);
+        assert!(merged.tombstones.is_empty(), "the file's tombstones are not kept either");
+        assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: 0 }, "and they are not counted");
+    }
+
+    #[test]
+    fn merge_a_deleted_account_is_never_a_duplicate_so_adding_it_again_adds_it() {
+        // The account was deleted: all that is left is a marker with an id.
+        // The same account arriving again from anywhere else — a QR code, a
+        // list, another app's export, all of which give it a fresh id — has
+        // nothing to be a duplicate *of*.
+        let mut existing = vault_of(Vec::new());
+        existing.tombstones.push(Tombstone { id: Uuid::new_v4(), deleted_at: 500 });
+        assert_eq!(find_duplicate(&existing.entries, "SECRETAAAA", Some("Example"), "alice@example.com"), None);
+
+        let again = entry(Uuid::new_v4(), "Example", "alice@example.com", "SECRETAAAA", 600);
+        let (merged, report) = merge_entries(&existing, std::slice::from_ref(&again), NOW);
+        assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: 0 });
+        assert_eq!(merged.entries, vec![again], "a new id matched no marker, so it is taken as it is");
+        assert_eq!(merged.tombstones, existing.tombstones, "the old marker is a different id and stays");
     }
 
     #[test]
     fn merge_new_entry_with_no_match_at_all_is_added() {
-        let existing = vec![entry(Uuid::new_v4(), "Example", "alice@example.com", "SECRETAAAA", 100)];
+        let existing = vault_of(vec![entry(Uuid::new_v4(), "Example", "alice@example.com", "SECRETAAAA", 100)]);
         let new_entry = entry(Uuid::new_v4(), "Other", "carol@example.com", "SECRETBBBB", 50);
 
-        let (merged, report) = merge_entries(&existing, std::slice::from_ref(&new_entry));
-        assert_eq!(merged.len(), 2);
-        assert!(merged.contains(&new_entry));
+        let (merged, report) = merge_entries(&existing, std::slice::from_ref(&new_entry), NOW);
+        assert_eq!(merged.entries.len(), 2);
+        assert!(merged.entries.contains(&new_entry));
         assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: 0 });
+    }
+
+    #[test]
+    fn merge_changes_nothing_of_the_vault_but_its_entries() {
+        // The vault's id, the tombstones no incoming entry restores, and
+        // everything it carries for a later version come through a merge
+        // exactly as they were: an import brings in entries, nothing else.
+        let mut existing = vault_of(vec![entry(Uuid::new_v4(), "Example", "alice@example.com", "SECRETAAAA", 100)]);
+        existing.tombstones.push(Tombstone { id: Uuid::new_v4(), deleted_at: 500 });
+        existing.carried = carried_sample();
+
+        let incoming = entry(Uuid::new_v4(), "Other", "carol@example.com", "SECRETBBBB", 50);
+        let (merged, _) = merge_entries(&existing, &[incoming], NOW);
+
+        assert_eq!(merged.vault_id, existing.vault_id);
+        assert_eq!(merged.tombstones, existing.tombstones);
+        assert_eq!(merged.carried, existing.carried);
+        assert_eq!(merged.entries.len(), 2);
     }
 
     // ---- find_duplicate (FR-AC-6), independent of merge_entries ---------
@@ -1321,31 +1944,37 @@ mod tests {
     fn merge_report_counts_across_a_mixed_batch() {
         let keep_id = Uuid::new_v4();
         let update_id = Uuid::new_v4();
-        let existing = vec![
+        let deleted_id = Uuid::new_v4();
+        let mut existing = vault_of(vec![
             entry(keep_id, "Keep", "keep@example.com", "SECRETKEEP0", 500),
             entry(update_id, "Update", "update@example.com", "SECRETUPD00", 100),
-        ];
+        ]);
+        existing.tombstones.push(Tombstone { id: deleted_id, deleted_at: 700 });
 
-        let mut newer_update = existing[1].clone();
+        let mut newer_update = existing.entries[1].clone();
         newer_update.updated_at = 999;
         newer_update.note = Some("updated".to_string());
 
         let stale_for_keep = {
-            let mut e = existing[0].clone();
+            let mut e = existing.entries[0].clone();
             e.updated_at = 1; // older than existing -> skipped
             e.account = "stale@example.com".to_string();
             e
         };
 
         let brand_new = entry(Uuid::new_v4(), "New", "new@example.com", "SECRETNEW00", 1);
+        let restored = entry(deleted_id, "Back", "back@example.com", "SECRETBACK0", 2);
 
-        let (merged, report) = merge_entries(&existing, &[newer_update.clone(), stale_for_keep, brand_new.clone()]);
+        let (merged, report) =
+            merge_entries(&existing, &[newer_update.clone(), stale_for_keep, brand_new.clone(), restored], NOW);
 
-        assert_eq!(report, MergeReport { added: 1, updated: 1, skipped: 1 });
-        assert!(merged.contains(&newer_update));
-        assert!(merged.contains(&brand_new));
-        assert!(merged.contains(&existing[0]));
-        assert_eq!(merged.len(), 3);
+        assert_eq!(report, MergeReport { added: 2, updated: 1, skipped: 1 });
+        assert!(merged.entries.contains(&newer_update));
+        assert!(merged.entries.contains(&brand_new));
+        assert!(merged.entries.contains(&existing.entries[0]));
+        assert!(merged.entries.iter().any(|e| e.id == deleted_id && e.account == "back@example.com"));
+        assert_eq!(merged.entries.len(), 4);
+        assert!(merged.tombstones.is_empty());
     }
 
     // ---- Limits on what an import will read (FORMAT.md §10, 2026-12-11) --
@@ -1361,9 +1990,7 @@ mod tests {
     /// writes — what a later version with stronger parameters, or any other
     /// writer of this format, could produce.
     fn export_with_params(entries: &[Entry], params: crypto::Argon2Params) -> Vec<u8> {
-        let key = crypto::VaultKey::generate();
-        let wrapped = crypto::wrap_key_with_passphrase_params(&key, PASSPHRASE, params).unwrap();
-        seal_vault_with_slots(Uuid::new_v4(), entries, &key, vec![Slot::from_passphrase(&wrapped)]).unwrap()
+        seal_export(&VaultContents::with_entries(Uuid::new_v4(), entries.to_vec()), PASSPHRASE, params).unwrap()
     }
 
     /// The file the 2026-12-11 review reproduced with: a well-formed
@@ -1380,7 +2007,7 @@ mod tests {
         fields.insert("wrapped_key".to_string(), JsonValue::from(BASE64.encode([0u8; 72])));
         let slot = Slot { slot_type: "passphrase".to_string(), fields };
         let key = crypto::VaultKey::from_bytes([1u8; crypto::KEY_LEN]);
-        seal_vault_with_slots(Uuid::new_v4(), &[], &key, vec![slot]).unwrap()
+        seal_raw_bytes(br#"{"schema":1,"entries":[]}"#, &key, vec![slot], &[])
     }
 
     fn many_entries(count: usize) -> Vec<Entry> {
@@ -1408,11 +2035,11 @@ mod tests {
         let export = export_with_params(&entries, FAST);
 
         let at_the_limit = padded_to(export.clone(), MAX_IMPORT_BYTES);
-        assert_eq!(open_vault_with_passphrase(&at_the_limit, PASSPHRASE).unwrap(), entries);
+        assert_eq!(import_entries(&at_the_limit, PASSPHRASE).unwrap(), entries);
 
         let one_over = padded_to(export, MAX_IMPORT_BYTES + 1);
         assert_eq!(
-            open_vault_with_passphrase(&one_over, PASSPHRASE),
+            import_entries(&one_over, PASSPHRASE),
             Err(VaultError::Malformed(IMPORT_TOO_LARGE.to_string()))
         );
     }
@@ -1421,10 +2048,10 @@ mod tests {
     fn an_oversized_file_is_refused_before_it_is_parsed() {
         // Not JSON at all. At the limit it gets as far as the parser, which
         // says so; one byte over, it is turned away on its size alone.
-        let parsed = open_vault_with_passphrase(&vec![b'x'; MAX_IMPORT_BYTES], PASSPHRASE).unwrap_err();
+        let parsed = import_entries(&vec![b'x'; MAX_IMPORT_BYTES], PASSPHRASE).unwrap_err();
         assert!(matches!(&parsed, VaultError::Malformed(text) if text.starts_with("not valid vault JSON")), "{parsed}");
 
-        let refused = open_vault_with_passphrase(&vec![b'x'; MAX_IMPORT_BYTES + 1], PASSPHRASE).unwrap_err();
+        let refused = import_entries(&vec![b'x'; MAX_IMPORT_BYTES + 1], PASSPHRASE).unwrap_err();
         assert_eq!(refused, VaultError::Malformed(IMPORT_TOO_LARGE.to_string()));
     }
 
@@ -1440,7 +2067,7 @@ mod tests {
         ] {
             let export = export_with_params(&entries, at_the_limit);
             assert_eq!(
-                open_vault_with_passphrase(&export, PASSPHRASE).unwrap(),
+                import_entries(&export, PASSPHRASE).unwrap(),
                 entries,
                 "{at_the_limit:?} is within the limits"
             );
@@ -1459,7 +2086,7 @@ mod tests {
             (65_536, 3, 0),
         ] {
             assert_eq!(
-                open_vault_with_passphrase(&export_claiming(m_kib, t, p), PASSPHRASE),
+                import_entries(&export_claiming(m_kib, t, p), PASSPHRASE),
                 refused,
                 "m_kib={m_kib} t={t} p={p}"
             );
@@ -1469,9 +2096,9 @@ mod tests {
         // not refused: the key is derived, and only then does the garbage
         // wrapped key fail — as a wrong passphrase. (Small parameters here;
         // `a_slot_at_the_argon2id_ceiling_opens` covers the ceiling itself.)
-        assert_eq!(open_vault_with_passphrase(&export_claiming(8, 1, 1), PASSPHRASE), Err(VaultError::WrongPassphrase));
+        assert_eq!(import_entries(&export_claiming(8, 1, 1), PASSPHRASE), Err(VaultError::WrongPassphrase));
         assert_eq!(
-            open_vault_with_passphrase(&export_claiming(128, 10, 16), PASSPHRASE),
+            import_entries(&export_claiming(128, 10, 16), PASSPHRASE),
             Err(VaultError::WrongPassphrase)
         );
     }
@@ -1491,7 +2118,7 @@ mod tests {
             // The code path: this error is only produced by the parameter
             // check. A derivation would have ended in `WrongPassphrase`.
             assert_eq!(
-                open_vault_with_passphrase(file, PASSPHRASE),
+                import_entries(file, PASSPHRASE),
                 Err(VaultError::Kdf(IMPORT_KDF_PARAMS_REFUSED.to_string()))
             );
         }
@@ -1503,7 +2130,7 @@ mod tests {
         // A value that does not even fit the parameter's type is not a
         // usable passphrase slot at all (as before) — also without deriving.
         assert_eq!(
-            open_vault_with_passphrase(&export_claiming(1 << 40, 3, 4), PASSPHRASE),
+            import_entries(&export_claiming(1 << 40, 3, 4), PASSPHRASE),
             Err(VaultError::NoPassphraseSlot)
         );
     }
@@ -1512,10 +2139,27 @@ mod tests {
     fn an_export_of_exactly_the_entry_limit_opens_and_one_more_is_refused() {
         let at_the_limit = many_entries(MAX_IMPORT_ENTRIES);
         let export = export_with_params(&at_the_limit, FAST);
-        assert_eq!(open_vault_with_passphrase(&export, PASSPHRASE).unwrap().len(), MAX_IMPORT_ENTRIES);
+        assert_eq!(import_entries(&export, PASSPHRASE).unwrap().len(), MAX_IMPORT_ENTRIES);
 
+        // One more. This version's own export refuses to write such a file
+        // (see the export tests below), so this one is sealed past that
+        // check — as another writer of the format could.
         let one_over = many_entries(MAX_IMPORT_ENTRIES + 1);
-        let refused = open_vault_with_passphrase(&export_with_params(&one_over, FAST), PASSPHRASE).unwrap_err();
+        let key = crypto::VaultKey::generate();
+        let wrapped = crypto::wrap_key_with_passphrase_params(&key, PASSPHRASE, FAST).unwrap();
+        let file = seal_file(
+            FileParts {
+                vault_id: Uuid::new_v4(),
+                entries: &one_over,
+                tombstones: &[],
+                payload_fields: &BTreeMap::new(),
+                slots: vec![Slot::from_passphrase(&wrapped)],
+                file_fields: &BTreeMap::new(),
+            },
+            &key,
+        )
+        .unwrap();
+        let refused = import_entries(&file, PASSPHRASE).unwrap_err();
         assert_eq!(refused, VaultError::Malformed(IMPORT_TOO_MANY_ENTRIES.to_string()));
         // The payload was decrypted to be counted; none of it is in the
         // refusal.
@@ -1523,13 +2167,46 @@ mod tests {
         for from_the_file in ["JBSWY3DPEHPK3PXP", "user0@example.com", "5001"] {
             assert!(!text.contains(from_the_file), "{text}");
         }
+    }
 
-        // Tombstones are entries too: they are merged like any other.
-        let mut with_tombstones = many_entries(MAX_IMPORT_ENTRIES - 1);
-        with_tombstones.push(tombstone_of(entry(Uuid::new_v4(), "Gone", "a@example.com", "SECRETAAAA", 1), 2));
-        with_tombstones.push(tombstone_of(entry(Uuid::new_v4(), "Gone", "b@example.com", "SECRETBBBB", 1), 2));
+    #[test]
+    fn tombstones_in_an_imported_file_do_not_count_toward_the_entry_limit() {
+        // A file this version would not write (its exports carry no
+        // tombstones) but must read: 5,000 live entries and, beside them,
+        // markers of deleted ones in both shapes. An import does nothing
+        // with a tombstone, so they are not what the limit is about.
+        let key = crypto::VaultKey::generate();
+        let wrapped = crypto::wrap_key_with_passphrase_params(&key, PASSPHRASE, FAST).unwrap();
+        let mut elements: Vec<JsonValue> = (0..MAX_IMPORT_ENTRIES)
+            .map(|i| live_json(Uuid::new_v4(), &format!("user{i}@example.com"), "JBSWY3DPEHPK3PXP"))
+            .collect();
+        for i in 0..50 {
+            elements.push(serde_json::json!({ "id": Uuid::new_v4(), "deleted_at": 1_000 + i }));
+            let mut old_shape = live_json(Uuid::new_v4(), &format!("gone{i}@example.com"), "KRSXG5CTMVRXEZLU");
+            old_shape["deleted_at"] = serde_json::json!(2_000 + i);
+            elements.push(old_shape);
+        }
+        let file = seal_raw_bytes(
+            &serde_json::to_vec(&payload_of(elements.clone())).unwrap(),
+            &key,
+            vec![Slot::from_passphrase(&wrapped)],
+            &[],
+        );
+
+        let opened = open_vault_with_passphrase(&file, PASSPHRASE).unwrap();
+        assert_eq!(opened.entries.len(), MAX_IMPORT_ENTRIES);
+        assert_eq!(opened.tombstones.len(), 100);
+
+        // One more *live* entry is what the limit refuses.
+        elements.push(live_json(Uuid::new_v4(), "one-too-many@example.com", "JBSWY3DPEHPK3PXP"));
+        let file = seal_raw_bytes(
+            &serde_json::to_vec(&payload_of(elements)).unwrap(),
+            &key,
+            vec![Slot::from_passphrase(&wrapped)],
+            &[],
+        );
         assert_eq!(
-            open_vault_with_passphrase(&export_with_params(&with_tombstones, FAST), PASSPHRASE),
+            open_vault_with_passphrase(&file, PASSPHRASE),
             Err(VaultError::Malformed(IMPORT_TOO_MANY_ENTRIES.to_string()))
         );
     }
@@ -1541,10 +2218,808 @@ mod tests {
         // `open_vault` must open it however large it has grown.
         let key = crypto::VaultKey::generate();
         let entries = many_entries(MAX_IMPORT_ENTRIES + 1);
-        let sealed = seal_vault(Uuid::new_v4(), &entries, &key).unwrap();
-        assert_eq!(open_vault(&sealed, &key).unwrap().len(), MAX_IMPORT_ENTRIES + 1);
+        let sealed = seal_entries(Uuid::new_v4(), &entries, &key).unwrap();
+        assert_eq!(open_entries(&sealed, &key).unwrap().len(), MAX_IMPORT_ENTRIES + 1);
 
         let larger_than_an_import_may_be = padded_to(sealed, MAX_IMPORT_BYTES + 1);
-        assert_eq!(open_vault(&larger_than_an_import_may_be, &key).unwrap(), entries);
+        assert_eq!(open_entries(&larger_than_an_import_may_be, &key).unwrap(), entries);
+    }
+
+    // ---- An export this version's import would refuse is not written ------
+
+    #[test]
+    fn an_export_of_exactly_the_account_limit_is_written_and_one_more_is_refused() {
+        // At the limit, with tombstones beside the entries (which are not
+        // exported and so do not count): written, and it imports.
+        let mut at_the_limit = VaultContents::with_entries(Uuid::new_v4(), many_entries(MAX_IMPORT_ENTRIES));
+        at_the_limit.tombstones = (0..100).map(|i| Tombstone { id: Uuid::new_v4(), deleted_at: i }).collect();
+        let export = seal_export(&at_the_limit, PASSPHRASE, FAST).unwrap();
+        assert_eq!(import_entries(&export, PASSPHRASE).unwrap().len(), MAX_IMPORT_ENTRIES);
+
+        // One more account: refused, instead of writing a backup that the
+        // import would then refuse on the day it is needed.
+        let one_over = VaultContents::with_entries(Uuid::new_v4(), many_entries(MAX_IMPORT_ENTRIES + 1));
+        assert_eq!(
+            seal_export(&one_over, PASSPHRASE, FAST),
+            Err(VaultError::Malformed(EXPORT_TOO_MANY_ENTRIES.to_string()))
+        );
+    }
+
+    #[test]
+    fn the_real_export_function_refuses_an_oversized_vault_before_deriving_a_key() {
+        use std::time::{Duration, Instant};
+
+        let one_over = VaultContents::with_entries(Uuid::new_v4(), many_entries(MAX_IMPORT_ENTRIES + 1));
+        let started = Instant::now();
+        let result = seal_vault_for_export(&one_over, PASSPHRASE);
+        let took = started.elapsed();
+
+        assert_eq!(result, Err(VaultError::Malformed(EXPORT_TOO_MANY_ENTRIES.to_string())));
+        // Nothing was derived (the standard parameters take well over this
+        // in a test build) and nothing was sealed.
+        assert!(took < Duration::from_millis(250), "refusing took {took:?}");
+    }
+
+    /// A vault whose one entry has a note of `note_len` ASCII characters:
+    /// each extra character is one more byte of payload.
+    fn vault_with_a_note_of(note_len: usize) -> VaultContents {
+        let mut e = entry(
+            Uuid::parse_str("44444444-4444-4444-4444-444444444444").unwrap(),
+            "Example",
+            "alice@example.com",
+            "JBSWY3DPEHPK3PXP",
+            100,
+        );
+        e.note = Some("n".repeat(note_len));
+        VaultContents::with_entries(Uuid::parse_str("55555555-5555-5555-5555-555555555555").unwrap(), vec![e])
+    }
+
+    #[test]
+    fn an_export_of_exactly_the_size_limit_is_written_and_the_next_size_up_is_refused() {
+        // The sealed size grows by four bytes (of base64) for every three
+        // bytes of payload, so find the note length whose export is exactly
+        // 8 MiB — or, if the fixed part of the file does not line up with
+        // that, the largest one under it.
+        let probe = seal_export(&vault_with_a_note_of(3_000), PASSPHRASE, FAST).unwrap().len();
+        let room = MAX_IMPORT_BYTES - probe;
+        let at_the_limit = vault_with_a_note_of(3_000 + (room / 4) * 3);
+
+        let export = seal_export(&at_the_limit, PASSPHRASE, FAST).unwrap();
+        assert!(
+            export.len() <= MAX_IMPORT_BYTES && export.len() + 4 > MAX_IMPORT_BYTES,
+            "the largest export that fits: {} of {MAX_IMPORT_BYTES} bytes",
+            export.len()
+        );
+        // What was written is something the import accepts, whole.
+        assert_eq!(open_vault_with_passphrase(&export, PASSPHRASE).unwrap(), {
+            let mut expected = at_the_limit.clone();
+            expected.carried.slots = serde_json::from_slice::<VaultFile>(&export).unwrap().slots;
+            expected
+        });
+
+        // Three more bytes of note are four more bytes of file: over.
+        let next_size_up = vault_with_a_note_of(at_the_limit.entries[0].note.as_ref().unwrap().len() + 3);
+        assert_eq!(
+            seal_export(&next_size_up, PASSPHRASE, FAST),
+            Err(VaultError::Malformed(EXPORT_TOO_LARGE.to_string()))
+        );
+        // The on-device file has no such limit: the same vault is sealed
+        // and opened for the device without complaint.
+        let key = crypto::VaultKey::generate();
+        assert_eq!(open_vault(&seal_vault(&next_size_up, &key).unwrap(), &key).unwrap(), next_size_up);
+    }
+
+    // ---- A deleted entry leaves its id and the time, nothing else ---------
+    // (FORMAT.md §3a and §10, 2026-12-11)
+
+    #[test]
+    fn a_tombstone_is_written_as_its_id_and_deletion_time_and_nothing_else() {
+        let key = crypto::VaultKey::generate();
+        let live = entry(Uuid::new_v4(), "Example", "alice@example.com", "JBSWY3DPEHPK3PXP", 100);
+        let gone = Tombstone { id: Uuid::new_v4(), deleted_at: 1_700_000_500 };
+        let contents = VaultContents {
+            vault_id: Uuid::new_v4(),
+            entries: vec![live],
+            tombstones: vec![gone],
+            carried: Carried::default(),
+        };
+
+        let sealed = seal_vault(&contents, &key).unwrap();
+
+        // What is really in the file.
+        let payload = payload_json(&sealed, &key);
+        let elements = payload["entries"].as_array().unwrap();
+        assert_eq!(elements.len(), 2);
+        assert_eq!(elements[1], serde_json::json!({ "id": gone.id, "deleted_at": 1_700_000_500 }));
+        assert!(elements[0].get("deleted_at").is_none(), "a live entry has no `deleted_at` at all");
+
+        assert_eq!(open_vault(&sealed, &key).unwrap(), contents);
+    }
+
+    #[test]
+    fn a_full_entry_tombstone_from_before_the_rule_opens_and_loses_everything_but_its_id_and_time() {
+        // How a deleted entry was written until 2026-12-11: the whole
+        // entry, secret included, with `deleted_at` set — here with an
+        // unknown field on it as well.
+        let key = crypto::VaultKey::generate();
+        let live_id = Uuid::new_v4();
+        let gone_id = Uuid::new_v4();
+        let mut old_shape = live_json(gone_id, "carol@example.com", "KRSXG5CTMVRXEZLU");
+        old_shape["issuer"] = serde_json::json!("Deleted Co");
+        old_shape["note"] = serde_json::json!("a note that must not outlive the delete");
+        old_shape["deleted_at"] = serde_json::json!(1_700_000_500);
+        old_shape["legacy_unknown"] = serde_json::json!("MARKER-ON-A-TOMBSTONE");
+        let file = seal_raw(&payload_of(vec![live_json(live_id, "alice@example.com", "JBSWY3DPEHPK3PXP"), old_shape]), &key);
+
+        let opened = open_vault(&file, &key).expect("a file with an old-shape tombstone must still open");
+        assert_eq!(opened.entries.len(), 1);
+        assert_eq!(opened.entries[0].id, live_id);
+        assert_eq!(opened.tombstones, vec![Tombstone { id: gone_id, deleted_at: 1_700_000_500 }]);
+
+        // The next save: nothing of the deleted entry but its marker.
+        let saved = seal_vault(&opened, &key).unwrap();
+        let payload = payload_json(&saved, &key);
+        let text = payload.to_string();
+        for gone in [
+            "KRSXG5CTMVRXEZLU",
+            "carol@example.com",
+            "Deleted Co",
+            "must not outlive",
+            "MARKER-ON-A-TOMBSTONE",
+            "legacy_unknown",
+        ] {
+            assert!(!text.contains(gone), "{gone:?} is still in the payload");
+        }
+        assert_eq!(payload["entries"][1], serde_json::json!({ "id": gone_id, "deleted_at": 1_700_000_500 }));
+        // The live entry beside it is untouched.
+        assert!(text.contains("JBSWY3DPEHPK3PXP") && text.contains("alice@example.com"));
+    }
+
+    const PRERELEASE_PASSPHRASE: &str = "prerelease-fixture-passphrase-do-not-reuse";
+
+    fn fixture(name: &str) -> Vec<u8> {
+        let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+        std::fs::read(&path).unwrap_or_else(|e| panic!("fixture {name} must be readable: {e}"))
+    }
+
+    /// What both pre-release fixtures hold: two live entries and, in the
+    /// old shape, one deleted entry with its secret, issuer, account, note
+    /// and an unknown field. Written by the vault crate as it stood at
+    /// commit 6c7c7d7, the last before a deleted entry stopped keeping
+    /// them.
+    fn assert_prerelease_contents(opened: &VaultContents) {
+        assert_eq!(opened.vault_id, Uuid::parse_str("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa").unwrap());
+        assert_eq!(opened.entries.len(), 2);
+        assert_eq!(opened.entries[0].account, "alice@example.com");
+        assert_eq!(opened.entries[0].secret, "JBSWY3DPEHPK3PXP");
+        assert_eq!(opened.entries[1].account, "bob@example.com");
+        assert_eq!(opened.entries[1].entry_type, EntryType::Hotp);
+        assert_eq!(opened.entries[1].counter, Some(5));
+        assert!(opened.entries[1].favorite);
+        assert_eq!(
+            opened.tombstones,
+            vec![Tombstone {
+                id: Uuid::parse_str("33333333-3333-3333-3333-333333333333").unwrap(),
+                deleted_at: 1_700_000_500
+            }]
+        );
+    }
+
+    #[test]
+    fn the_prerelease_device_vault_with_a_full_entry_tombstone_opens_and_its_next_save_holds_no_deleted_secret() {
+        let key = crypto::VaultKey::from_bytes([0x42; crypto::KEY_LEN]);
+        let bytes = fixture("prerelease_device_vault_with_full_entry_tombstone.ferrumvault");
+
+        // The fixture really is the old shape: the deleted account's secret
+        // and the rest of it are in the file.
+        let before = payload_json(&bytes, &key).to_string();
+        for present in ["KRSXG5CTMVRXEZLU", "carol@example.com", "Deleted Co", "MARKER-ON-A-TOMBSTONE"] {
+            assert!(before.contains(present), "precondition: the fixture holds {present:?}");
+        }
+
+        let opened = open_vault(&bytes, &key).expect("a pre-release vault must still open");
+        assert_prerelease_contents(&opened);
+
+        let after = payload_json(&seal_vault(&opened, &key).unwrap(), &key).to_string();
+        for gone in ["KRSXG5CTMVRXEZLU", "carol@example.com", "Deleted Co", "must not outlive", "MARKER-ON-A-TOMBSTONE"] {
+            assert!(!after.contains(gone), "{gone:?} survived the save");
+        }
+        assert!(after.contains("33333333-3333-3333-3333-333333333333"));
+        assert!(after.contains("JBSWY3DPEHPK3PXP"), "the live entries are still there");
+    }
+
+    #[test]
+    fn the_prerelease_export_with_a_full_entry_tombstone_opens_with_its_passphrase() {
+        let bytes = fixture("prerelease_export_with_full_entry_tombstone.ferrumvault");
+        let opened = open_vault_with_passphrase(&bytes, PRERELEASE_PASSPHRASE)
+            .expect("a pre-release export must still open with its passphrase");
+        assert_prerelease_contents(&opened);
+        assert_eq!(open_vault_with_passphrase(&bytes, "not the passphrase"), Err(VaultError::WrongPassphrase));
+    }
+
+    #[test]
+    fn a_null_deleted_at_means_a_live_entry_and_the_key_is_not_kept() {
+        let key = crypto::VaultKey::generate();
+        let id = Uuid::new_v4();
+        let mut with_null = live_json(id, "alice@example.com", "JBSWY3DPEHPK3PXP");
+        with_null["deleted_at"] = JsonValue::Null;
+        with_null["future_entry_field"] = serde_json::json!(42);
+
+        let opened = open_vault(&seal_raw(&payload_of(vec![with_null]), &key), &key).unwrap();
+        assert!(opened.tombstones.is_empty());
+        assert_eq!(opened.entries.len(), 1);
+        assert_eq!(opened.entries[0].id, id);
+        assert_eq!(
+            opened.entries[0].ext,
+            BTreeMap::from([("future_entry_field".to_string(), serde_json::json!(42))]),
+            "the unknown field is kept; the null `deleted_at` is not one"
+        );
+    }
+
+    #[test]
+    fn a_deleted_entry_that_cannot_be_read_is_refused_with_the_fixed_message() {
+        let key = crypto::VaultKey::generate();
+        let id = Uuid::new_v4();
+        let tombstone_with = |deleted_at: JsonValue| serde_json::json!({ "id": id, "deleted_at": deleted_at });
+
+        let unreadable: Vec<JsonValue> = vec![
+            // `deleted_at` is not a whole number of seconds.
+            tombstone_with(serde_json::json!("1700000500")),
+            tombstone_with(serde_json::json!(1.5)),
+            tombstone_with(serde_json::json!(true)),
+            tombstone_with(serde_json::json!({ "at": 1 })),
+            tombstone_with(serde_json::json!(u64::MAX)),
+            // No usable `id`.
+            serde_json::json!({ "deleted_at": 5 }),
+            serde_json::json!({ "id": "not-a-uuid", "deleted_at": 5 }),
+            serde_json::json!({ "id": 7, "deleted_at": 5 }),
+            serde_json::json!({ "id": null, "deleted_at": 5 }),
+            // Not an object at all.
+            serde_json::json!("deleted"),
+            serde_json::json!(5),
+            JsonValue::Null,
+        ];
+        for element in unreadable {
+            let file = seal_raw(&payload_of(vec![element.clone()]), &key);
+            assert_eq!(open_vault(&file, &key), malformed_payload(), "{element}");
+        }
+
+        // A key written twice is never resolved by guessing which one was
+        // meant — on a tombstone or on a live entry.
+        let id_text = id.to_string();
+        let raw_payloads = [
+            format!(r#"{{"schema":1,"entries":[{{"id":"{id_text}","deleted_at":null,"deleted_at":5}}]}}"#),
+            format!(r#"{{"schema":1,"entries":[{{"id":"{id_text}","deleted_at":5,"deleted_at":5}}]}}"#),
+            format!(r#"{{"schema":1,"entries":[{{"id":"{id_text}","id":"{id_text}","deleted_at":5}}]}}"#),
+            format!(
+                r#"{{"schema":1,"entries":[{{"id":"{id_text}","type":"totp","account":"a","secret":"JBSWY3DPEHPK3PXP","secret":"KRSXG5CTMVRXEZLU","created_at":1,"updated_at":1}}]}}"#
+            ),
+            format!(
+                r#"{{"schema":1,"entries":[{{"id":"{id_text}","type":"totp","account":"a","account":"b","secret":"JBSWY3DPEHPK3PXP","created_at":1,"updated_at":1}}]}}"#
+            ),
+        ];
+        for raw in raw_payloads {
+            let file = seal_raw_bytes(raw.as_bytes(), &key, Vec::new(), &[]);
+            assert_eq!(open_vault(&file, &key), malformed_payload(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_payload_that_does_not_parse_is_reported_without_quoting_any_of_it() {
+        // A wrongly typed field: the parser's own message for this names
+        // the value it found ("invalid type: string \"JBSWY3DP…\"…"). None
+        // of that may reach the error.
+        let key = crypto::VaultKey::generate();
+        let mut wrong = live_json(Uuid::new_v4(), "alice@example.com", "JBSWY3DPEHPK3PXP");
+        wrong["digits"] = serde_json::json!("JBSWY3DPEHPK3PXP-in-the-wrong-place");
+        let err = open_vault(&seal_raw(&payload_of(vec![wrong]), &key), &key).unwrap_err();
+
+        assert_eq!(err, VaultError::Malformed(PAYLOAD_MALFORMED.to_string()));
+        let text = err.to_string();
+        for from_the_payload in ["JBSWY3DPEHPK3PXP", "alice@example.com", "digits", "wrong-place"] {
+            assert!(!text.contains(from_the_payload), "{text}");
+        }
+
+        // The same for a payload that is not JSON, or not an entries
+        // document.
+        for raw in [&b"JBSWY3DPEHPK3PXP"[..], br#"{"entries":[]}"#, br#"{"schema":1}"#, br#"[]"#, b""] {
+            let file = seal_raw_bytes(raw, &key, Vec::new(), &[]);
+            assert_eq!(open_vault(&file, &key), malformed_payload());
+        }
+    }
+
+    #[test]
+    fn tombstones_are_purged_ninety_days_after_the_delete_and_not_a_second_sooner() {
+        const NOW: i64 = 1_800_000_000;
+        let id = |n: u128| Uuid::from_u128(n);
+        let mut contents = VaultContents::with_entries(
+            Uuid::new_v4(),
+            vec![entry(Uuid::new_v4(), "Example", "alice@example.com", "JBSWY3DPEHPK3PXP", 1)],
+        );
+        contents.tombstones = vec![
+            Tombstone { id: id(1), deleted_at: NOW },                                // just now
+            Tombstone { id: id(2), deleted_at: NOW - TOMBSTONE_RETENTION_SECS + 1 }, // a second inside
+            Tombstone { id: id(3), deleted_at: NOW - TOMBSTONE_RETENTION_SECS },     // exactly 90 days
+            Tombstone { id: id(4), deleted_at: NOW - TOMBSTONE_RETENTION_SECS - 1 }, // a second past
+            Tombstone { id: id(5), deleted_at: 0 },                                  // long ago
+            Tombstone { id: id(6), deleted_at: NOW + 1_000 },                        // the clock was ahead
+            Tombstone { id: id(7), deleted_at: i64::MIN },
+            Tombstone { id: id(8), deleted_at: i64::MAX },
+        ];
+        assert_eq!(TOMBSTONE_RETENTION_SECS, 7_776_000, "90 days");
+        let entries_before = contents.entries.clone();
+
+        assert_eq!(contents.purge_expired_tombstones(NOW), 3);
+        assert_eq!(
+            contents.tombstones.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![id(1), id(2), id(3), id(6), id(8)]
+        );
+        assert_eq!(contents.entries, entries_before, "a purge never touches a live entry");
+
+        // Nothing left to purge; and no clock value makes it panic.
+        assert_eq!(contents.purge_expired_tombstones(NOW), 0);
+        for now in [i64::MIN, -1, 0, i64::MAX] {
+            contents.clone().purge_expired_tombstones(now);
+        }
+    }
+
+    // ---- Unknown fields are kept at every level (FORMAT.md §7, §10) -------
+
+    fn fields(pairs: &[(&str, JsonValue)]) -> BTreeMap<String, JsonValue> {
+        pairs.iter().map(|(name, value)| (name.to_string(), value.clone())).collect()
+    }
+
+    /// A slot of a type this version has never heard of.
+    fn device_slot() -> Slot {
+        Slot {
+            slot_type: "device".to_string(),
+            fields: fields(&[
+                ("device_id", serde_json::json!("7c2f9a")),
+                ("wrapped_key", serde_json::json!("b3BhcXVlLXRvLXRoaXMtdmVyc2lvbg==")),
+                ("n", serde_json::json!(3)),
+            ]),
+        }
+    }
+
+    /// What a later version might have left in an on-device file, at every
+    /// level above the entries.
+    fn carried_sample() -> Carried {
+        Carried {
+            file_fields: fields(&[
+                ("future_top_level", serde_json::json!({ "a": 1, "list": [1, "two", null, { "deep": true }] })),
+                ("sync_hint", serde_json::json!("phase-3")),
+            ]),
+            slots: vec![device_slot()],
+            payload_fields: fields(&[
+                ("future_payload_field", serde_json::json!("keep me")),
+                ("groups", serde_json::json!([{ "id": 1, "name": "Work" }, { "id": 2, "name": "Home" }])),
+            ]),
+        }
+    }
+
+    #[test]
+    fn unknown_fields_at_every_level_survive_being_opened_changed_and_saved() {
+        // A file as a later version would write it, built without this
+        // crate's writer: an extra top-level key, a slot of an unknown
+        // type, a payload-level key, and an entry-level key.
+        let key = crypto::VaultKey::generate();
+        let id = Uuid::new_v4();
+        let mut future_entry = live_json(id, "alice@example.com", "JBSWY3DPEHPK3PXP");
+        future_entry["future_entry_field"] = serde_json::json!({ "icon": "bank", "n": 42 });
+        let mut payload = payload_of(vec![future_entry, serde_json::json!({ "id": Uuid::new_v4(), "deleted_at": 77 })]);
+        payload["future_payload_field"] = serde_json::json!("keep me");
+        payload["groups"] = serde_json::json!([{ "id": 1, "name": "Work" }, { "id": 2, "name": "Home" }]);
+        let file = seal_raw_bytes(
+            &serde_json::to_vec(&payload).unwrap(),
+            &key,
+            vec![device_slot()],
+            &[
+                ("future_top_level", serde_json::json!({ "a": 1, "list": [1, "two", null, { "deep": true }] })),
+                ("sync_hint", serde_json::json!("phase-3")),
+            ],
+        );
+
+        // Opened: all of it is in hand.
+        let opened = open_vault(&file, &key).unwrap();
+        assert_eq!(opened.carried, carried_sample());
+        assert_eq!(opened.entries[0].ext["future_entry_field"], serde_json::json!({ "icon": "bank", "n": 42 }));
+
+        // What the app does next: changes something and saves.
+        let mut changed = opened.clone();
+        changed.entries[0].favorite = true;
+        changed.entries.push(entry(Uuid::new_v4(), "New", "new@example.com", "KRSXG5CTMVRXEZLU", 5));
+        let saved = seal_vault(&changed, &key).unwrap();
+
+        // Look at the bytes, not at this crate's own reading of them. Until
+        // 2026-12-11 every one of these was gone after the first save.
+        let raw: JsonValue = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(raw["future_top_level"], serde_json::json!({ "a": 1, "list": [1, "two", null, { "deep": true }] }));
+        assert_eq!(raw["sync_hint"], "phase-3");
+        assert_eq!(raw["slots"], serde_json::to_value(vec![device_slot()]).unwrap());
+        let saved_payload = payload_json(&saved, &key);
+        assert_eq!(saved_payload["future_payload_field"], "keep me");
+        assert_eq!(saved_payload["groups"], serde_json::json!([{ "id": 1, "name": "Work" }, { "id": 2, "name": "Home" }]));
+        assert_eq!(saved_payload["entries"][0]["future_entry_field"], serde_json::json!({ "icon": "bank", "n": 42 }));
+        assert_eq!(saved_payload["entries"][0]["favorite"], true);
+
+        // And it is stable: open and save again, as many times as the app
+        // is used.
+        let mut current = saved;
+        for _ in 0..3 {
+            let reopened = open_vault(&current, &key).unwrap();
+            assert_eq!(reopened, changed);
+            current = seal_vault(&reopened, &key).unwrap();
+        }
+    }
+
+    #[test]
+    fn unknown_fields_inside_a_slot_this_version_knows_are_kept_too() {
+        // An on-device file that carries a `passphrase`-type slot with a
+        // field no version has defined yet. It is not this version's to
+        // use (the key comes from the device) or to tidy.
+        let key = crypto::VaultKey::generate();
+        let wrapped = crypto::wrap_key_with_passphrase_params(&key, PASSPHRASE, FAST).unwrap();
+        let mut slot = Slot::from_passphrase(&wrapped);
+        slot.fields.insert("hint_id".to_string(), serde_json::json!(12));
+        slot.fields.insert("created".to_string(), serde_json::json!("2027-01-01"));
+
+        let mut contents = VaultContents::new(Uuid::new_v4());
+        contents.carried.slots = vec![slot.clone()];
+        let saved = seal_vault(&contents, &key).unwrap();
+
+        let raw: JsonValue = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(raw["slots"][0]["hint_id"], 12);
+        assert_eq!(raw["slots"][0]["created"], "2027-01-01");
+        assert_eq!(open_vault(&saved, &key).unwrap().carried.slots, vec![slot]);
+    }
+
+    #[test]
+    fn a_slot_of_an_unknown_type_is_carried_and_never_used() {
+        let key = crypto::VaultKey::generate();
+        let entries = many_entries(2);
+
+        // On the device: the file opens with the device's key; the slot is
+        // not consulted.
+        let mut contents = VaultContents::with_entries(Uuid::new_v4(), entries.clone());
+        contents.carried.slots = vec![device_slot()];
+        let at_rest = seal_vault(&contents, &key).unwrap();
+        assert_eq!(open_vault(&at_rest, &key).unwrap(), contents);
+        // A passphrase finds nothing to open it with.
+        assert_eq!(open_vault_with_passphrase(&at_rest, PASSPHRASE), Err(VaultError::NoPassphraseSlot));
+
+        // In an export: an unknown slot ahead of the passphrase slot does
+        // not get in the way…
+        let wrapped = crypto::wrap_key_with_passphrase_params(&key, PASSPHRASE, FAST).unwrap();
+        let payload = serde_json::to_vec(&payload_of(vec![live_json(entries[0].id, "alice@example.com", "JBSWY3DPEHPK3PXP")])).unwrap();
+        let export = seal_raw_bytes(&payload, &key, vec![device_slot(), Slot::from_passphrase(&wrapped)], &[]);
+        let opened = open_vault_with_passphrase(&export, PASSPHRASE).unwrap();
+        assert_eq!(opened.entries.len(), 1);
+        assert_eq!(opened.carried.slots[0], device_slot());
+
+        // …and a slot that *looks* exactly like a passphrase slot but says
+        // it is something else is not tried as one.
+        let mut lookalike = Slot::from_passphrase(&wrapped);
+        lookalike.slot_type = "recovery".to_string();
+        let export = seal_raw_bytes(&payload, &key, vec![lookalike], &[]);
+        assert_eq!(open_vault_with_passphrase(&export, PASSPHRASE), Err(VaultError::NoPassphraseSlot));
+    }
+
+    #[test]
+    fn carried_slots_and_payload_fields_are_authenticated_and_unknown_top_level_fields_are_not() {
+        let key = crypto::VaultKey::generate();
+        let mut contents = VaultContents::with_entries(Uuid::new_v4(), many_entries(1));
+        contents.carried = carried_sample();
+        let saved = seal_vault(&contents, &key).unwrap();
+        let original: JsonValue = serde_json::from_slice(&saved).unwrap();
+        let reopen = |file: &JsonValue| open_vault(&serde_json::to_vec(file).unwrap(), &key);
+
+        // A carried slot is part of the authenticated header (§5a): change
+        // one of its fields, remove it, or add another, and the file no
+        // longer opens.
+        let mut changed_slot = original.clone();
+        changed_slot["slots"][0]["n"] = serde_json::json!(4);
+        assert_eq!(reopen(&changed_slot), Err(VaultError::Tampered));
+        let mut removed_slot = original.clone();
+        removed_slot["slots"] = serde_json::json!([]);
+        assert_eq!(reopen(&removed_slot), Err(VaultError::Tampered));
+        let mut added_slot = original.clone();
+        added_slot["slots"].as_array_mut().unwrap().push(serde_json::json!({ "type": "other" }));
+        assert_eq!(reopen(&added_slot), Err(VaultError::Tampered));
+
+        // The payload-level fields are inside the ciphertext: there is
+        // nothing to edit short of the tamper tests above.
+
+        // An unknown top-level field is neither: it is outside the payload
+        // and outside the five authenticated header fields, which are
+        // frozen. Whoever can write the file can change it, drop it or add
+        // one, and the file opens all the same — with whatever they left.
+        let mut changed_field = original.clone();
+        changed_field["sync_hint"] = serde_json::json!("changed by someone else");
+        assert_eq!(
+            reopen(&changed_field).unwrap().carried.file_fields["sync_hint"],
+            serde_json::json!("changed by someone else")
+        );
+        let mut removed_field = original.clone();
+        removed_field.as_object_mut().unwrap().remove("future_top_level");
+        assert!(!reopen(&removed_field).unwrap().carried.file_fields.contains_key("future_top_level"));
+        let mut added_field = original.clone();
+        added_field["planted"] = serde_json::json!(true);
+        assert_eq!(reopen(&added_field).unwrap().carried.file_fields["planted"], serde_json::json!(true));
+        // The entries are untouched by any of that.
+        assert_eq!(reopen(&added_field).unwrap().entries, contents.entries);
+    }
+
+    #[test]
+    fn nothing_carried_can_shadow_a_name_this_version_writes_at_any_level() {
+        // What made vaults unopenable in the first review, one level up
+        // each time: a carried field named like one this version writes.
+        // None of these can come out of `open_vault` (the real field takes
+        // the name), so this is about a caller that builds `Carried` by
+        // hand — and about never writing a file that cannot be read back.
+        let key = crypto::VaultKey::generate();
+        let mut contents = VaultContents::with_entries(Uuid::new_v4(), many_entries(2));
+        contents.tombstones.push(Tombstone { id: Uuid::new_v4(), deleted_at: 9 });
+        contents.carried = carried_sample();
+        let honest = contents.clone();
+
+        for name in RESERVED_FILE_FIELDS {
+            contents.carried.file_fields.insert(name.to_string(), serde_json::json!("x"));
+        }
+        for name in RESERVED_PAYLOAD_FIELDS {
+            contents.carried.payload_fields.insert(name.to_string(), serde_json::json!("x"));
+        }
+        for name in RESERVED_SLOT_FIELDS {
+            contents.carried.slots[0].fields.insert(name.to_string(), serde_json::json!("passphrase"));
+        }
+
+        // The hazard is real: written as they stand, each of these is an
+        // object with a key twice, and none of them reads back.
+        let file_as_is = VaultFile {
+            format: FORMAT_NAME.to_string(),
+            version: CURRENT_VERSION,
+            vault_id: contents.vault_id,
+            slots: Vec::new(),
+            cipher: CIPHER_NAME.to_string(),
+            nonce: String::new(),
+            payload: String::new(),
+            ext: contents.carried.file_fields.clone(),
+        };
+        assert!(serde_json::from_slice::<VaultFile>(&serde_json::to_vec(&file_as_is).unwrap()).is_err());
+        assert!(serde_json::from_slice::<Slot>(&serde_json::to_vec(&contents.carried.slots[0]).unwrap()).is_err());
+        let payload_as_is = PayloadOut {
+            schema: PAYLOAD_SCHEMA,
+            entries: Vec::new(),
+            ext: contents.carried.payload_fields.iter().map(|(k, v)| (k.as_str(), v)).collect(),
+        };
+        assert!(serde_json::from_slice::<PayloadIn>(&serde_json::to_vec(&payload_as_is).unwrap()).is_err());
+
+        // Sealed by this crate, the vault opens — as the honest one: the
+        // real fields win, the genuinely unknown ones are all still there.
+        let saved = seal_vault(&contents, &key).unwrap();
+        assert_eq!(open_vault(&saved, &key).expect("a vault this crate sealed must always open again"), honest);
+
+        // The export path shares the guard for the level it carries.
+        let export = seal_export(&contents, PASSPHRASE, FAST).unwrap();
+        let imported = open_vault_with_passphrase(&export, PASSPHRASE).unwrap();
+        assert_eq!(imported.entries, honest.entries);
+        assert_eq!(imported.carried.payload_fields, honest.carried.payload_fields);
+    }
+
+    #[test]
+    fn an_export_carries_the_entries_and_the_payload_level_fields_and_nothing_else_of_the_device_file() {
+        let mut contents = VaultContents::with_entries(Uuid::new_v4(), many_entries(3));
+        contents.entries[0].ext.insert("future_entry_field".to_string(), serde_json::json!(42));
+        contents.tombstones.push(Tombstone { id: Uuid::new_v4(), deleted_at: 1_700_000_500 });
+        contents.carried = carried_sample();
+
+        let export = seal_export(&contents, PASSPHRASE, FAST).unwrap();
+
+        // The file itself: the seven keys and no others; exactly one slot,
+        // the passphrase one — not the device's.
+        let raw: JsonValue = serde_json::from_slice(&export).unwrap();
+        assert_eq!(keys_of(&raw), names(RESERVED_FILE_FIELDS));
+        assert_eq!(raw["slots"].as_array().unwrap().len(), 1);
+        assert_eq!(raw["slots"][0]["type"], "passphrase");
+
+        // The payload: the live entries with their own unknown fields, the
+        // payload-level fields, and no tombstone.
+        let export_key = export_payload_key(&export, PASSPHRASE);
+        let payload = payload_json(&export, &export_key);
+        assert_eq!(payload["future_payload_field"], "keep me");
+        assert_eq!(payload["groups"].as_array().unwrap().len(), 2);
+        let elements = payload["entries"].as_array().unwrap();
+        assert_eq!(elements.len(), 3);
+        assert!(elements.iter().all(|element| element.get("deleted_at").is_none()));
+        assert_eq!(elements[0]["future_entry_field"], 42);
+
+        // Read back the way an import reads it.
+        let imported = open_vault_with_passphrase(&export, PASSPHRASE).unwrap();
+        assert_eq!(imported.vault_id, contents.vault_id);
+        assert_eq!(imported.entries, contents.entries);
+        assert!(imported.tombstones.is_empty());
+        assert_eq!(imported.carried.payload_fields, contents.carried.payload_fields);
+        assert!(imported.carried.file_fields.is_empty());
+    }
+
+    #[test]
+    fn an_import_brings_in_the_files_entries_and_none_of_its_other_fields() {
+        // The file being imported carries its own unknown fields at every
+        // level. The importing vault takes the entries (each with its own
+        // unknown fields) and keeps what *it* carries, untouched.
+        let key = crypto::VaultKey::generate();
+        let wrapped = crypto::wrap_key_with_passphrase_params(&key, PASSPHRASE, FAST).unwrap();
+        let incoming_id = Uuid::new_v4();
+        let mut incoming_entry = live_json(incoming_id, "carol@example.com", "KRSXG5CTMVRXEZLU");
+        incoming_entry["future_entry_field"] = serde_json::json!("travels with the entry");
+        let mut payload = payload_of(vec![incoming_entry]);
+        payload["groups"] = serde_json::json!([{ "id": 9, "name": "Theirs" }]);
+        payload["their_payload_field"] = serde_json::json!(true);
+        let file = seal_raw_bytes(
+            &serde_json::to_vec(&payload).unwrap(),
+            &key,
+            vec![Slot::from_passphrase(&wrapped)],
+            &[("their_top_level", serde_json::json!("theirs"))],
+        );
+        let imported = open_vault_with_passphrase(&file, PASSPHRASE).unwrap();
+
+        let mut existing = VaultContents::with_entries(Uuid::new_v4(), many_entries(1));
+        existing.carried = carried_sample();
+        let (merged, report) = merge_entries(&existing, &imported.entries, 10_000);
+
+        assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: 0 });
+        assert_eq!(merged.carried, existing.carried, "this vault's own carried fields, and only those");
+        assert_eq!(merged.vault_id, existing.vault_id);
+        assert_eq!(merged.entries[1].id, incoming_id);
+        assert_eq!(merged.entries[1].ext["future_entry_field"], "travels with the entry");
+    }
+
+    #[test]
+    fn carried_numbers_come_back_as_the_same_numbers() {
+        // What "unchanged" means for a number (see `Carried`): whole
+        // numbers in the 64-bit ranges and doubles come back exactly, save
+        // after save.
+        let key = crypto::VaultKey::generate();
+        let numbers = serde_json::json!([
+            0, -1, 1, i64::MIN, i64::MAX, u64::MAX, 4294967296u64, 0.1, -0.5, 1e-7, 1.5e300, 5e-324,
+            0.30000000000000004, 123456789.12345679, 1.7976931348623157e308
+        ]);
+        let mut contents = VaultContents::new(Uuid::new_v4());
+        contents.carried.file_fields.insert("numbers".to_string(), numbers.clone());
+        contents.carried.payload_fields.insert("numbers".to_string(), numbers.clone());
+
+        let mut current = seal_vault(&contents, &key).unwrap();
+        for _ in 0..4 {
+            let reopened = open_vault(&current, &key).unwrap();
+            assert_eq!(reopened.carried.file_fields["numbers"], numbers);
+            assert_eq!(reopened.carried.payload_fields["numbers"], numbers);
+            current = seal_vault(&reopened, &key).unwrap();
+        }
+
+        // A number written with more digits than a double holds, or a whole
+        // number past 64 bits, is rounded to the nearest double the first
+        // time it is read — and is that same double from then on.
+        let raw = br#"{"schema":1,"entries":[],"big":18446744073709551616,"long":0.1000000000000000055511151231257827}"#;
+        let first = open_vault(&seal_raw_bytes(raw, &key, Vec::new(), &[]), &key).unwrap();
+        assert_eq!(first.carried.payload_fields["big"], serde_json::json!(18446744073709551616.0));
+        assert_eq!(first.carried.payload_fields["long"], serde_json::json!(0.1));
+        let second = open_vault(&seal_vault(&first, &key).unwrap(), &key).unwrap();
+        assert_eq!(second, first);
+    }
+
+    // ---- Any payload at all: never a panic, never a half-read vault -------
+
+    /// A JSON value of any shape, a few levels deep.
+    fn any_json() -> impl Strategy<Value = JsonValue> {
+        let leaf = proptest::prop_oneof![
+            proptest::strategy::Just(JsonValue::Null),
+            proptest::bool::ANY.prop_map(JsonValue::from),
+            proptest::num::i64::ANY.prop_map(JsonValue::from),
+            proptest::num::u64::ANY.prop_map(JsonValue::from),
+            proptest::num::f64::NORMAL.prop_map(JsonValue::from),
+            "[a-zA-Z0-9 _:-]{0,12}".prop_map(JsonValue::from),
+            proptest::strategy::Just(JsonValue::from("11111111-1111-1111-1111-111111111111")),
+        ];
+        leaf.prop_recursive(3, 16, 4, |inner| {
+            proptest::prop_oneof![
+                proptest::collection::vec(inner.clone(), 0..4).prop_map(JsonValue::Array),
+                proptest::collection::btree_map("[a-z_]{1,10}", inner, 0..4)
+                    .prop_map(|map| JsonValue::Object(map.into_iter().collect())),
+            ]
+        })
+    }
+
+    /// A key of an `entries` element: usually one this version gives a
+    /// meaning to, sometimes not.
+    fn element_key() -> impl Strategy<Value = String> {
+        proptest::prop_oneof![
+            4 => proptest::sample::select(RESERVED_ENTRY_FIELDS).prop_map(str::to_string),
+            1 => "[a-z_]{1,10}",
+        ]
+    }
+
+    /// An element of `entries`: a valid live entry to which a few changes
+    /// have been made — keys removed, values replaced by anything, unknown
+    /// keys added, a `deleted_at` of every kind.
+    fn any_element() -> impl Strategy<Value = JsonValue> {
+        let changes = proptest::collection::vec((element_key(), proptest::option::of(any_json())), 0..4);
+        (changes, proptest::bool::ANY).prop_map(|(changes, minimal_tombstone)| {
+            let mut element = if minimal_tombstone {
+                serde_json::json!({ "id": "22222222-2222-2222-2222-222222222222", "deleted_at": 5 })
+            } else {
+                live_json(
+                    Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap(),
+                    "alice@example.com",
+                    "JBSWY3DPEHPK3PXP",
+                )
+            };
+            let object = element.as_object_mut().unwrap();
+            for (key, value) in changes {
+                match value {
+                    Some(value) => {
+                        object.insert(key, value);
+                    }
+                    None => {
+                        object.remove(&key);
+                    }
+                }
+            }
+            element
+        })
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(2000))]
+
+        /// The decrypted payload of an imported file is whatever its author
+        /// chose to put there. Whatever that is, opening it either fails
+        /// with the one fixed message or gives a vault that this crate
+        /// writes back and reads again as exactly the same vault — and every
+        /// element that carried a `deleted_at` came out as a bare tombstone,
+        /// never as a live entry.
+        #[test]
+        fn any_payload_is_either_refused_or_read_into_something_that_saves_and_reopens_unchanged(
+            elements in proptest::collection::vec(any_element(), 0..5),
+            extra in proptest::collection::btree_map("[a-z_]{1,10}", any_json(), 0..3),
+            schema in proptest::option::of(any_json()),
+        ) {
+            let key = crypto::VaultKey::from_bytes([7u8; crypto::KEY_LEN]);
+            let mut payload = payload_of(elements.clone());
+            for (name, value) in extra {
+                // Extra keys beside the two this version reads, not instead
+                // of them.
+                if !RESERVED_PAYLOAD_FIELDS.contains(&name.as_str()) {
+                    payload[name.as_str()] = value;
+                }
+            }
+            if let Some(schema) = schema {
+                payload["schema"] = schema;
+            }
+            let file = seal_raw(&payload, &key);
+
+            match open_vault(&file, &key) {
+                Err(e) => proptest::prop_assert_eq!(e, VaultError::Malformed(PAYLOAD_MALFORMED.to_string())),
+                Ok(opened) => {
+                    let deleted = payload["entries"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|element| element.get("deleted_at").is_some_and(|value| !value.is_null()))
+                        .count();
+                    proptest::prop_assert_eq!(opened.tombstones.len(), deleted);
+                    proptest::prop_assert_eq!(opened.entries.len() + deleted, elements.len());
+
+                    let saved = seal_vault(&opened, &key).unwrap();
+                    proptest::prop_assert_eq!(open_vault(&saved, &key), Ok(opened.clone()));
+
+                    // And in what was saved, a tombstone is two keys.
+                    let saved_payload = payload_json(&saved, &key);
+                    for element in saved_payload["entries"].as_array().unwrap() {
+                        if element.get("deleted_at").is_some() {
+                            proptest::prop_assert_eq!(keys_of(element), names(&["id", "deleted_at"]));
+                        }
+                    }
+                }
+            }
+        }
     }
 }

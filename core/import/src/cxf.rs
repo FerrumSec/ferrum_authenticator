@@ -166,7 +166,6 @@ fn build_totp_entry(cred: &JsonValue, item_title: &str, unix_time: i64) -> Resul
         sort: 0,
         created_at: unix_time,
         updated_at: unix_time,
-        deleted_at: None,
         ext: Default::default(),
     })
 }
@@ -234,9 +233,10 @@ pub struct CxfExport {
 }
 
 /// Builds a plaintext (unencrypted) CXF 1.0 JSON export of `entries`
-/// (FR-EX-3). Tombstoned entries are never exported. HOTP entries are
-/// excluded (counted in [`CxfExport::skipped_hotp`]) since CXF 1.0 has no
-/// credential type for them.
+/// (FR-EX-3) — a vault's live entries; a deleted account has no entry to
+/// pass here, only a `vault::Tombstone`. HOTP entries are excluded (counted
+/// in [`CxfExport::skipped_hotp`]) since CXF 1.0 has no credential type for
+/// them.
 ///
 /// **This file is not passphrase-protected** — every secret in `entries`
 /// is readable by anyone who opens it. Unlike `vault::seal_vault_for_export`
@@ -251,9 +251,6 @@ pub fn write_cxf(entries: &[vault::Entry], exporter_display_name: &str, timestam
     let mut skipped_hotp = 0usize;
 
     for entry in entries {
-        if entry.deleted_at.is_some() {
-            continue;
-        }
         if entry.entry_type == vault::EntryType::Hotp {
             skipped_hotp += 1;
             continue;
@@ -440,7 +437,6 @@ mod tests {
             sort: 0,
             created_at: 1,
             updated_at: 1,
-            deleted_at: None,
             ext: Default::default(),
         }
     }
@@ -449,10 +445,8 @@ mod tests {
     fn write_cxf_excludes_hotp_and_counts_it_then_round_trips_through_parse_cxf() {
         let totp = sample_entry(vault::EntryType::Totp, "alice@example.com");
         let hotp = sample_entry(vault::EntryType::Hotp, "bob@example.com");
-        let mut tombstoned = sample_entry(vault::EntryType::Totp, "carol@example.com");
-        tombstoned.deleted_at = Some(2);
 
-        let export = write_cxf(&[totp.clone(), hotp, tombstoned], "Ferrum Authenticator", 1_700_000_000);
+        let export = write_cxf(&[totp.clone(), hotp], "Ferrum Authenticator", 1_700_000_000);
         assert_eq!(export.exported, 1);
         assert_eq!(export.skipped_hotp, 1, "the HOTP entry must be counted, not silently dropped (FORMAT.md §8)");
 

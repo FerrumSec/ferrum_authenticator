@@ -42,6 +42,14 @@ uuid = { version = "1", features = ["v4"] }
 # Base32/range validation rather than duplicating it.
 percent-encoding = "2"
 
+[dev-dependencies]
+# Tests only: the base64 text of a vault file's `nonce`/`payload`/slot
+# fields, for the tests that write and read a vault file from `FORMAT.md`
+# alone rather than through the `vault` crate's own writer. Already in the
+# workspace (`vault` and `import` use it) — nothing new is downloaded, and
+# nothing is linked into a shipped build.
+base64 = "0.23"
+
 [[bin]]
 name = "uniffi-bindgen"
 path = "src/bin/uniffi-bindgen.rs"

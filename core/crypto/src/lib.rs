@@ -23,6 +23,10 @@
 //! - Randomness (salts, nonces, the vault key itself) comes from the `rand`
 //!   crate's OS-backed `OsRng` — not a crypto primitive itself, just the
 //!   standard wrapper around the platform's CSPRNG.
+//! - A passphrase is normalized to Unicode NFC before it is hashed
+//!   ([`normalize_passphrase`], `icu_normalizer`) — text preparation, not a
+//!   primitive, and the one thing that happens to a passphrase between the
+//!   caller and Argon2id.
 //!
 //! # Wiping (secrets never outlive their scope)
 //!
@@ -33,9 +37,12 @@
 //! [`VaultKey::as_bytes`]/[`DerivedKey::as_bytes`], called explicitly by a
 //! caller that already knows it's handling a secret.
 
+use std::borrow::Cow;
+
 use aead::Payload;
 use argon2::{Algorithm as Argon2Algorithm, Argon2, Params as Argon2RawParams, Version as Argon2Version};
 use chacha20poly1305::{aead, Key as AeadKey, KeyInit, XChaCha20Poly1305, XNonce};
+use icu_normalizer::ComposingNormalizerBorrowed;
 use rand_core::{OsRng, TryRngCore};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -235,9 +242,45 @@ pub fn random_nonce() -> [u8; NONCE_LEN] {
     nonce
 }
 
+/// A passphrase exactly as the key derivation consumes it: in Unicode
+/// Normalization Form C (NFC, UAX #15). The bytes hashed by [`derive_key`]
+/// are the UTF-8 encoding of what this returns (`FORMAT.md` §4a; decided
+/// 2026-12-11).
+///
+/// The same visible passphrase can reach the app as different code points:
+/// `é` is one code point (U+00E9) from most keyboards and two (`e` followed
+/// by U+0301) from some input methods and from text that has passed through
+/// a decomposing system. Hashed as typed, the two are different
+/// passphrases, and a backup made on one phone fails on the other as a
+/// "wrong passphrase". NFC maps both to the same code points.
+///
+/// NFC only — not NFKC. Characters that merely *look* alike or are
+/// "compatibility" forms of one another (`ﬁ` and `fi`, full-width and
+/// ordinary letters) stay distinct, as do upper and lower case and every
+/// kind of space: nothing the user can see as different is folded
+/// together.
+///
+/// Anything that counts a passphrase's characters (the export minimum, the
+/// strength estimate) counts the characters of *this* form, so that the
+/// count, too, is the same however the passphrase was typed.
+///
+/// Returns the input itself when it is already NFC — every ASCII passphrase
+/// is — and an owned copy otherwise. That copy is the passphrase: a caller
+/// that keeps it must treat it as one.
+pub fn normalize_passphrase(passphrase: &str) -> Cow<'_, str> {
+    const NFC: ComposingNormalizerBorrowed<'static> = ComposingNormalizerBorrowed::new_nfc();
+    NFC.normalize(passphrase)
+}
+
 /// Derives a 256-bit key from `passphrase` and `salt` using Argon2id at
 /// `params`. This is the only KDF this crate exposes — no "fast" or
 /// "custom parameter" escape hatch (invariant I4).
+///
+/// The passphrase is normalized to NFC first ([`normalize_passphrase`]), and
+/// what is hashed is the UTF-8 encoding of that. There is no fallback to the
+/// bytes as typed: this function is the only way a key is derived from a
+/// passphrase, when wrapping and when unwrapping alike, so both always
+/// agree.
 ///
 /// Parameters outside [`Argon2Params::check_limits`] are refused with
 /// [`CryptoError::Kdf`] carrying [`KDF_PARAMS_REFUSED`] **before any memory
@@ -254,9 +297,21 @@ pub fn derive_key(
         .map_err(|e| CryptoError::Kdf(e.to_string()))?;
     let argon2 = Argon2::new(Argon2Algorithm::Argon2id, Argon2Version::V0x13, argon2_params);
 
+    // When normalizing changed anything, the normalized text is a second
+    // copy of the passphrase that this function owns: wiped when it goes
+    // out of scope.
+    let normalized = match normalize_passphrase(passphrase) {
+        Cow::Borrowed(_) => None,
+        Cow::Owned(text) => Some(Zeroizing::new(text)),
+    };
+    let passphrase_bytes = match &normalized {
+        Some(text) => text.as_bytes(),
+        None => passphrase.as_bytes(),
+    };
+
     let mut out = Zeroizing::new([0u8; KEY_LEN]);
     argon2
-        .hash_password_into(passphrase.as_bytes(), salt, out.as_mut_slice())
+        .hash_password_into(passphrase_bytes, salt, out.as_mut_slice())
         .map_err(|e| CryptoError::Kdf(e.to_string()))?;
     Ok(DerivedKey(out))
 }
@@ -676,6 +731,119 @@ mod tests {
             unwrap_key_from_passphrase(&slot, "anything"),
             Err(CryptoError::InvalidWrappedKeyLength)
         );
+    }
+
+    // ---- Passphrases are normalized to NFC before they are hashed --------
+    // (FORMAT.md §4a and §10, 2026-12-11)
+
+    /// "Crème brûlée à Ångström 12", with every accented letter as one code
+    /// point (NFC: 26 characters, 32 bytes of UTF-8)…
+    const VISIBLE_PASSPHRASE_NFC: &str = "Cr\u{e8}me br\u{fb}l\u{e9}e \u{e0} \u{c5}ngstr\u{f6}m 12";
+    /// …and with every one of them as a base letter followed by a combining
+    /// mark (NFD: 32 characters, 38 bytes). On screen the two are the same.
+    const VISIBLE_PASSPHRASE_NFD: &str =
+        "Cre\u{300}me bru\u{302}le\u{301}e a\u{300} A\u{30a}ngstro\u{308}m 12";
+
+    #[test]
+    fn normalization_known_answers() {
+        // Each expected value is the UTF-8 of the NFC form as computed by an
+        // independent implementation — CPython 3.9's `unicodedata.normalize
+        // ("NFC", …)` (its own tables, Unicode 13.0), not ICU4X:
+        //
+        //   python3 -c 'import unicodedata as u; print(u.normalize("NFC", "e\u0301").encode().hex())'
+        //
+        // These are fixed by Unicode's normalization stability policy; a
+        // change in any of them means the normalizer changed under the
+        // format, and every passphrase containing such a character would
+        // stop opening its backups.
+        let cases: &[(&str, &str, &str)] = &[
+            ("e + combining acute composes", "e\u{301}", "c3a9"),
+            ("A + combining ring composes", "A\u{30a}", "c385"),
+            ("the angstrom sign is the same letter", "\u{212b}", "c385"),
+            ("the ohm sign is capital omega", "\u{2126}", "cea9"),
+            ("hangul jamo compose to a syllable", "\u{1100}\u{1161}\u{11a8}", "eab081"),
+            ("two marks compose onto their base", "a\u{323}\u{302}", "e1baad"),
+            ("marks are put in canonical order even with nothing to compose", "q\u{307}\u{323}", "71cca3cc87"),
+            ("UAX #15's own example", "\u{1e9b}\u{323}", "e1ba9bcca3"),
+            ("a composition exclusion stays decomposed", "\u{958}", "e0a495e0a4bc"),
+            ("text already in NFC is unchanged", "caf\u{e9}", "636166c3a9"),
+            // NFC, not NFKC: compatibility characters are left alone.
+            ("a ligature is not split", "\u{fb01}", "efac81"),
+            ("a circled digit is not a digit", "\u{2460}", "e291a0"),
+        ];
+        for (what, input, expected_hex) in cases {
+            let normalized = normalize_passphrase(input);
+            assert_eq!(hex::encode(normalized.as_bytes()), *expected_hex, "{what}");
+        }
+        // Nothing else is touched: case, surrounding spaces, ASCII.
+        assert_eq!(normalize_passphrase(" Tr0ub4dor &3 "), " Tr0ub4dor &3 ");
+
+        assert_eq!(normalize_passphrase(VISIBLE_PASSPHRASE_NFD), VISIBLE_PASSPHRASE_NFC);
+        assert_eq!(normalize_passphrase(VISIBLE_PASSPHRASE_NFC), VISIBLE_PASSPHRASE_NFC);
+        assert_eq!(
+            hex::encode(normalize_passphrase(VISIBLE_PASSPHRASE_NFD).as_bytes()),
+            "4372c3a86d65206272c3bb6cc3a96520c3a020c3856e67737472c3b66d203132"
+        );
+        assert_eq!(VISIBLE_PASSPHRASE_NFC.chars().count(), 26);
+        assert_eq!(VISIBLE_PASSPHRASE_NFD.chars().count(), 32);
+    }
+
+    #[test]
+    fn normalizing_text_that_is_already_nfc_does_not_copy_it() {
+        // An ASCII passphrase — and any other that is already NFC — is used
+        // in place: no second copy of it is made to be wiped.
+        assert!(matches!(normalize_passphrase("correct horse battery staple"), Cow::Borrowed(_)));
+        assert!(matches!(normalize_passphrase(VISIBLE_PASSPHRASE_NFC), Cow::Borrowed(_)));
+        assert!(matches!(normalize_passphrase(VISIBLE_PASSPHRASE_NFD), Cow::Owned(_)));
+    }
+
+    #[test]
+    fn the_same_passphrase_typed_composed_or_decomposed_derives_the_same_key_known_answer() {
+        // The expected key is Argon2id over the *NFC* bytes, by the
+        // reference `argon2` CLI (see the note above `argon2id_known_answer`
+        // for the tool), fed those bytes from Python:
+        //
+        //   python3 -c 'import sys,unicodedata as u; sys.stdout.buffer.write(
+        //       u.normalize("NFC","Crème brûlée à Ångström 12").encode())' \
+        //     | argon2 "0123456789abcdef" -id -t 3 -k 65536 -p 4 -l 32 -r
+        //   => cdc494ba8b73135d0edb85ecf2db5d2c2cfc1d5d14a64b3eb0a6bad8bc7ef1a7
+        //
+        // The same command over the NFD bytes gives cb09c30a…fe30 — what
+        // this crate derived for the decomposed spelling before 2026-12-11,
+        // and must never derive again.
+        let salt: [u8; SALT_LEN] = *b"0123456789abcdef";
+        let expected = hex::decode("cdc494ba8b73135d0edb85ecf2db5d2c2cfc1d5d14a64b3eb0a6bad8bc7ef1a7").unwrap();
+        let as_typed_nfd =
+            hex::decode("cb09c30a81918e9359b45f07fbc1724d105285f5af642bc25e700acc7618fe30").unwrap();
+
+        let from_nfc = derive_key(VISIBLE_PASSPHRASE_NFC, &salt, Argon2Params::STANDARD).unwrap();
+        let from_nfd = derive_key(VISIBLE_PASSPHRASE_NFD, &salt, Argon2Params::STANDARD).unwrap();
+
+        assert_eq!(from_nfc.as_bytes().as_slice(), expected.as_slice());
+        assert_eq!(from_nfd.as_bytes().as_slice(), expected.as_slice());
+        assert_ne!(from_nfd.as_bytes().as_slice(), as_typed_nfd.as_slice());
+    }
+
+    #[test]
+    fn a_key_wrapped_under_either_spelling_unwraps_under_the_other() {
+        let fast = Argon2Params { m_kib: 8, t_cost: 1, p_cost: 1 };
+        let vault_key = VaultKey::generate();
+
+        for (wrapped_with, opened_with) in [
+            (VISIBLE_PASSPHRASE_NFD, VISIBLE_PASSPHRASE_NFC),
+            (VISIBLE_PASSPHRASE_NFC, VISIBLE_PASSPHRASE_NFD),
+        ] {
+            let slot = wrap_key_with_passphrase_params(&vault_key, wrapped_with, fast).unwrap();
+            let unwrapped = unwrap_key_from_passphrase(&slot, opened_with).unwrap();
+            assert_eq!(vault_key.as_bytes(), unwrapped.as_bytes());
+        }
+
+        // What NFC does not fold together is still a different passphrase:
+        // another letter, another case, a compatibility look-alike.
+        let slot = wrap_key_with_passphrase_params(&vault_key, "\u{fb01}ve words in a row", fast).unwrap();
+        for different in ["five words in a row", "\u{fb01}ve Words in a row", "\u{fb01}ve words in a row "] {
+            assert_eq!(unwrap_key_from_passphrase(&slot, different).err(), Some(CryptoError::Open), "{different:?}");
+        }
     }
 
     // ---- The ceiling on Argon2id parameters read from a file -------------

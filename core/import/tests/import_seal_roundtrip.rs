@@ -36,15 +36,20 @@ fn fixture(name: &str) -> String {
 fn save_and_reopen(imported: &[vault::Entry]) -> Vec<vault::Entry> {
     let key = crypto::VaultKey::from_bytes([0x42; crypto::KEY_LEN]);
 
-    let (merged, report) = vault::merge_entries(&[], imported);
+    let empty = vault::VaultContents::new(uuid::Uuid::new_v4());
+    let (merged, report) = vault::merge_entries(&empty, imported, UNIX_TIME);
     assert_eq!(report.added, imported.len(), "every imported entry is new to an empty vault");
+    assert_eq!(merged.entries, imported, "and is merged in exactly as it was imported");
 
-    let sealed = vault::seal_vault(uuid::Uuid::new_v4(), &merged, &key).expect("sealing imported entries must succeed");
+    let sealed = vault::seal_vault(&merged, &key).expect("sealing imported entries must succeed");
     let reopened =
         vault::open_vault(&sealed, &key).expect("a vault holding freshly imported entries must open again");
 
     assert_eq!(reopened, merged, "saving and reopening must not change an imported entry");
-    reopened
+    // Live, every one: had a record's stray `deleted_at` reached an entry,
+    // it would have come back from the file as a tombstone instead.
+    assert!(reopened.tombstones.is_empty(), "a freshly imported entry is live");
+    reopened.entries
 }
 
 fn by_account<'e>(entries: &'e [vault::Entry], account: &str) -> &'e vault::Entry {
@@ -55,11 +60,12 @@ fn by_account<'e>(entries: &'e [vault::Entry], account: &str) -> &'e vault::Entr
 }
 
 /// What must hold for every entry an importer hands back, whatever the
-/// source record carried: nothing in `ext`, live, unsorted, stamped with
-/// the import time.
+/// source record carried: nothing in `ext`, unsorted, stamped with the
+/// import time. (That it is *live* is `save_and_reopen`'s to check: a
+/// `vault::Entry` has no way to be anything else until it has been through
+/// a file.)
 fn assert_clean_import(entry: &vault::Entry) {
     assert!(entry.ext.is_empty(), "an importer must not put third-party keys into `ext`");
-    assert_eq!(entry.deleted_at, None, "a freshly imported entry is live");
     assert_eq!(entry.sort, 0);
     assert!(!entry.favorite);
     assert_eq!(entry.created_at, UNIX_TIME);

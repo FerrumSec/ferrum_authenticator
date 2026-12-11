@@ -215,7 +215,6 @@ fn try_into_entry(raw: &RawOtpParameters, unix_time: i64) -> Option<vault::Entry
         sort: 0,
         created_at: unix_time,
         updated_at: unix_time,
-        deleted_at: None,
         ext: Default::default(),
     })
 }

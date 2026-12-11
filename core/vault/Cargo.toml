@@ -15,11 +15,23 @@ name = "vault"
 # primitives live there, not here).
 crypto = { path = "../crypto" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# `float_roundtrip`: a number this version does not understand (a field a
+# later version added) has to come back from a save as the same number.
+# Without it serde_json reads some doubles one unit in the last place off
+# from what it wrote, and such a field would drift a little on every save.
+# A feature of a crate already here — no new dependency.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 # The entry `id` / vault `vault_id`, and fresh IDs for third-party-imported
-# entries (merge rule 4, applied by the future `import` crate).
+# entries (merge rule 4, applied by the `import` crate).
 uuid = { version = "1", features = ["v4", "serde"] }
 # Byte<->text encoding for the header's `nonce`/`payload` and each slot's
 # `salt`/`wrapped_key` fields — JSON has no native byte string type.
 base64 = "0.23"
 thiserror = "1"
+
+[dev-dependencies]
+# Tests only: arbitrary payload documents for the reader (the payload of an
+# imported file is whatever its author put there). Already in the workspace
+# for `uri`'s tests — nothing new is downloaded, and nothing is linked into
+# a shipped build.
+proptest = "1"

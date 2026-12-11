@@ -16,17 +16,25 @@
 //! "read it in, write it back out" that `vault`'s own round-trip tests
 //! already exercise.
 //!
+//! "Read it in, write it back out" means *all* of it. The handle keeps the
+//! whole `vault::VaultContents` it opened — the live entries, the markers
+//! of deleted ones, and everything in the file this version does not
+//! understand — and every save writes that back. It never rebuilds the
+//! file from the entries alone; that is how fields a later version had
+//! stored in a vault used to disappear at the first save (`FORMAT.md` §7).
+//!
 //! # How a write reaches disk
 //!
 //! The vault file is the only copy of the user's seeds (there are no OS
 //! backups, by design), so a write must never be able to destroy it. Every
 //! mutation goes through [`seal_and_write`], which:
 //!
-//! 1. seals the new entry list in memory;
+//! 1. seals the new vault contents in memory;
 //! 2. **reads the sealed bytes back** with the same key
 //!    ([`verify_sealed`]) and refuses to continue unless they open with the
-//!    expected number of entries — a vault that could not be opened again
-//!    is never written;
+//!    expected number of entries, the same tombstones and exactly the same
+//!    carried fields — a vault that could not be opened again, or one that
+//!    had lost something a later version stored in it, is never written;
 //! 3. **replaces the file atomically** ([`write_file_atomically`]): the
 //!    bytes go to a temporary file beside the vault, are flushed to stable
 //!    storage, and are then renamed over it. A crash, kill, power loss or
@@ -229,11 +237,16 @@ impl From<FfiOtpError> for FfiVaultError {
 /// exactly what `vault::seal_vault`/`vault::open_vault` already need —
 /// nothing here is a new place for a secret to sit around unwiped beyond
 /// what those two crates already guard (see this module's doc comment).
+///
+/// `contents` is everything the vault file held when it was opened, as
+/// changed since: the live entries, the markers of deleted ones, and —
+/// untouched from open to save — whatever a later version left in the file
+/// that this one does not understand (`vault::Carried`). Every save writes
+/// all of it back; nothing is re-created from the entries alone.
 struct VaultState {
     path: PathBuf,
-    vault_id: Uuid,
     vault_key: crypto::VaultKey,
-    entries: Vec<vault::Entry>,
+    contents: vault::VaultContents,
 }
 
 fn now_unix() -> i64 {
@@ -274,7 +287,11 @@ fn temp_path_for(path: &Path) -> PathBuf {
 
 /// Read-back check on freshly sealed bytes, before they are allowed
 /// anywhere near the disk: they must open with the key they were sealed
-/// under and hold exactly `expected_entries` entries.
+/// under and hold what `expected` holds — as many live entries, the same
+/// tombstones, and exactly the same carried fields (the unknown top-level
+/// fields, the slots, the unknown payload-level fields). A save that would
+/// have dropped or altered something a later version stored in the vault
+/// is refused here rather than written.
 ///
 /// `vault::seal_vault` is not supposed to be able to produce anything else
 /// — this is the last line of defence against the class of bug where it
@@ -285,11 +302,18 @@ fn temp_path_for(path: &Path) -> PathBuf {
 fn verify_sealed(
     sealed: &[u8],
     vault_key: &crypto::VaultKey,
-    expected_entries: usize,
+    expected: &vault::VaultContents,
 ) -> Result<(), FfiVaultError> {
     match vault::open_vault(sealed, vault_key) {
-        Ok(reopened) if reopened.len() == expected_entries => Ok(()),
-        // A failed open or a wrong count. The cause is deliberately
+        Ok(reopened)
+            if reopened.vault_id == expected.vault_id
+                && reopened.entries.len() == expected.entries.len()
+                && reopened.tombstones == expected.tombstones
+                && reopened.carried == expected.carried =>
+        {
+            Ok(())
+        }
+        // A failed open or a difference. The cause is deliberately
         // dropped, not forwarded — see `SEAL_VERIFICATION_FAILED`.
         _ => Err(FfiVaultError::Malformed(SEAL_VERIFICATION_FAILED.to_string())),
     }
@@ -348,36 +372,36 @@ fn write_file_atomically(path: &Path, bytes: &[u8]) -> Result<(), FfiVaultError>
 }
 
 /// The second half of every write: `sealed` replaces the file at `path`
-/// only if it first reads back under `vault_key` with `expected_entries`
-/// entries. Verification comes strictly before the first byte is written,
-/// so a failed check leaves the disk exactly as it was.
+/// only if it first reads back under `vault_key` as `expected`
+/// ([`verify_sealed`]). Verification comes strictly before the first byte
+/// is written, so a failed check leaves the disk exactly as it was.
 fn verify_then_replace(
     path: &Path,
     sealed: &[u8],
     vault_key: &crypto::VaultKey,
-    expected_entries: usize,
+    expected: &vault::VaultContents,
 ) -> Result<(), FfiVaultError> {
-    verify_sealed(sealed, vault_key, expected_entries)?;
+    verify_sealed(sealed, vault_key, expected)?;
     write_file_atomically(path, sealed)
 }
 
-/// Seals `entries` under `state`'s vault key/id, checks that the sealed
+/// Seals `contents` under `state`'s vault key, checks that the sealed
 /// bytes read back ([`verify_sealed`]), and only then replaces the file at
 /// `state`'s path with them, atomically ([`write_file_atomically`]). On any
 /// error nothing on disk has changed.
 ///
 /// Shared by [`persist`] (which reseals whatever is currently in
-/// `state.entries`) and every import method below (which seal a
-/// freshly-merged list *before* committing it to `state.entries`, so a
+/// `state.contents`) and every import method below (which seal a
+/// freshly-merged vault *before* committing it to `state.contents`, so a
 /// failed write never leaves the in-memory vault ahead of what's on disk,
 /// and a merge is never partially applied).
-fn seal_and_write(state: &VaultState, entries: &[vault::Entry]) -> Result<(), FfiVaultError> {
-    let sealed = vault::seal_vault(state.vault_id, entries, &state.vault_key)?;
-    verify_then_replace(&state.path, &sealed, &state.vault_key, entries.len())
+fn seal_and_write(state: &VaultState, contents: &vault::VaultContents) -> Result<(), FfiVaultError> {
+    let sealed = vault::seal_vault(contents, &state.vault_key)?;
+    verify_then_replace(&state.path, &sealed, &state.vault_key, contents)
 }
 
 fn persist(state: &VaultState) -> Result<(), FfiVaultError> {
-    seal_and_write(state, &state.entries)
+    seal_and_write(state, &state.contents)
 }
 
 /// Builds the `uri::EntryDraft` a live `vault::Entry` serializes to for an
@@ -406,17 +430,23 @@ fn entry_to_uri_draft(e: &vault::Entry) -> uri::EntryDraft {
     }
 }
 
-/// Merges `incoming` into `state.entries`, persists the merged list, and
-/// only then commits it to `state.entries` — so a write failure (disk
-/// full, permissions) never leaves memory ahead of disk, matching
-/// [`persist`]'s own failure handling in [`VaultHandle::add_entry`].
+/// Merges `incoming` — an import's live entries — into `state.contents`,
+/// persists the merged vault, and only then commits it to `state.contents`
+/// — so a write failure (disk full, permissions) never leaves memory ahead
+/// of disk, matching [`persist`]'s own failure handling in
+/// [`VaultHandle::add_entry`].
+///
+/// Entries are all an import ever brings in (`FORMAT.md` §6 and §10): an
+/// imported file's tombstones delete nothing here and are not kept, and
+/// its unknown fields above the entries are not this vault's to adopt. An
+/// entry that was deleted here and is in the imported file comes back.
 fn merge_and_persist(
     state: &mut std::sync::MutexGuard<'_, VaultState>,
     incoming: &[vault::Entry],
 ) -> Result<vault::MergeReport, FfiVaultError> {
-    let (merged, report) = vault::merge_entries(&state.entries, incoming);
+    let (merged, report) = vault::merge_entries(&state.contents, incoming, now_unix());
     seal_and_write(state, &merged)?;
-    state.entries = merged;
+    state.contents = merged;
     Ok(report)
 }
 
@@ -467,26 +497,27 @@ impl VaultHandle {
         // Read first and classify the failure, rather than asking whether
         // the file exists: `Path::exists()` answers "no" for *every* error,
         // not only for a missing file.
-        let (vault_id, entries) = match std::fs::read(&path_buf) {
-            Ok(bytes) => {
-                let file: vault::VaultFile = serde_json::from_slice(&bytes)
-                    .map_err(|e| FfiVaultError::Malformed(e.to_string()))?;
-                let entries = vault::open_vault(&bytes, &vault_key)?;
-                (file.vault_id, entries)
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Uuid::new_v4(), Vec::new()),
+        // Everything the file holds is kept from here until it is saved
+        // again — not only the entries. That includes what this version
+        // does not understand (`vault::Carried`): a later version's
+        // top-level fields, slots and payload-level fields are written back
+        // by every save exactly as they were read.
+        let mut contents = match std::fs::read(&path_buf) {
+            Ok(bytes) => vault::open_vault(&bytes, &vault_key)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => vault::VaultContents::new(Uuid::new_v4()),
             // The OS's own description of the failure only — never the
             // path, and there are no contents to quote.
             Err(e) => return Err(FfiVaultError::Io(e.to_string())),
         };
 
+        // A deleted entry's marker is kept for 90 days (`FORMAT.md` §3a).
+        // The older ones are dropped here, each time the vault is opened;
+        // they are gone from the file at the next save. Nothing is written
+        // just for this.
+        contents.purge_expired_tombstones(now_unix());
+
         Ok(std::sync::Arc::new(Self {
-            inner: Mutex::new(VaultState {
-                path: path_buf,
-                vault_id,
-                vault_key,
-                entries,
-            }),
+            inner: Mutex::new(VaultState { path: path_buf, vault_key, contents }),
         }))
     }
 
@@ -511,14 +542,13 @@ impl VaultHandle {
             sort: 0,
             created_at: now,
             updated_at: now,
-            deleted_at: None,
             ext: Default::default(),
         };
 
-        state.entries.push(entry.clone());
+        state.contents.entries.push(entry.clone());
         if let Err(e) = persist(&state) {
             // Don't leave the in-memory list ahead of what's on disk.
-            state.entries.pop();
+            state.contents.entries.pop();
             return Err(e);
         }
         Ok(FfiEntry::from(&entry))
@@ -537,9 +567,9 @@ impl VaultHandle {
     pub fn list_entries(&self) -> Vec<FfiEntry> {
         let state = self.lock();
         let mut entries: Vec<&vault::Entry> = state
+            .contents
             .entries
             .iter()
-            .filter(|e| e.deleted_at.is_none())
             .collect();
         entries.sort_by(|a, b| {
             // `bool`'s `Ord` puts `false` before `true`; a favorite (`true`)
@@ -571,23 +601,24 @@ impl VaultHandle {
         let mut state = self.lock();
         let uuid = Uuid::parse_str(&id).map_err(|_| FfiVaultError::EntryNotFound)?;
         let idx = state
+            .contents
             .entries
             .iter()
-            .position(|e| e.id == uuid && e.deleted_at.is_none())
+            .position(|e| e.id == uuid)
             .ok_or(FfiVaultError::EntryNotFound)?;
 
-        let previous = state.entries[idx].clone();
-        state.entries[idx].issuer = issuer;
-        state.entries[idx].account = account;
-        state.entries[idx].note = note;
-        state.entries[idx].updated_at = now_unix();
+        let previous = state.contents.entries[idx].clone();
+        state.contents.entries[idx].issuer = issuer;
+        state.contents.entries[idx].account = account;
+        state.contents.entries[idx].note = note;
+        state.contents.entries[idx].updated_at = now_unix();
 
         if let Err(e) = persist(&state) {
             // Don't leave the in-memory entry ahead of what's on disk.
-            state.entries[idx] = previous;
+            state.contents.entries[idx] = previous;
             return Err(e);
         }
-        Ok(FfiEntry::from(&state.entries[idx]))
+        Ok(FfiEntry::from(&state.contents.entries[idx]))
     }
 
     /// Toggles `favorite` on an existing entry and bumps `updated_at`
@@ -597,20 +628,21 @@ impl VaultHandle {
         let mut state = self.lock();
         let uuid = Uuid::parse_str(&id).map_err(|_| FfiVaultError::EntryNotFound)?;
         let idx = state
+            .contents
             .entries
             .iter()
-            .position(|e| e.id == uuid && e.deleted_at.is_none())
+            .position(|e| e.id == uuid)
             .ok_or(FfiVaultError::EntryNotFound)?;
 
-        let previous = state.entries[idx].clone();
-        state.entries[idx].favorite = favorite;
-        state.entries[idx].updated_at = now_unix();
+        let previous = state.contents.entries[idx].clone();
+        state.contents.entries[idx].favorite = favorite;
+        state.contents.entries[idx].updated_at = now_unix();
 
         if let Err(e) = persist(&state) {
-            state.entries[idx] = previous;
+            state.contents.entries[idx] = previous;
             return Err(e);
         }
-        Ok(FfiEntry::from(&state.entries[idx]))
+        Ok(FfiEntry::from(&state.contents.entries[idx]))
     }
 
     /// Persists a new display order for the live entries named in
@@ -632,27 +664,23 @@ impl VaultHandle {
         let mut uuids = Vec::with_capacity(ordered_ids.len());
         for id in &ordered_ids {
             let uuid = Uuid::parse_str(id).map_err(|_| FfiVaultError::EntryNotFound)?;
-            if !state
-                .entries
-                .iter()
-                .any(|e| e.id == uuid && e.deleted_at.is_none())
-            {
+            if !state.contents.entries.iter().any(|e| e.id == uuid) {
                 return Err(FfiVaultError::EntryNotFound);
             }
             uuids.push(uuid);
         }
 
-        let previous = state.entries.clone();
+        let previous = state.contents.entries.clone();
         let now = now_unix();
         for (index, uuid) in uuids.iter().enumerate() {
-            if let Some(e) = state.entries.iter_mut().find(|e| e.id == *uuid) {
+            if let Some(e) = state.contents.entries.iter_mut().find(|e| e.id == *uuid) {
                 e.sort = index as i64;
                 e.updated_at = now;
             }
         }
 
         if let Err(e) = persist(&state) {
-            state.entries = previous;
+            state.contents.entries = previous;
             return Err(e);
         }
         Ok(())
@@ -667,21 +695,41 @@ impl VaultHandle {
     /// although the tombstone itself survives a reopen-from-disk and an
     /// export/import round trip, exactly like any other entry field.
     pub fn delete_entry(&self, id: String) -> Result<(), FfiVaultError> {
+        // (The doc comment above is unchanged on purpose — see "Doc
+        // comments on exported items are part of the FFI checksum" at the
+        // top of this module. It describes how deleting worked until
+        // 2026-12-11; this is how it works now.)
+        //
+        // The entry is *removed*, and what takes its place is a
+        // `vault::Tombstone`: its id and the time, nothing else
+        // (`FORMAT.md` §3a). The secret, issuer, account, note, parameters
+        // and any unknown fields the entry carried are not kept anywhere —
+        // not in this handle's state and not in the file the save below
+        // writes. (As everywhere in this crate, the freed strings are not
+        // overwritten in memory, and the file system is not asked to scrub
+        // the old file's blocks.)
+        //
+        // The marker stays in the on-device file for 90 days (see `new`).
+        // It is not written into an export, and importing a backup that
+        // still has the entry brings the entry back
+        // (`vault::merge_entries`).
         let mut state = self.lock();
         let uuid = Uuid::parse_str(&id).map_err(|_| FfiVaultError::EntryNotFound)?;
         let idx = state
+            .contents
             .entries
             .iter()
-            .position(|e| e.id == uuid && e.deleted_at.is_none())
+            .position(|e| e.id == uuid)
             .ok_or(FfiVaultError::EntryNotFound)?;
 
-        let previous = state.entries[idx].clone();
-        let now = now_unix();
-        state.entries[idx].deleted_at = Some(now);
-        state.entries[idx].updated_at = now;
+        let removed = state.contents.entries.remove(idx);
+        state.contents.tombstones.push(vault::Tombstone { id: uuid, deleted_at: now_unix() });
 
         if let Err(e) = persist(&state) {
-            state.entries[idx] = previous;
+            // Nothing was written: the entry is still in the file, so it
+            // goes back where it was here too.
+            state.contents.tombstones.pop();
+            state.contents.entries.insert(idx, removed);
             return Err(e);
         }
         Ok(())
@@ -705,9 +753,10 @@ impl VaultHandle {
         let state = self.lock();
         let uuid = Uuid::parse_str(&id).map_err(|_| FfiVaultError::EntryNotFound)?;
         let entry = state
+            .contents
             .entries
             .iter()
-            .find(|e| e.id == uuid && e.deleted_at.is_none())
+            .find(|e| e.id == uuid)
             .ok_or(FfiVaultError::EntryNotFound)?;
         Ok(uri::to_otpauth_uri(&entry_to_uri_draft(entry)))
     }
@@ -725,7 +774,7 @@ impl VaultHandle {
     /// any existing entry's secret through this call, even on a match.
     pub fn find_duplicate(&self, draft: FfiEntryDraft) -> Option<FfiEntry> {
         let state = self.lock();
-        vault::find_duplicate(&state.entries, &draft.secret_base32, draft.issuer.as_deref(), &draft.account)
+        vault::find_duplicate(&state.contents.entries, &draft.secret_base32, draft.issuer.as_deref(), &draft.account)
             .map(FfiEntry::from)
     }
 
@@ -736,9 +785,10 @@ impl VaultHandle {
         let state = self.lock();
         let id = Uuid::parse_str(&entry_id).map_err(|_| FfiVaultError::EntryNotFound)?;
         let entry = state
+            .contents
             .entries
             .iter()
-            .find(|e| e.id == id && e.deleted_at.is_none())
+            .find(|e| e.id == id)
             .ok_or(FfiVaultError::EntryNotFound)?;
 
         let unix_time = SystemTime::now()
@@ -773,9 +823,10 @@ impl VaultHandle {
         let state = self.lock();
         let id = Uuid::parse_str(&entry_id).map_err(|_| FfiVaultError::EntryNotFound)?;
         let entry = state
+            .contents
             .entries
             .iter()
-            .find(|e| e.id == id && e.deleted_at.is_none())
+            .find(|e| e.id == id)
             .ok_or(FfiVaultError::EntryNotFound)?;
 
         if entry.entry_type != vault::EntryType::Totp {
@@ -826,29 +877,30 @@ impl VaultHandle {
         let mut state = self.lock();
         let id = Uuid::parse_str(&entry_id).map_err(|_| FfiVaultError::EntryNotFound)?;
         let idx = state
+            .contents
             .entries
             .iter()
-            .position(|e| e.id == id && e.deleted_at.is_none())
+            .position(|e| e.id == id)
             .ok_or(FfiVaultError::EntryNotFound)?;
 
-        if state.entries[idx].entry_type != vault::EntryType::Hotp {
+        if state.contents.entries[idx].entry_type != vault::EntryType::Hotp {
             return Err(FfiVaultError::NotApplicableForTotp);
         }
 
-        let previous = state.entries[idx].clone();
-        let secret_bytes = uri::decode_base32_secret(&state.entries[idx].secret)
+        let previous = state.contents.entries[idx].clone();
+        let secret_bytes = uri::decode_base32_secret(&state.contents.entries[idx].secret)
             .map_err(FfiOtpError::from)?;
-        let counter = state.entries[idx].counter.unwrap_or(0);
-        let algo: otp::Algorithm = FfiAlgorithm::from(state.entries[idx].algorithm).into();
-        let result = otp::next_hotp(&secret_bytes, counter, state.entries[idx].digits, algo)
+        let counter = state.contents.entries[idx].counter.unwrap_or(0);
+        let algo: otp::Algorithm = FfiAlgorithm::from(state.contents.entries[idx].algorithm).into();
+        let result = otp::next_hotp(&secret_bytes, counter, state.contents.entries[idx].digits, algo)
             .map_err(FfiOtpError::from)?;
 
-        state.entries[idx].counter = Some(result.next_counter);
-        state.entries[idx].updated_at = now_unix();
+        state.contents.entries[idx].counter = Some(result.next_counter);
+        state.contents.entries[idx].updated_at = now_unix();
 
         if let Err(e) = persist(&state) {
             // Don't leave the in-memory counter ahead of what's on disk.
-            state.entries[idx] = previous;
+            state.contents.entries[idx] = previous;
             return Err(e);
         }
 
@@ -872,7 +924,17 @@ impl VaultHandle {
     /// and asked the user to enter the passphrase twice — neither of those
     /// is this method's job.
     pub fn export_to_passphrase(&self, passphrase: String) -> Result<Vec<u8>, FfiVaultError> {
-        let got = passphrase.chars().count();
+        // (The doc comment above is unchanged on purpose — see "Doc
+        // comments on exported items are part of the FFI checksum" at the
+        // top of this module.)
+        //
+        // What is counted is what is derived from: the passphrase in
+        // Unicode NFC (`crypto::normalize_passphrase`, `FORMAT.md` §4a), in
+        // code points. So the same visible passphrase passes or fails this
+        // check — and reports the same `got` — however its accented
+        // characters reached the app, and `passphrase_strength` agrees
+        // with it.
+        let got = crypto::normalize_passphrase(&passphrase).chars().count();
         if got < MIN_EXPORT_PASSPHRASE_LEN {
             return Err(FfiVaultError::PassphraseTooShort {
                 min: MIN_EXPORT_PASSPHRASE_LEN as u32,
@@ -884,9 +946,9 @@ impl VaultHandle {
         // several hundred milliseconds or more), and holding the handle's
         // mutex across it would stall every `current_code` call — the whole
         // code list — for that long.
-        let (vault_id, entries) = {
+        let contents = {
             let state = self.lock();
-            (state.vault_id, state.entries.clone())
+            state.contents.clone()
         };
 
         // Note what is *not* read from the state above: the vault key. An
@@ -897,7 +959,15 @@ impl VaultHandle {
         // `VaultState` — it is not written into an export in any form, so
         // no export passphrase, however weak, can ever expose it, and no
         // two exports share a key (`FORMAT.md` §5 and §10, 2026-12-11).
-        let bytes = vault::seal_vault_for_export(vault_id, &entries, &passphrase)?;
+        //
+        // Of the snapshot, an export takes the live entries and the
+        // payload-level fields this version does not understand. It leaves
+        // out the tombstones, the device file's slots and its unknown
+        // top-level fields, and it refuses — with `Malformed` and a fixed
+        // text — to write a file this version's own import would refuse
+        // (more than 5,000 accounts, or more than 8 MiB): see
+        // `vault::seal_vault_for_export`.
+        let bytes = vault::seal_vault_for_export(&contents, &passphrase)?;
         Ok(bytes)
     }
 
@@ -925,9 +995,13 @@ impl VaultHandle {
         // carries a fixed text. The other `import_*` methods below apply
         // the same size and count limits to their own formats, reported
         // through each format's own `…Malformed` variant.
+        //
+        // Of the opened file only the live entries are merged in. An entry
+        // that was deleted here and is in the file is restored; nothing
+        // here is ever deleted by an import (`merge_and_persist`).
         let incoming = vault::open_vault_with_passphrase(&bytes, &passphrase)?;
         let mut state = self.lock();
-        let report = merge_and_persist(&mut state, &incoming)?;
+        let report = merge_and_persist(&mut state, &incoming.entries)?;
         Ok(report.into())
     }
 
@@ -1079,9 +1153,9 @@ impl VaultHandle {
     pub fn export_otpauth_list(&self) -> String {
         let state = self.lock();
         state
+            .contents
             .entries
             .iter()
-            .filter(|e| e.deleted_at.is_none())
             .map(|e| uri::to_otpauth_uri(&entry_to_uri_draft(e)))
             .collect::<Vec<_>>()
             .join("\n")
@@ -1097,9 +1171,8 @@ impl VaultHandle {
     /// [`Self::export_otpauth_list`] above.
     pub fn export_cxf(&self) -> FfiCxfExportResult {
         let state = self.lock();
-        let live: Vec<vault::Entry> = state.entries.iter().filter(|e| e.deleted_at.is_none()).cloned().collect();
         let now = now_unix();
-        let export = import::write_cxf(&live, "Ferrum Authenticator", now.max(0) as u64);
+        let export = import::write_cxf(&state.contents.entries, "Ferrum Authenticator", now.max(0) as u64);
         FfiCxfExportResult {
             data: export.json.into_bytes(),
             exported: export.exported as u32,
@@ -1116,7 +1189,10 @@ impl VaultHandle {
     /// last export is stale.
     pub fn has_changed_since(&self, unix_time: i64) -> bool {
         let state = self.lock();
-        state.entries.iter().any(|e| e.updated_at > unix_time)
+        // A change is an entry touched since then — added, edited, restored
+        // by an import — or one deleted since then.
+        state.contents.entries.iter().any(|e| e.updated_at > unix_time)
+            || state.contents.tombstones.iter().any(|t| t.deleted_at > unix_time)
     }
 }
 
@@ -2127,7 +2203,7 @@ mod tests {
     }
 
     #[test]
-    fn delete_entry_removes_from_list_but_tombstone_survives_reopen_and_round_trip() {
+    fn delete_entry_removes_from_list_and_the_delete_holds_across_a_reopen_and_an_export() {
         let path = unique_temp_path("delete-entry");
         let handle = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x28u8; 32]).unwrap();
         let saved = handle.add_entry(sample_draft()).unwrap();
@@ -2136,13 +2212,13 @@ mod tests {
         handle.delete_entry(saved.id.clone()).unwrap();
         assert!(handle.list_entries().is_empty(), "list_entries must never return a deleted entry");
 
-        // The tombstone survives a reopen from disk (not just in-memory).
+        // The delete survives a reopen from disk (not just in-memory).
         let reopened = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x28u8; 32]).unwrap();
         assert!(reopened.list_entries().is_empty(), "the delete must persist across a reopen");
 
-        // Re-adding the same account and exporting/re-importing must not
-        // resurrect the deleted entry's old id: the tombstone, once
-        // exported and reimported elsewhere, must still read as deleted.
+        // A backup made after the delete does not hold the account (nor,
+        // since 2026-12-11, any marker of it), so importing that backup
+        // elsewhere cannot bring it there.
         let exported = reopened
             .export_to_passphrase("correct horse battery staple".to_string())
             .unwrap();
@@ -2153,7 +2229,7 @@ mod tests {
             .unwrap();
         assert!(
             target.list_entries().is_empty(),
-            "an imported tombstone must not resurrect the entry in a fresh vault"
+            "a backup made after the delete must not carry the deleted account anywhere"
         );
 
         let _ = std::fs::remove_file(&path);
@@ -2425,28 +2501,74 @@ mod tests {
             sort: 0,
             created_at: 1,
             updated_at: 1,
-            deleted_at: None,
             ext: Default::default(),
         }
     }
 
+    /// A vault of `accounts` and nothing else.
+    fn vault_of(accounts: &[&str]) -> vault::VaultContents {
+        vault::VaultContents::with_entries(Uuid::new_v4(), accounts.iter().map(|a| sample_vault_entry(a)).collect())
+    }
+
     #[test]
-    fn verify_sealed_accepts_only_bytes_that_read_back_with_the_expected_entry_count() {
+    fn verify_sealed_accepts_only_bytes_that_read_back_as_the_vault_that_was_meant() {
         let key = crypto::VaultKey::from_bytes([0x61; crypto::KEY_LEN]);
         let other_key = crypto::VaultKey::from_bytes([0x62; crypto::KEY_LEN]);
-        let entries = vec![sample_vault_entry("alice@example.com"), sample_vault_entry("bob@example.com")];
-        let sealed = vault::seal_vault(Uuid::new_v4(), &entries, &key).unwrap();
+        let mut meant = vault_of(&["alice@example.com", "bob@example.com"]);
+        meant.tombstones.push(vault::Tombstone { id: Uuid::new_v4(), deleted_at: 5 });
+        meant.carried.file_fields.insert("future_top_level".to_string(), serde_json::json!({ "a": 1 }));
+        meant.carried.payload_fields.insert("future_payload_field".to_string(), serde_json::json!("keep me"));
+        meant.carried.slots.push(vault::Slot {
+            slot_type: "device".to_string(),
+            fields: [("blob".to_string(), serde_json::json!("opaque"))].into(),
+        });
+        let sealed = vault::seal_vault(&meant, &key).unwrap();
 
-        assert_eq!(verify_sealed(&sealed, &key, 2), Ok(()));
+        assert_eq!(verify_sealed(&sealed, &key, &meant), Ok(()));
 
         let rejected = FfiVaultError::Malformed(SEAL_VERIFICATION_FAILED.to_string());
-        // Reads back, but not with the entries that were supposed to be in it.
-        assert_eq!(verify_sealed(&sealed, &key, 1), Err(rejected.clone()));
-        assert_eq!(verify_sealed(&sealed, &key, 3), Err(rejected.clone()));
+        let differing = |change: &dyn Fn(&mut vault::VaultContents)| {
+            let mut other = meant.clone();
+            change(&mut other);
+            other
+        };
+        // Reads back, but not as what was supposed to be in it: an entry
+        // more or fewer…
+        assert_eq!(verify_sealed(&sealed, &key, &differing(&|v| { v.entries.pop(); })), Err(rejected.clone()));
+        assert_eq!(
+            verify_sealed(&sealed, &key, &differing(&|v| v.entries.push(sample_vault_entry("c@example.com")))),
+            Err(rejected.clone())
+        );
+        // …a tombstone missing, extra or changed…
+        assert_eq!(verify_sealed(&sealed, &key, &differing(&|v| v.tombstones.clear())), Err(rejected.clone()));
+        assert_eq!(verify_sealed(&sealed, &key, &differing(&|v| v.tombstones[0].deleted_at = 6)), Err(rejected.clone()));
+        // …or anything carried for a later version dropped or altered, at
+        // any of the three levels. A save that loses one of these is the
+        // defect of 2026-12-11; it is refused, not written.
+        assert_eq!(
+            verify_sealed(&sealed, &key, &differing(&|v| v.carried.file_fields.clear())),
+            Err(rejected.clone())
+        );
+        assert_eq!(
+            verify_sealed(&sealed, &key, &differing(&|v| v.carried.payload_fields.clear())),
+            Err(rejected.clone())
+        );
+        assert_eq!(verify_sealed(&sealed, &key, &differing(&|v| v.carried.slots.clear())), Err(rejected.clone()));
+        assert_eq!(
+            verify_sealed(
+                &sealed,
+                &key,
+                &differing(&|v| {
+                    v.carried.slots[0].fields.insert("blob".to_string(), serde_json::json!("changed"));
+                })
+            ),
+            Err(rejected.clone())
+        );
+        assert_eq!(verify_sealed(&sealed, &key, &differing(&|v| v.vault_id = Uuid::new_v4())), Err(rejected.clone()));
         // Does not read back at all.
-        assert_eq!(verify_sealed(&sealed, &other_key, 2), Err(rejected.clone()));
-        assert_eq!(verify_sealed(&sealed[..sealed.len() / 2], &key, 2), Err(rejected.clone()));
-        assert_eq!(verify_sealed(b"not a vault", &key, 0), Err(rejected));
+        assert_eq!(verify_sealed(&sealed, &other_key, &meant), Err(rejected.clone()));
+        assert_eq!(verify_sealed(&sealed[..sealed.len() / 2], &key, &meant), Err(rejected.clone()));
+        assert_eq!(verify_sealed(b"not a vault", &key, &vault_of(&[])), Err(rejected));
     }
 
     #[test]
@@ -2461,9 +2583,9 @@ mod tests {
         entry
             .ext
             .insert("some_future_field".to_string(), serde_json::json!("MARKER-VALUE-FROM-PAYLOAD"));
-        let sealed = vault::seal_vault(Uuid::new_v4(), &[entry], &key).unwrap();
+        let sealed = vault::seal_vault(&vault::VaultContents::with_entries(Uuid::new_v4(), vec![entry]), &key).unwrap();
 
-        let err = verify_sealed(&sealed, &key, 2).unwrap_err();
+        let err = verify_sealed(&sealed, &key, &vault_of(&["one", "two"])).unwrap_err();
         assert_eq!(err, FfiVaultError::Malformed(SEAL_VERIFICATION_FAILED.to_string()));
 
         let text = err.to_string();
@@ -2487,14 +2609,10 @@ mod tests {
 
         // Bytes that will not read back under this vault's key (sealed
         // under another one), offered as the vault's next contents.
-        let unreadable = vault::seal_vault(
-            Uuid::new_v4(),
-            &[sample_vault_entry("mallory@example.com")],
-            &crypto::VaultKey::from_bytes([0x65; crypto::KEY_LEN]),
-        )
-        .unwrap();
+        let mallory = vault_of(&["mallory@example.com"]);
+        let unreadable = vault::seal_vault(&mallory, &crypto::VaultKey::from_bytes([0x65; crypto::KEY_LEN])).unwrap();
 
-        let err = verify_then_replace(&path, &unreadable, &key, 1).unwrap_err();
+        let err = verify_then_replace(&path, &unreadable, &key, &mallory).unwrap_err();
         assert_eq!(err, FfiVaultError::Malformed(SEAL_VERIFICATION_FAILED.to_string()));
 
         assert_eq!(std::fs::read(&path).unwrap(), before, "the existing vault file must be untouched");
@@ -2503,8 +2621,9 @@ mod tests {
         assert_eq!(open_handle(&path, &key_bytes).list_entries().len(), 1);
 
         // The same bytes, when they do read back, are written.
-        let readable = vault::seal_vault(Uuid::new_v4(), &[sample_vault_entry("carol@example.com")], &key).unwrap();
-        verify_then_replace(&path, &readable, &key, 1).unwrap();
+        let carol = vault_of(&["carol@example.com"]);
+        let readable = vault::seal_vault(&carol, &key).unwrap();
+        verify_then_replace(&path, &readable, &key, &carol).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), readable);
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -2826,7 +2945,7 @@ mod tests {
 
         // Sanity: this really is the key the on-device file is sealed under.
         let at_rest = std::fs::read(&path).unwrap();
-        assert_eq!(vault::open_vault(&at_rest, &device_key).unwrap().len(), 1);
+        assert_eq!(vault::open_vault(&at_rest, &device_key).unwrap().entries.len(), 1);
 
         let export = handle.export_to_passphrase(EXPORT_PASSPHRASE.to_string()).unwrap();
 
@@ -2838,7 +2957,7 @@ mod tests {
             "an export must not be encrypted under the device's vault key"
         );
         // The passphrase is the only way in.
-        assert_eq!(vault::open_vault_with_passphrase(&export, EXPORT_PASSPHRASE).unwrap().len(), 1);
+        assert_eq!(vault::open_vault_with_passphrase(&export, EXPORT_PASSPHRASE).unwrap().entries.len(), 1);
 
         // Exporting changes nothing on the device: same file, same key.
         assert_eq!(std::fs::read(&path).unwrap(), at_rest);
@@ -2873,8 +2992,8 @@ mod tests {
         // Each key opens its own export and nothing else: cracking one
         // export's passphrase yields neither the other export nor the
         // on-device vault.
-        assert_eq!(vault::open_vault(&first, &first_key).unwrap().len(), 1);
-        assert_eq!(vault::open_vault(&second, &second_key).unwrap().len(), 1);
+        assert_eq!(vault::open_vault(&first, &first_key).unwrap().entries.len(), 1);
+        assert_eq!(vault::open_vault(&second, &second_key).unwrap().entries.len(), 1);
         assert_eq!(vault::open_vault(&first, &second_key), Err(vault::VaultError::Tampered));
         assert_eq!(vault::open_vault(&second, &first_key), Err(vault::VaultError::Tampered));
         let at_rest = std::fs::read(&path).unwrap();
@@ -2921,7 +3040,7 @@ mod tests {
         }
 
         let (result, export_took) = exporter.join().unwrap();
-        assert_eq!(vault::open_vault_with_passphrase(&result.unwrap(), EXPORT_PASSPHRASE).unwrap().len(), 1);
+        assert_eq!(vault::open_vault_with_passphrase(&result.unwrap(), EXPORT_PASSPHRASE).unwrap().entries.len(), 1);
 
         // If the export held the handle's lock across Argon2id, one of
         // those requests would have been stuck behind it for essentially
@@ -3367,16 +3486,12 @@ mod tests {
     }
 
     #[test]
-    fn a_ferrumvault_file_holding_5001_entries_is_refused_before_merging() {
-        // A real export, made by this build, of a vault that has grown to
-        // 5,001 entries.
-        let source_path = unique_temp_path("limit-ferrumvault-count-source");
-        let source = open_handle(&source_path, &[0x75u8; 32]);
-        source.import_plain_otpauth_list(plain_list_of(5_000)).unwrap();
-        let mut one_more = sample_draft();
-        one_more.account = "one-more@example.com".to_string();
-        source.add_entry(one_more).unwrap();
-        let export = source.export_to_passphrase(EXPORT_PASSPHRASE.to_string()).unwrap();
+    fn a_ferrumvault_file_holding_5001_accounts_is_refused_before_merging() {
+        // Written by something other than this build's export (which would
+        // not write it — see the next test): 5,001 live entries.
+        let entries: Vec<serde_json::Value> =
+            (0..5_001).map(|i| live_entry_json(Uuid::new_v4(), &format!("user{i}@example.com"), "JBSWY3DPEHPK3PXP")).collect();
+        let export = foreign_export(EXPORT_PASSPHRASE, &serde_json::json!({ "schema": 1, "entries": entries }));
 
         let vault = UntouchedVault::new("limit-ferrumvault-count");
         assert_eq!(
@@ -3384,8 +3499,43 @@ mod tests {
             FfiVaultError::Malformed(too_many_accounts())
         );
         vault.assert_untouched("5,001 entries");
+    }
+
+    #[test]
+    fn a_vault_with_more_accounts_than_an_import_accepts_is_not_exported_and_one_at_the_limit_is() {
+        // The gap this closes: this build used to write a backup of such a
+        // vault without complaint, and the import of that backup then
+        // refused it — on the day it was needed.
+        let source_path = unique_temp_path("limit-export-count-source");
+        let source = open_handle(&source_path, &[0x75u8; 32]);
+        source.import_plain_otpauth_list(plain_list_of(5_000)).unwrap();
+        let mut one_more = sample_draft();
+        one_more.account = "one-more@example.com".to_string();
+        let one_more = source.add_entry(one_more).unwrap();
+        assert_eq!(source.list_entries().len(), 5_001);
+
+        assert_eq!(
+            source.export_to_passphrase(EXPORT_PASSPHRASE.to_string()).unwrap_err(),
+            FfiVaultError::Malformed(vault::EXPORT_TOO_MANY_ENTRIES.to_string())
+        );
+        // The other exports are not backups to be imported whole, and still
+        // work.
+        assert_eq!(source.export_otpauth_list().lines().count(), 5_001);
+
+        // One account fewer — deleted, so there is now a tombstone as well,
+        // which is not exported and does not count — and the backup is
+        // written, and another vault takes all of it.
+        source.delete_entry(one_more.id).unwrap();
+        let export = source.export_to_passphrase(EXPORT_PASSPHRASE.to_string()).unwrap();
+        assert!(export.len() <= MIB_8);
+
+        let target_path = unique_temp_path("limit-export-count-target");
+        let target = open_handle(&target_path, &[0x79u8; 32]);
+        let report = target.import_ferrumvault(export, EXPORT_PASSPHRASE.to_string()).unwrap();
+        assert_eq!(report, FfiMergeReport { added: 5_000, updated: 0, skipped: 0 });
 
         let _ = std::fs::remove_file(&source_path);
+        let _ = std::fs::remove_file(&target_path);
     }
 
     // ---- 3. Only "not found" means there is no vault yet --------------------
@@ -3520,5 +3670,750 @@ mod tests {
             assert_eq!(std::fs::read(&path).unwrap(), contents, "and it is left as it was");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // =====================================================================
+    // Format decisions of 2026-12-11: unknown fields, tombstones, NFC
+    // =====================================================================
+
+    // ---- An independent writer and reader of the vault format --------------
+    //
+    // Built from `FORMAT.md` alone (§2, §4a, §5a), not from the `vault`
+    // crate's writer. The tests below need files this build would never
+    // write — a later version's fields, an earlier build's tombstones,
+    // another phone's deletions — and need to look at what is really in a
+    // file rather than at this build's own reading of it.
+
+    use base64::engine::general_purpose::STANDARD as B64;
+    use base64::Engine as _;
+
+    /// The associated data of `FORMAT.md` §5a.
+    fn spec_aad(vault_id: &Uuid, slots: &[vault::Slot]) -> Vec<u8> {
+        format!(
+            r#"{{"format":"ferrum-vault","version":1,"vault_id":"{vault_id}","slots":{},"cipher":"xchacha20-poly1305"}}"#,
+            serde_json::to_string(slots).unwrap()
+        )
+        .into_bytes()
+    }
+
+    /// A vault file with `payload` as its payload document, encrypted under
+    /// `key`, with `slots` and with `top_level` as extra top-level keys.
+    fn foreign_file(
+        key: &[u8; 32],
+        slots: Vec<vault::Slot>,
+        payload: &serde_json::Value,
+        top_level: &[(&str, serde_json::Value)],
+    ) -> Vec<u8> {
+        let vault_id = Uuid::new_v4();
+        let nonce = crypto::random_nonce();
+        let ciphertext =
+            crypto::seal(key, &nonce, &spec_aad(&vault_id, &slots), payload.to_string().as_bytes()).unwrap();
+        let mut file = serde_json::json!({
+            "format": "ferrum-vault",
+            "version": 1,
+            "vault_id": vault_id.to_string(),
+            "slots": slots,
+            "cipher": "xchacha20-poly1305",
+            "nonce": B64.encode(nonce),
+            "payload": B64.encode(ciphertext),
+        });
+        for (name, value) in top_level {
+            file[*name] = value.clone();
+        }
+        serde_json::to_vec(&file).unwrap()
+    }
+
+    fn slot(slot_type: &str, fields: &[(&str, serde_json::Value)]) -> vault::Slot {
+        vault::Slot {
+            slot_type: slot_type.to_string(),
+            fields: fields.iter().map(|(name, value)| (name.to_string(), value.clone())).collect(),
+        }
+    }
+
+    /// An export per `FORMAT.md` §4a: `payload` under a fresh key, that key
+    /// wrapped under `passphrase` in one `passphrase` slot. (Cheap Argon2id
+    /// parameters, recorded in the slot — the reader uses what it finds.)
+    fn foreign_export(passphrase: &str, payload: &serde_json::Value) -> Vec<u8> {
+        let key = crypto::VaultKey::generate();
+        let params = crypto::Argon2Params { m_kib: 8, t_cost: 1, p_cost: 1 };
+        let wrap = crypto::wrap_key_with_passphrase_params(&key, passphrase, params).unwrap();
+        let passphrase_slot = slot(
+            "passphrase",
+            &[
+                ("kdf", serde_json::json!("argon2id")),
+                ("m_kib", serde_json::json!(8)),
+                ("t", serde_json::json!(1)),
+                ("p", serde_json::json!(1)),
+                ("salt", serde_json::json!(B64.encode(wrap.salt))),
+                ("wrapped_key", serde_json::json!(B64.encode(&wrap.wrapped_key))),
+            ],
+        );
+        foreign_file(key.as_bytes(), vec![passphrase_slot], payload, &[])
+    }
+
+    /// The decrypted payload document of `file`, as the text that is really
+    /// in it.
+    fn payload_text(file: &[u8], key: &[u8; 32]) -> String {
+        let raw: serde_json::Value = serde_json::from_slice(file).unwrap();
+        let slots: Vec<vault::Slot> = serde_json::from_value(raw["slots"].clone()).unwrap();
+        let vault_id = Uuid::parse_str(raw["vault_id"].as_str().unwrap()).unwrap();
+        let nonce: [u8; 24] = B64.decode(raw["nonce"].as_str().unwrap()).unwrap().try_into().unwrap();
+        let ciphertext = B64.decode(raw["payload"].as_str().unwrap()).unwrap();
+        let plaintext = crypto::open(key, &nonce, &spec_aad(&vault_id, &slots), &ciphertext)
+            .expect("the file must open under this key with the associated data of FORMAT.md §5a");
+        String::from_utf8(plaintext).unwrap()
+    }
+
+    fn payload_of(file: &[u8], key: &[u8; 32]) -> serde_json::Value {
+        serde_json::from_str(&payload_text(file, key)).unwrap()
+    }
+
+    fn live_entry_json(id: Uuid, account: &str, secret: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "type": "totp", "issuer": "Example", "account": account, "secret": secret,
+            "algorithm": "SHA1", "digits": 6, "period": 30, "favorite": false, "sort": 0,
+            "created_at": 1_000, "updated_at": 2_000
+        })
+    }
+
+    // ---- A. Unknown fields are kept at every level --------------------------
+
+    const KEY_A: [u8; 32] = [0x7au8; 32];
+
+    fn device_slot() -> vault::Slot {
+        slot("device", &[("device_id", serde_json::json!("7c2f9a")), ("wrapped", serde_json::json!("b3BhcXVl")), ("n", serde_json::json!(3))])
+    }
+
+    /// An on-device vault as a later version might leave it: an unknown
+    /// top-level field, a slot of an unknown type, an unknown payload-level
+    /// field, and an entry with an unknown field of its own — the file the
+    /// 2026-12-11 review reproduced with, in which the first three were
+    /// gone after one save.
+    fn write_vault_from_a_later_version(path: &Path) -> Uuid {
+        let id = Uuid::new_v4();
+        let mut entry = live_entry_json(id, "alice@example.com", "JBSWY3DPEHPK3PXP");
+        entry["future_entry_field"] = serde_json::json!({ "icon": "bank", "n": 42 });
+        let payload = serde_json::json!({
+            "schema": 1,
+            "entries": [entry],
+            "future_payload_field": "keep me",
+            "groups": [{ "id": 1, "name": "Work" }],
+        });
+        let file = foreign_file(
+            &KEY_A,
+            vec![device_slot()],
+            &payload,
+            &[("future_top_level", serde_json::json!({ "a": 1, "list": [1, "two", null] })), ("sync_hint", serde_json::json!("phase-3"))],
+        );
+        std::fs::write(path, file).unwrap();
+        id
+    }
+
+    /// Everything a later version left in the file is still in it —
+    /// checked on the bytes on disk.
+    fn assert_the_later_versions_fields_are_all_still_in_the_file(path: &Path, entry_id: Uuid, after: &str) {
+        let bytes = std::fs::read(path).unwrap();
+        let raw: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(raw["future_top_level"], serde_json::json!({ "a": 1, "list": [1, "two", null] }), "after {after}");
+        assert_eq!(raw["sync_hint"], "phase-3", "after {after}");
+        assert_eq!(raw["slots"], serde_json::to_value(vec![device_slot()]).unwrap(), "after {after}");
+
+        let payload = payload_of(&bytes, &KEY_A);
+        assert_eq!(payload["future_payload_field"], "keep me", "after {after}");
+        assert_eq!(payload["groups"], serde_json::json!([{ "id": 1, "name": "Work" }]), "after {after}");
+        let entry = payload["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == entry_id.to_string())
+            .unwrap_or_else(|| panic!("the entry is still in the file after {after}"));
+        assert_eq!(entry["future_entry_field"], serde_json::json!({ "icon": "bank", "n": 42 }), "after {after}");
+    }
+
+    #[test]
+    fn what_a_later_version_left_in_the_vault_survives_every_kind_of_save() {
+        let dir = unique_temp_dir("carried-every-save");
+        let path = dir.join(VAULT_FILE_NAME);
+        let id = write_vault_from_a_later_version(&path);
+        let entry_id = id.to_string();
+
+        let handle = open_handle(&path, &KEY_A);
+        assert_eq!(handle.list_entries().len(), 1);
+        assert_eq!(handle.current_code(entry_id.clone()).unwrap().code.len(), 6, "it is an ordinary, working vault");
+
+        // Every operation that writes the file, each checked on the bytes.
+        handle.set_favorite(entry_id.clone(), true).unwrap();
+        assert_the_later_versions_fields_are_all_still_in_the_file(&path, id, "set_favorite");
+
+        handle.update_entry(entry_id.clone(), Some("Renamed".to_string()), "alice@example.com".to_string(), None).unwrap();
+        assert_the_later_versions_fields_are_all_still_in_the_file(&path, id, "update_entry");
+
+        let added = handle.add_entry(sample_draft()).unwrap();
+        assert_the_later_versions_fields_are_all_still_in_the_file(&path, id, "add_entry");
+
+        let hotp = handle.add_entry(rfc4226_hotp_draft()).unwrap();
+        handle.generate_hotp_code(hotp.id.clone()).unwrap();
+        assert_the_later_versions_fields_are_all_still_in_the_file(&path, id, "generate_hotp_code");
+
+        handle.reorder(vec![hotp.id.clone(), entry_id.clone(), added.id.clone()]).unwrap();
+        assert_the_later_versions_fields_are_all_still_in_the_file(&path, id, "reorder");
+
+        handle.delete_entry(added.id).unwrap();
+        assert_the_later_versions_fields_are_all_still_in_the_file(&path, id, "delete_entry");
+
+        handle.import_plain_otpauth_list(std::fs::read_to_string(PLAIN_LIST_FIXTURE).unwrap()).unwrap();
+        assert_the_later_versions_fields_are_all_still_in_the_file(&path, id, "import_plain_otpauth_list");
+
+        handle.import_aegis(std::fs::read_to_string(AEGIS_FIXTURE).unwrap()).unwrap();
+        assert_the_later_versions_fields_are_all_still_in_the_file(&path, id, "import_aegis");
+
+        // A new session on the same file, and another save.
+        drop(handle);
+        let reopened = open_handle(&path, &KEY_A);
+        reopened.set_favorite(entry_id, false).unwrap();
+        assert_the_later_versions_fields_are_all_still_in_the_file(&path, id, "a reopen and another save");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn importing_someone_elses_backup_brings_in_its_entries_and_leaves_this_vaults_unknown_fields_alone() {
+        let dir = unique_temp_dir("carried-import");
+        let path = dir.join(VAULT_FILE_NAME);
+        let id = write_vault_from_a_later_version(&path);
+        let handle = open_handle(&path, &KEY_A);
+
+        // The backup has unknown fields of its own, at every level.
+        let their_id = Uuid::new_v4();
+        let mut their_entry = live_entry_json(their_id, "carol@example.com", "KRSXG5CTMVRXEZLU");
+        their_entry["future_entry_field"] = serde_json::json!("travels with the entry");
+        let their_backup = foreign_export(
+            EXPORT_PASSPHRASE,
+            &serde_json::json!({
+                "schema": 1,
+                "entries": [their_entry],
+                "groups": [{ "id": 9, "name": "Theirs" }],
+                "their_payload_field": true,
+            }),
+        );
+
+        let report = handle.import_ferrumvault(their_backup, EXPORT_PASSPHRASE.to_string()).unwrap();
+        assert_eq!(report, FfiMergeReport { added: 1, updated: 0, skipped: 0 });
+
+        // This vault's own fields: exactly as they were.
+        assert_the_later_versions_fields_are_all_still_in_the_file(&path, id, "import_ferrumvault");
+        // Theirs: the entry came with its own unknown field; nothing else
+        // of their file did.
+        let bytes = std::fs::read(&path).unwrap();
+        let payload = payload_of(&bytes, &KEY_A);
+        assert!(payload.get("their_payload_field").is_none());
+        let imported = payload["entries"].as_array().unwrap().iter().find(|e| e["id"] == their_id.to_string()).unwrap();
+        assert_eq!(imported["future_entry_field"], "travels with the entry");
+        let raw: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(raw["slots"].as_array().unwrap().len(), 1, "their passphrase slot is not this vault's");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_export_takes_the_payload_level_fields_along_and_leaves_the_device_files_own_behind() {
+        let dir = unique_temp_dir("carried-export");
+        let path = dir.join(VAULT_FILE_NAME);
+        let id = write_vault_from_a_later_version(&path);
+        let handle = open_handle(&path, &KEY_A);
+
+        let export = handle.export_to_passphrase(EXPORT_PASSPHRASE.to_string()).unwrap();
+
+        // The file: the seven keys of FORMAT.md §2 and nothing beside them;
+        // one slot, the passphrase one.
+        let raw: serde_json::Value = serde_json::from_slice(&export).unwrap();
+        let mut keys: Vec<&str> = raw.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["cipher", "format", "nonce", "payload", "slots", "vault_id", "version"]);
+        assert_eq!(raw["slots"].as_array().unwrap().len(), 1);
+        assert_eq!(raw["slots"][0]["type"], "passphrase");
+
+        // The payload: the entry with its unknown field, and the
+        // payload-level fields.
+        let export_key = payload_key_of(&export, EXPORT_PASSPHRASE);
+        let payload = payload_of(&export, export_key.as_bytes());
+        assert_eq!(payload["future_payload_field"], "keep me");
+        assert_eq!(payload["groups"], serde_json::json!([{ "id": 1, "name": "Work" }]));
+        assert_eq!(payload["entries"][0]["id"], id.to_string());
+        assert_eq!(payload["entries"][0]["future_entry_field"], serde_json::json!({ "icon": "bank", "n": 42 }));
+
+        // And exporting changed nothing on the device.
+        assert_the_later_versions_fields_are_all_still_in_the_file(&path, id, "export_to_passphrase");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- B. A deleted account's marker keeps no seed ------------------------
+
+    const KEY_B: [u8; 32] = [0x7bu8; 32];
+    const DELETED_SECRET: &str = "KRSXG5CTMVRXEZLU";
+
+    /// A draft whose every text field is recognisable in a dump of the
+    /// payload.
+    fn recognisable_draft() -> FfiEntryDraft {
+        let mut draft = sample_draft();
+        draft.issuer = Some("Deleted-Issuer-Marker".to_string());
+        draft.account = "deleted-account-marker@example.com".to_string();
+        draft.secret_base32 = DELETED_SECRET.to_string();
+        draft
+    }
+
+    #[test]
+    fn deleting_an_account_leaves_its_id_and_the_time_and_nothing_else_in_memory_or_in_the_file() {
+        let dir = unique_temp_dir("tombstone-delete");
+        let path = dir.join(VAULT_FILE_NAME);
+        let handle = open_handle(&path, &KEY_B);
+        let kept = handle.add_entry(sample_draft()).unwrap();
+        let gone = handle.add_entry(recognisable_draft()).unwrap();
+        handle.update_entry(gone.id.clone(), Some("Deleted-Issuer-Marker".to_string()), "deleted-account-marker@example.com".to_string(), Some("deleted-note-marker".to_string())).unwrap();
+
+        // Before: all of it is in the file.
+        let before = payload_text(&std::fs::read(&path).unwrap(), &KEY_B);
+        for present in [DELETED_SECRET, "Deleted-Issuer-Marker", "deleted-account-marker", "deleted-note-marker"] {
+            assert!(before.contains(present), "precondition: {present:?} is in the file before the delete");
+        }
+
+        let deleted_at_earliest = now_unix();
+        handle.delete_entry(gone.id.clone()).unwrap();
+
+        // In the file: the marker is two keys, and nothing else of the
+        // account is anywhere in the payload.
+        let bytes = std::fs::read(&path).unwrap();
+        let after = payload_text(&bytes, &KEY_B);
+        for trace in [DELETED_SECRET, "Deleted-Issuer-Marker", "deleted-account-marker", "deleted-note-marker"] {
+            assert!(!after.contains(trace), "{trace:?} is still in the file after the delete");
+        }
+        let payload = payload_of(&bytes, &KEY_B);
+        let elements = payload["entries"].as_array().unwrap();
+        assert_eq!(elements.len(), 2);
+        let marker = elements.iter().find(|e| e["id"] == gone.id).expect("the marker carries the id");
+        let mut marker_keys: Vec<&str> = marker.as_object().unwrap().keys().map(String::as_str).collect();
+        marker_keys.sort_unstable();
+        assert_eq!(marker_keys, ["deleted_at", "id"]);
+        assert!(marker["deleted_at"].as_i64().unwrap() >= deleted_at_earliest);
+        // The account beside it is untouched.
+        assert!(after.contains("JBSWY3DPEHPK3PXP") && after.contains("alice@example.com"));
+
+        // In memory: one live entry, one marker; no secret to be found.
+        {
+            let state = handle.lock();
+            assert_eq!(state.contents.entries.len(), 1);
+            assert_eq!(state.contents.entries[0].id.to_string(), kept.id);
+            assert_eq!(state.contents.tombstones.len(), 1);
+            assert_eq!(state.contents.tombstones[0].id.to_string(), gone.id);
+            assert!(state.contents.entries.iter().all(|e| e.secret != DELETED_SECRET));
+        }
+
+        // And everywhere a live entry would show, it does not.
+        assert_eq!(handle.list_entries().len(), 1);
+        assert_eq!(handle.current_code(gone.id.clone()).unwrap_err(), FfiVaultError::EntryNotFound);
+        assert_eq!(handle.entry_otpauth_uri(gone.id.clone()).unwrap_err(), FfiVaultError::EntryNotFound);
+        assert!(!handle.export_otpauth_list().contains(DELETED_SECRET));
+        assert!(!String::from_utf8(handle.export_cxf().data).unwrap().contains(DELETED_SECRET));
+        assert!(handle.has_changed_since(deleted_at_earliest - 1), "a delete is a change the last backup lacks");
+
+        // A new session reads the same thing.
+        drop(handle);
+        let reopened = open_handle(&path, &KEY_B);
+        assert_eq!(reopened.list_entries().len(), 1);
+        assert_eq!(reopened.lock().contents.tombstones.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_delete_alone_is_a_change_the_backup_reminder_sees() {
+        // A vault whose entries were all last touched long ago, so that
+        // nothing but the delete itself can be "since" the last backup.
+        let dir = unique_temp_dir("tombstone-reminder");
+        let path = dir.join(VAULT_FILE_NAME);
+        let key = crypto::VaultKey::from_bytes(KEY_B);
+        std::fs::write(&path, vault::seal_vault(&vault_of(&["alice@example.com", "bob@example.com"]), &key).unwrap())
+            .unwrap();
+        let handle = open_handle(&path, &KEY_B);
+
+        let last_backup = now_unix() - 60;
+        assert!(!handle.has_changed_since(last_backup), "nothing has changed since the last backup");
+
+        handle.delete_entry(handle.list_entries()[0].id.clone()).unwrap();
+        assert!(handle.has_changed_since(last_backup), "the account that backup still holds is gone from the vault");
+        assert!(!handle.has_changed_since(now_unix() + 60), "and a backup made after the delete is up to date");
+
+        // The same after a relaunch: the marker is what remembers it.
+        drop(handle);
+        assert!(open_handle(&path, &KEY_B).has_changed_since(last_backup));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_delete_that_cannot_be_saved_leaves_the_account_exactly_where_it_was() {
+        let dir = unique_temp_dir("tombstone-delete-fails");
+        let path = dir.join(VAULT_FILE_NAME);
+        let handle = open_handle(&path, &KEY_B);
+        let first = handle.add_entry(sample_draft()).unwrap();
+        let second = handle.add_entry(recognisable_draft()).unwrap();
+        let third = handle.add_entry(rfc4226_hotp_draft()).unwrap();
+        let listed_before = handle.list_entries();
+        let file_before = std::fs::read(&path).unwrap();
+
+        {
+            let _blocked = BlockedWrites::on(&path);
+            assert!(matches!(handle.delete_entry(second.id.clone()).unwrap_err(), FfiVaultError::Io(_)));
+        }
+
+        assert_eq!(std::fs::read(&path).unwrap(), file_before);
+        assert_eq!(handle.list_entries(), listed_before);
+        {
+            let state = handle.lock();
+            assert!(state.contents.tombstones.is_empty(), "no marker for a delete that did not happen");
+            let order: Vec<String> = state.contents.entries.iter().map(|e| e.id.to_string()).collect();
+            assert_eq!(order, vec![first.id, second.id.clone(), third.id], "and it is back in its own place");
+        }
+        assert_eq!(handle.current_code(second.id).unwrap().code.len(), 6, "its secret is intact");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_export_holds_no_trace_of_a_deleted_account() {
+        let path = unique_temp_path("tombstone-export");
+        let handle = open_handle(&path, &KEY_B);
+        handle.add_entry(sample_draft()).unwrap();
+        let gone = handle.add_entry(recognisable_draft()).unwrap();
+        handle.delete_entry(gone.id.clone()).unwrap();
+
+        let export = handle.export_to_passphrase(EXPORT_PASSPHRASE.to_string()).unwrap();
+        let export_key = payload_key_of(&export, EXPORT_PASSPHRASE);
+        let text = payload_text(&export, export_key.as_bytes());
+
+        // Not its secret (as before 2026-12-11), and not its marker either.
+        for trace in [DELETED_SECRET, "Deleted-Issuer-Marker", "deleted-account-marker", gone.id.as_str(), "deleted_at"] {
+            assert!(!text.contains(trace), "{trace:?} is in the export");
+        }
+        let opened = vault::open_vault_with_passphrase(&export, EXPORT_PASSPHRASE).unwrap();
+        assert_eq!(opened.entries.len(), 1);
+        assert!(opened.tombstones.is_empty());
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    const PRERELEASE_DEVICE_FIXTURE: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../vault/tests/fixtures/prerelease_device_vault_with_full_entry_tombstone.ferrumvault"
+    );
+    const PRERELEASE_EXPORT_FIXTURE: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../vault/tests/fixtures/prerelease_export_with_full_entry_tombstone.ferrumvault"
+    );
+    /// The id of the deleted entry both pre-release fixtures carry in the
+    /// old shape — the whole entry, secret `KRSXG5CTMVRXEZLU`, with
+    /// `deleted_at` set.
+    const PRERELEASE_DELETED_ID: &str = "33333333-3333-3333-3333-333333333333";
+
+    #[test]
+    fn a_prerelease_vault_with_a_full_entry_tombstone_opens_and_its_first_save_drops_the_deleted_secret() {
+        let dir = unique_temp_dir("tombstone-prerelease");
+        let path = dir.join(VAULT_FILE_NAME);
+        std::fs::copy(PRERELEASE_DEVICE_FIXTURE, &path).unwrap();
+        let key = [0x42u8; 32];
+
+        // The fixture is the old shape: the deleted account's secret is in
+        // it.
+        let before = payload_text(&std::fs::read(&path).unwrap(), &key);
+        assert!(before.contains(DELETED_SECRET) && before.contains("carol@example.com"));
+
+        // It opens, showing the two live accounts and not the deleted one.
+        let handle = open_handle(&path, &key);
+        let listed = handle.list_entries();
+        assert_eq!(listed.iter().map(|e| e.account.as_str()).collect::<Vec<_>>(), ["bob@example.com", "alice@example.com"]);
+        assert_eq!(handle.current_code(PRERELEASE_DELETED_ID.to_string()).unwrap_err(), FfiVaultError::EntryNotFound);
+        // In memory there is already nothing of it but the marker. (The
+        // marker is from 2023, past its 90 days, so opening purged it; what
+        // matters here is that no entry holds the secret.)
+        assert!(handle.lock().contents.entries.iter().all(|e| e.secret != DELETED_SECRET));
+
+        // The first save of any kind.
+        let alice = listed.iter().find(|e| e.account == "alice@example.com").unwrap();
+        handle.set_favorite(alice.id.clone(), true).unwrap();
+
+        let after = payload_text(&std::fs::read(&path).unwrap(), &key);
+        for trace in [DELETED_SECRET, "carol@example.com", "Deleted Co", "must not outlive", "MARKER-ON-A-TOMBSTONE"] {
+            assert!(!after.contains(trace), "{trace:?} survived the first save");
+        }
+        assert!(after.contains("JBSWY3DPEHPK3PXP"), "the live accounts are still there");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_prerelease_export_with_a_full_entry_tombstone_imports_its_live_accounts_and_none_of_the_deleted_one() {
+        let dir = unique_temp_dir("tombstone-prerelease-import");
+        let path = dir.join(VAULT_FILE_NAME);
+        let handle = open_handle(&path, &KEY_B);
+
+        let report = handle
+            .import_ferrumvault(
+                std::fs::read(PRERELEASE_EXPORT_FIXTURE).unwrap(),
+                "prerelease-fixture-passphrase-do-not-reuse".to_string(),
+            )
+            .unwrap();
+
+        // Two accounts; the file's tombstone is neither added nor counted.
+        assert_eq!(report, FfiMergeReport { added: 2, updated: 0, skipped: 0 });
+        assert_eq!(handle.list_entries().len(), 2);
+        let text = payload_text(&std::fs::read(&path).unwrap(), &KEY_B);
+        for trace in [DELETED_SECRET, "carol@example.com", PRERELEASE_DELETED_ID, "deleted_at"] {
+            assert!(!text.contains(trace), "{trace:?} came in with the import");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn importing_a_backup_that_still_has_a_deleted_account_brings_it_back_as_a_live_entry() {
+        let dir = unique_temp_dir("tombstone-restore");
+        let path = dir.join(VAULT_FILE_NAME);
+        let handle = open_handle(&path, &KEY_B);
+        handle.add_entry(sample_draft()).unwrap();
+        let account = handle.add_entry(recognisable_draft()).unwrap();
+        let code_before = handle.current_code(account.id.clone()).unwrap();
+
+        // A backup, then the delete — later than the backup, so "the newer
+        // one wins" used to make the import below a skip that showed
+        // nothing.
+        let backup = handle.export_to_passphrase(EXPORT_PASSPHRASE.to_string()).unwrap();
+        handle.delete_entry(account.id.clone()).unwrap();
+        assert_eq!(handle.list_entries().len(), 1);
+        let after_the_delete = now_unix();
+
+        let report = handle.import_ferrumvault(backup.clone(), EXPORT_PASSPHRASE.to_string()).unwrap();
+        // The deleted account is added back; the other one is in the vault
+        // already.
+        assert_eq!(report, FfiMergeReport { added: 1, updated: 0, skipped: 1 });
+
+        // Live everywhere: the list…
+        let listed = handle.list_entries();
+        assert_eq!(listed.len(), 2);
+        let restored = listed.iter().find(|e| e.id == account.id).expect("the same entry, under its own id");
+        assert_eq!(restored.issuer.as_deref(), Some("Deleted-Issuer-Marker"));
+        assert_eq!(restored.account, "deleted-account-marker@example.com");
+        // …codes (the same secret, so the same code in the same period)…
+        let code_after = handle.current_code(account.id.clone()).unwrap();
+        assert!(code_after.code == code_before.code || code_after.valid_until != code_before.valid_until);
+        // …the exports…
+        assert!(handle.entry_otpauth_uri(account.id.clone()).unwrap().contains(DELETED_SECRET));
+        assert!(handle.export_otpauth_list().contains(DELETED_SECRET));
+        let next_backup = handle.export_to_passphrase(EXPORT_PASSPHRASE.to_string()).unwrap();
+        assert_eq!(vault::open_vault_with_passphrase(&next_backup, EXPORT_PASSPHRASE).unwrap().entries.len(), 2);
+        // …duplicate detection…
+        assert_eq!(handle.find_duplicate(recognisable_draft()).map(|e| e.id), Some(account.id.clone()));
+        // …and the backup reminder: the vault changed when it came back.
+        assert!(restored.updated_at >= after_the_delete);
+        assert!(handle.has_changed_since(after_the_delete - 1));
+
+        // The marker is gone: the account is not deleted any more, in
+        // memory or in the file.
+        assert!(handle.lock().contents.tombstones.is_empty());
+        let payload = payload_of(&std::fs::read(&path).unwrap(), &KEY_B);
+        assert!(payload["entries"].as_array().unwrap().iter().all(|e| e.get("deleted_at").is_none()));
+
+        // Importing the same backup once more is two accounts already here.
+        let again = handle.import_ferrumvault(backup, EXPORT_PASSPHRASE.to_string()).unwrap();
+        assert_eq!(again, FfiMergeReport { added: 0, updated: 0, skipped: 2 });
+
+        // And it can be deleted again, like any other.
+        handle.delete_entry(account.id).unwrap();
+        assert_eq!(handle.list_entries().len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_deleted_account_is_never_a_duplicate_so_adding_or_importing_it_again_adds_it() {
+        let path = unique_temp_path("tombstone-not-a-duplicate");
+        let handle = open_handle(&path, &KEY_B);
+        let list = "otpauth://totp/Example:alice@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Example";
+
+        let first = handle.import_plain_otpauth_list(list.to_string()).unwrap();
+        assert_eq!(first.report, FfiMergeReport { added: 1, updated: 0, skipped: 0 });
+        let draft = crate::parse_otpauth(list.to_string()).unwrap();
+        assert!(handle.find_duplicate(draft.clone()).is_some(), "while it is there, scanning it again warns");
+
+        handle.delete_entry(handle.list_entries()[0].id.clone()).unwrap();
+
+        // Scanning its QR code again: no warning about an account the user
+        // cannot see.
+        assert!(handle.find_duplicate(draft.clone()).is_none());
+        // Importing the same list again: added. Before 2026-12-11 this was
+        // "skipped: 1" and an empty list.
+        let again = handle.import_plain_otpauth_list(list.to_string()).unwrap();
+        assert_eq!(again.report, FfiMergeReport { added: 1, updated: 0, skipped: 0 });
+        assert_eq!(handle.list_entries().len(), 1);
+        // And once it is back, it is a duplicate again.
+        assert!(handle.find_duplicate(draft.clone()).is_some());
+
+        // The same by hand.
+        handle.delete_entry(handle.list_entries()[0].id.clone()).unwrap();
+        handle.add_entry(draft).unwrap();
+        assert_eq!(handle.list_entries().len(), 1);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn an_import_never_deletes_or_hides_an_account_that_is_live_here() {
+        let dir = unique_temp_dir("tombstone-import-never-deletes");
+        let path = dir.join(VAULT_FILE_NAME);
+        let handle = open_handle(&path, &KEY_B);
+        let alice = handle.add_entry(sample_draft()).unwrap();
+        let other = handle.add_entry(recognisable_draft()).unwrap();
+        let listed_before = handle.list_entries();
+
+        // A backup from another phone, on which both accounts were deleted
+        // — one marked the new way, one the old way (the whole entry with
+        // `deleted_at`) — far in the future, so by "the newer one wins"
+        // both deletions would beat the live entries here. It also brings
+        // one new account, and a marker for something this vault never had.
+        let far_future = 4_000_000_000i64;
+        let mut old_shape = live_entry_json(Uuid::parse_str(&other.id).unwrap(), "deleted-account-marker@example.com", DELETED_SECRET);
+        old_shape["deleted_at"] = serde_json::json!(far_future);
+        old_shape["updated_at"] = serde_json::json!(far_future);
+        let new_id = Uuid::new_v4();
+        let backup = foreign_export(
+            EXPORT_PASSPHRASE,
+            &serde_json::json!({
+                "schema": 1,
+                "entries": [
+                    { "id": alice.id, "deleted_at": far_future },
+                    old_shape,
+                    live_entry_json(new_id, "new@example.com", "GEZDGNBVGY3TQOJQ"),
+                    { "id": Uuid::new_v4(), "deleted_at": far_future },
+                ]
+            }),
+        );
+
+        let report = handle.import_ferrumvault(backup, EXPORT_PASSPHRASE.to_string()).unwrap();
+
+        // The new account is added. The three tombstones do nothing and are
+        // not counted.
+        assert_eq!(report, FfiMergeReport { added: 1, updated: 0, skipped: 0 });
+        let listed = handle.list_entries();
+        assert_eq!(listed.len(), 3);
+        for before in &listed_before {
+            assert!(listed.contains(before), "{} is still there, exactly as it was", before.account);
+        }
+        assert_eq!(handle.current_code(alice.id).unwrap().code.len(), 6);
+        // Nor are the file's tombstones kept.
+        assert!(handle.lock().contents.tombstones.is_empty());
+        assert!(!payload_text(&std::fs::read(&path).unwrap(), &KEY_B).contains("deleted_at"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_tombstone_older_than_ninety_days_is_dropped_when_the_vault_is_opened_and_gone_after_the_next_save() {
+        let dir = unique_temp_dir("tombstone-purge");
+        let path = dir.join(VAULT_FILE_NAME);
+        let key = crypto::VaultKey::from_bytes(KEY_B);
+        let now = now_unix();
+        let day = 24 * 60 * 60;
+
+        let mut contents = vault_of(&["alice@example.com"]);
+        let recent = vault::Tombstone { id: Uuid::new_v4(), deleted_at: now - 89 * day };
+        let expired = vault::Tombstone { id: Uuid::new_v4(), deleted_at: now - 91 * day };
+        contents.tombstones = vec![expired, recent];
+        std::fs::write(&path, vault::seal_vault(&contents, &key).unwrap()).unwrap();
+
+        let handle = open_handle(&path, &KEY_B);
+        assert_eq!(handle.lock().contents.tombstones, vec![recent], "dropped on open");
+        // Opening writes nothing: the file still has both until something
+        // is saved.
+        assert_eq!(vault::open_vault(&std::fs::read(&path).unwrap(), &key).unwrap().tombstones.len(), 2);
+
+        let id = handle.list_entries()[0].id.clone();
+        handle.set_favorite(id, true).unwrap();
+        let saved = vault::open_vault(&std::fs::read(&path).unwrap(), &key).unwrap();
+        assert_eq!(saved.tombstones, vec![recent]);
+        assert!(!payload_text(&std::fs::read(&path).unwrap(), &KEY_B).contains(&expired.id.to_string()));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- C. A passphrase is the same passphrase however it was typed -------
+
+    /// Eleven characters on screen ("Crème brûlé"), composed: 11 code
+    /// points…
+    const ELEVEN_VISIBLE_NFC: &str = "Cr\u{e8}me br\u{fb}l\u{e9}";
+    /// …and decomposed: 14 code points, which used to pass the 12-character
+    /// minimum.
+    const ELEVEN_VISIBLE_NFD: &str = "Cre\u{300}me bru\u{302}le\u{301}";
+    /// The same with one more letter: twelve characters on screen.
+    const TWELVE_VISIBLE_NFC: &str = "Cr\u{e8}me br\u{fb}l\u{e9}e";
+    const TWELVE_VISIBLE_NFD: &str = "Cre\u{300}me bru\u{302}le\u{301}e";
+
+    #[test]
+    fn the_export_minimum_counts_the_passphrase_the_way_it_is_derived() {
+        let path = unique_temp_path("nfc-minimum");
+        let handle = open_handle(&path, &[0x7cu8; 32]);
+        handle.add_entry(sample_draft()).unwrap();
+        assert_eq!(ELEVEN_VISIBLE_NFC.chars().count(), 11);
+        assert_eq!(ELEVEN_VISIBLE_NFD.chars().count(), 14);
+
+        // One passphrase, two spellings: the same answer, with the same
+        // count. Before 2026-12-11 the decomposed spelling was accepted.
+        for spelling in [ELEVEN_VISIBLE_NFC, ELEVEN_VISIBLE_NFD] {
+            assert_eq!(
+                handle.export_to_passphrase(spelling.to_string()).unwrap_err(),
+                FfiVaultError::PassphraseTooShort { min: 12, got: 11 },
+                "{spelling:?}"
+            );
+            assert_eq!(crate::passphrase_strength(spelling.to_string()), crate::FfiPassphraseStrength::TooShort);
+        }
+
+        // One more letter: accepted in both, and rated the same in both.
+        for spelling in [TWELVE_VISIBLE_NFC, TWELVE_VISIBLE_NFD] {
+            assert!(handle.export_to_passphrase(spelling.to_string()).is_ok(), "{spelling:?}");
+        }
+        assert_eq!(
+            crate::passphrase_strength(TWELVE_VISIBLE_NFC.to_string()),
+            crate::passphrase_strength(TWELVE_VISIBLE_NFD.to_string())
+        );
+        assert_ne!(crate::passphrase_strength(TWELVE_VISIBLE_NFC.to_string()), crate::FfiPassphraseStrength::TooShort);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_backup_made_with_a_passphrase_typed_one_way_imports_with_it_typed_the_other() {
+        let source_path = unique_temp_path("nfc-source");
+        let source = open_handle(&source_path, &[0x7du8; 32]);
+        source.add_entry(sample_draft()).unwrap();
+
+        for (typed_at_export, typed_at_import) in
+            [(TWELVE_VISIBLE_NFD, TWELVE_VISIBLE_NFC), (TWELVE_VISIBLE_NFC, TWELVE_VISIBLE_NFD)]
+        {
+            let backup = source.export_to_passphrase(typed_at_export.to_string()).unwrap();
+
+            let target_path = unique_temp_path("nfc-target");
+            let target = open_handle(&target_path, &[0x7eu8; 32]);
+            // Before 2026-12-11: `WrongPassphrase`.
+            let report = target.import_ferrumvault(backup.clone(), typed_at_import.to_string()).unwrap();
+            assert_eq!(report, FfiMergeReport { added: 1, updated: 0, skipped: 0 });
+
+            // A passphrase that really is different is still wrong.
+            assert_eq!(
+                target.import_ferrumvault(backup, format!("{typed_at_import} ")).unwrap_err(),
+                FfiVaultError::WrongPassphrase
+            );
+            let _ = std::fs::remove_file(&target_path);
+        }
+
+        let _ = std::fs::remove_file(&source_path);
     }
 }

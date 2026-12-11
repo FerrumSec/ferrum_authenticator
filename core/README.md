@@ -7,14 +7,17 @@ bindings — they never parse untrusted input or run cryptography themselves (in
 
 ## Crates
 
-| Crate | Responsibility | Status |
-| --- | --- | --- |
-| `otp` | HOTP (RFC 4226) / TOTP (RFC 6238) generation | Stub — sprint S1 |
-| `uri` | `otpauth://` parsing/writing, Google migration payload decoding | Stub — sprint S1 |
-| `vault` | Entry model, merge rules, file format, migrations | Stub — sprint S2 |
-| `crypto` | Argon2id key derivation, XChaCha20-Poly1305 AEAD, key slots, secret wiping | Stub — sprint S2 |
-| `import` | Third-party export format importers (Google Authenticator, Aegis, 2FAS, Ente, Proton, CXF 1.0) | Stub — later sprint |
-| `ffi` | The UniFFI interface surface the shells call (crate name `ferrum-ffi`, lib name `ferrum_ffi`) | Live — `ferrum_version()` as of S0 |
+| Crate | Responsibility |
+| --- | --- |
+| `otp` | HOTP (RFC 4226) / TOTP (RFC 6238) generation, with the RFCs' test vectors |
+| `uri` | `otpauth://` parsing and writing (the two round-trip exactly), Base32 secret normalization |
+| `crypto` | Argon2id key derivation (over the NFC form of the passphrase), XChaCha20-Poly1305, passphrase key wrapping, key wiping |
+| `vault` | The entry and tombstone model, the vault/export file format (`FORMAT.md` at the repo root is its specification), merge rules on import, the limits on imported files |
+| `import` | Importers for Google Authenticator migration codes, plain `otpauth://` lists, CXF 1.0, Aegis, 2FAS, Ente Auth and Proton Authenticator; the CXF writer |
+| `ffi` | The UniFFI interface surface the shells call (crate name `ferrum-ffi`, lib name `ferrum_ffi`): parsing, code generation, and `VaultHandle` — open, save, import, export |
+
+All six are implemented; none is a stub. `core/fuzz/` holds the fuzz targets (its own workspace, never
+part of a shipped build).
 
 ## Building and testing
 
@@ -34,7 +37,10 @@ The `ffi` crate uses UniFFI's proc-macro ("library mode") workflow —
 target in the `ffi` crate.
 
 **Whenever `ffi`'s exported interface changes** (any `#[uniffi::export]`'d function/type, or
-anything it exposes), regenerate and commit the output:
+anything it exposes), regenerate and commit the output. **That includes its doc comments:** the
+`///` text on an exported function, method or constructor is part of that item's UniFFI checksum,
+which the generated bindings verify when the library loads — rewording one without regenerating
+makes both apps fail at start-up (see the note at the top of `ffi/src/vault_handle.rs`).
 
 ```sh
 core/generate-bindings.sh
