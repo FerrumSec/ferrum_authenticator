@@ -10,7 +10,7 @@ import org.junit.runner.RunWith
 /**
  * Tests [AutoLockPolicy] (FR-LK-2's timing decision) with an injected fake clock — no live
  * multi-minute wait, per this sprint's testing standing rule — including the one exception to
- * auto-lock, the round trip through one of the app's own document pickers, and its five-minute
+ * auto-lock, the round trip through one of the app's own document pickers, and its two-minute
  * bound.
  */
 @RunWith(AndroidJUnit4::class)
@@ -195,10 +195,11 @@ class AutoLockPolicyInstrumentedTest {
     }
 
     @Test
-    fun ownPicker_graceIsFiveMinutes() {
+    fun ownPicker_graceIsTwoMinutes() {
         // Pinned on purpose: this number is the whole bound on "the vault stays open behind a
-        // picker", so changing it should be a decision, not a side effect.
-        assertEquals(300_000L, AutoLockPolicy.OWN_PICKER_GRACE_MILLIS)
+        // picker", so changing it should be a decision, not a side effect. (It was five minutes;
+        // the owner's decision of 2026-12-11 made it two.)
+        assertEquals(120_000L, AutoLockPolicy.OWN_PICKER_GRACE_MILLIS)
     }
 
     @Test
@@ -276,11 +277,30 @@ class AutoLockPolicyInstrumentedTest {
 
         policy.beginOwnPickerRoundTrip()
         assertFalse(policy.onBackground(AutoLockTiming.ONE_MINUTE))
-        clock = 120_000L // two minutes in the picker: past the 1-minute setting, inside the grace
+        clock = 90_000L // a minute and a half in the picker: past the 1-minute setting, inside the grace
         assertFalse(
             "a file import must be able to finish under the 1-minute setting too",
             policy.onForeground(AutoLockTiming.ONE_MINUTE),
         )
+    }
+
+    @Test
+    fun ownPicker_underAFiveMinuteSetting_keepsTheUsersOwnLongerWindow() {
+        // The grace is a floor for picker trips, not a ceiling: someone who chose five minutes
+        // must not find the app locked after two just because the trip was to a file picker.
+        var clock = 0L
+        val insideTheirWindow = AutoLockPolicy(now = { clock })
+        insideTheirWindow.beginOwnPickerRoundTrip()
+        assertFalse(insideTheirWindow.onBackground(AutoLockTiming.FIVE_MINUTES))
+        clock = 180_000L // three minutes: past the two-minute grace, inside their five
+        assertFalse(insideTheirWindow.onForeground(AutoLockTiming.FIVE_MINUTES))
+
+        clock = 0L
+        val pastTheirWindow = AutoLockPolicy(now = { clock })
+        pastTheirWindow.beginOwnPickerRoundTrip()
+        pastTheirWindow.onBackground(AutoLockTiming.FIVE_MINUTES)
+        clock = AutoLockTiming.FIVE_MINUTES.millis
+        assertTrue(pastTheirWindow.onForeground(AutoLockTiming.FIVE_MINUTES))
     }
 
     @Test

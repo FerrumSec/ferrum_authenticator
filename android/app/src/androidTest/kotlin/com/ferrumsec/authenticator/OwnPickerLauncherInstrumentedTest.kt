@@ -98,7 +98,7 @@ class OwnPickerLauncherInstrumentedTest {
         // The export case: Home pressed during the key derivation, which then finishes — and
         // reaches launch() — inside the ~700 ms before the process is reported as stopped. The
         // system would silently drop a picker started from here, no result would ever clear the
-        // mark, and the vault would stay open behind it for up to the five-minute grace.
+        // mark, and the vault would stay open behind it for up to the two-minute grace.
         val autoLock = FakeAutoLock(AutoLockPolicy(now = { 0L }))
         val platform = FakePlatformLauncher { }
         val launcher = OwnPickerLauncher(platform, autoLock, isHostResumed = { false })
@@ -204,7 +204,7 @@ class OwnPickerLauncherInstrumentedTest {
 
     @Test
     fun aResult_thatArrivesAfterTheVaultHasLocked_isDropped_notHandedToTheScreen() {
-        // More than five minutes in the picker: coming back locks, and the platform delivers the
+        // More than two minutes in the picker: coming back locks, and the platform delivers the
         // result straight after, while the screen that asked for it is still composed.
         val autoLock = FakeAutoLock(AutoLockPolicy(now = { 0L }), vaultOpen = false)
         autoLock.policy.beginOwnPickerRoundTrip()

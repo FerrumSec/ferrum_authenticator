@@ -41,7 +41,7 @@ internal enum class PickerLaunch(val failureMessage: String?) {
  * came back to a closed vault. This launcher brackets the round trip with [OwnPickerAutoLock]:
  * [launch] says "one of our own pickers is opening" immediately before it opens, and the result
  * callback says "it's back" before the screen's own handler runs. What that buys — no lock on
- * the way out, a lock on the way back only after five minutes away — is
+ * the way out, a lock on the way back only after two minutes away — is
  * [com.ferrumsec.authenticator.AutoLockPolicy]'s decision, not this class's.
  *
  * Because that mark *suspends auto-lock*, [launch] refuses to set it unless a picker can
@@ -53,7 +53,7 @@ internal enum class PickerLaunch(val failureMessage: String?) {
  *   as backgrounded. The system silently drops a `startActivityForResult` from an app that is
  *   no longer in front, so no picker would open and no result would ever clear the mark; the
  *   background event would then see the mark, not lock, and leave the vault open for up to the
- *   five-minute grace. The check is on the *Activity*, not on the destination's own lifecycle:
+ *   two-minute grace. The check is on the *Activity*, not on the destination's own lifecycle:
  *   a destination is not RESUMED until its enter animation ends, and a row tapped during that
  *   animation is a perfectly good tap.
  * - **The vault must be open.** There is nothing to import into or export from otherwise.
@@ -93,7 +93,7 @@ internal class OwnPickerLauncher<I>(
  * unless the vault has locked in the meantime, in which case the result is *dropped* and
  * [onDropped] runs instead.
  *
- * A result can arrive over a locked vault when the user sat in the picker past the five-minute
+ * A result can arrive over a locked vault when the user sat in the picker past the two-minute
  * grace: coming back locks first, and the platform delivers the picker's result straight after,
  * before the Lock screen has replaced the screen that was waiting for it. Handing it over would
  * write an export — the plain-text one included — after the lock, or run an import against a

@@ -38,8 +38,9 @@ enum class AutoLockTiming(val millis: Long, val label: String) {
  * "Immediately" setting locks the vault under the picker and the import or export that opened it
  * can never complete. [beginOwnPickerRoundTrip] marks the *next* trip to the background as one of
  * those: it does not lock on the way out, and on the way back it locks only if the app was away
- * for [OWN_PICKER_GRACE_MILLIS] or longer — so walking away from an open picker still ends with
- * a locked vault. The mark covers one round trip: [endOwnPickerRoundTrip] clears it when the
+ * for [OWN_PICKER_GRACE_MILLIS] or longer (two minutes) — so walking away from an open picker
+ * still ends with a locked vault. A user who chose a longer idle window than that keeps their
+ * own: a picker trip is never locked *sooner* than an ordinary trip to the background would be. The mark covers one round trip: [endOwnPickerRoundTrip] clears it when the
  * picker's result arrives, and [onForeground] clears it regardless, in case no result ever does.
  *
  * Nothing but a picker this app launched itself may use this (see `ui/OwnPickerLauncher.kt`, the
@@ -96,8 +97,9 @@ class AutoLockPolicy(private val now: () -> Long = SystemClock::elapsedRealtime)
     /**
      * Call when the app returns to the foreground (`ON_START` on the process lifecycle). Returns
      * `true` if the idle window elapsed since the matching [onBackground] call — [timing]'s own
-     * window normally, [OWN_PICKER_GRACE_MILLIS] if that trip was for one of the app's own
-     * pickers — meaning the caller should lock now, before the user sees anything (I8). Always
+     * window normally; for a trip to one of the app's own pickers, [OWN_PICKER_GRACE_MILLIS] or
+     * [timing]'s window, whichever is longer — meaning the caller should lock now, before the
+     * user sees anything (I8). Always
      * clears the recorded moment and the own-picker mark, so neither can carry over into a later,
      * unrelated trip to the background.
      */
@@ -111,7 +113,7 @@ class AutoLockPolicy(private val now: () -> Long = SystemClock::elapsedRealtime)
 
         val elapsed = now() - backgroundedAt
         if (elapsed < 0) return true
-        val window = if (wasForOwnPicker) OWN_PICKER_GRACE_MILLIS else timing.millis
+        val window = if (wasForOwnPicker) maxOf(timing.millis, OWN_PICKER_GRACE_MILLIS) else timing.millis
         return elapsed >= window
     }
 
@@ -121,6 +123,6 @@ class AutoLockPolicy(private val now: () -> Long = SystemClock::elapsedRealtime)
          * expired idle window. Long enough to find a file; short enough that a phone put down
          * with a picker open is locked when it is picked up again.
          */
-        const val OWN_PICKER_GRACE_MILLIS = 5 * 60_000L
+        const val OWN_PICKER_GRACE_MILLIS = 2 * 60_000L
     }
 }
