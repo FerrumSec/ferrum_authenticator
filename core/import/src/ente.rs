@@ -28,24 +28,23 @@
 //! lines rather than a dedicated "this is encrypted" error.
 
 pub use crate::plain_list::BadLine;
-use crate::plain_list::{parse_plain_otpauth_list, PlainListBatch};
+use crate::plain_list::{parse_plain_otpauth_list, PlainListBatch, PlainListError};
 
 /// Alias kept distinct from [`PlainListBatch`] only so a shell/`ffi` caller
 /// can name this format's result type explicitly — the shape is identical.
 pub type EnteBatch = PlainListBatch;
 
-/// This format has no file-level rejection of its own (see module docs) —
-/// kept as a named type anyway so [`parse_ente_export`] has a specific
-/// error type to grow into if that ever changes, rather than silently
-/// becoming a breaking signature change later.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum EnteError {}
+/// This format has no file-level rejection of its own (see module docs):
+/// the only way a whole export is refused is the one every import shares —
+/// it is over the size or count limits (see [`crate::ImportLimit`]).
+pub type EnteError = PlainListError;
 
 /// Parses `text` as an Ente Auth plaintext export (one `otpauth://` URI per
 /// line). See this module's doc comment for why this is a wrapper over
-/// [`parse_plain_otpauth_list`], not a new parser.
+/// [`parse_plain_otpauth_list`], not a new parser — and it is held to the
+/// same limits.
 pub fn parse_ente_export(text: &str, unix_time: i64) -> Result<EnteBatch, EnteError> {
-    Ok(parse_plain_otpauth_list(text, unix_time))
+    parse_plain_otpauth_list(text, unix_time)
 }
 
 #[cfg(test)]

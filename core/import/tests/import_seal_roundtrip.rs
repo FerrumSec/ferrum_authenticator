@@ -235,7 +235,9 @@ fn every_importers_sample_fixture_survives_save_and_reopen() {
         ),
         (
             "plain_list",
-            import::parse_plain_otpauth_list(&fixture("plain_otpauth_list_sample.txt"), UNIX_TIME).entries,
+            import::parse_plain_otpauth_list(&fixture("plain_otpauth_list_sample.txt"), UNIX_TIME)
+                .unwrap()
+                .entries,
         ),
         (
             "ente",

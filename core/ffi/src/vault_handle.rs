@@ -35,6 +35,26 @@
 //!
 //! If any step fails, nothing on disk has changed and the caller rolls its
 //! in-memory state back, so memory is never ahead of the file.
+//!
+//! # Doc comments on exported items are part of the FFI checksum
+//!
+//! A doc comment (`///`) on a `#[uniffi::export]` function, method or
+//! constructor is folded into that item's UniFFI API checksum (observed
+//! with `uniffi` 0.33 on 2026-12-11: rewording four doc comments, and
+//! nothing else, changed exactly those four checksums). The generated Swift
+//! and Kotlin bindings compare every checksum with the library's when it
+//! loads and refuse to start on a mismatch. Editing such a doc comment is
+//! therefore an interface change like any other: `core/generate-bindings.sh`
+//! has to be run and both bindings recommitted in the same change.
+//!
+//! Where a fix changed what an exported item does without changing its
+//! signature, and the bindings were deliberately not regenerated, the new
+//! behaviour is described in an ordinary `//` comment at the top of the
+//! function body, and the doc comment was left byte for byte as it was
+//! ([`VaultHandle::new`], [`VaultHandle::import_ferrumvault`],
+//! [`VaultHandle::import_plain_otpauth_list`], and
+//! `crate::validate_manual_entry`). Fold those notes into the doc comments
+//! the next time the bindings are regenerated for any reason.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -166,6 +186,21 @@ impl From<import::ProtonError> for FfiVaultError {
             import::ProtonError::UnsupportedVersion(v) => FfiVaultError::ProtonUnsupportedVersion(v),
             import::ProtonError::PasswordProtected => FfiVaultError::ProtonPasswordProtected,
         }
+    }
+}
+
+/// A plain `otpauth://` list (and Ente's export, which is one) has no
+/// format-specific error of its own: the only way a whole list is refused
+/// is that it is over one of the limits every import is held to
+/// (`import::ImportLimit`). That is reported as [`FfiVaultError::Malformed`]
+/// carrying the limit's fixed text — an existing variant, so the generated
+/// Swift and Kotlin bindings are unchanged. Every other importer reports
+/// the same limits through its own `…Malformed` variant, and a
+/// `.ferrumvault` file through `Malformed`/`Kdf` (see
+/// `vault::open_vault_with_passphrase`).
+impl From<import::ImportLimit> for FfiVaultError {
+    fn from(limit: import::ImportLimit) -> Self {
+        FfiVaultError::Malformed(limit.to_string())
     }
 }
 
@@ -410,6 +445,18 @@ impl VaultHandle {
     /// Nothing is written to disk until the first [`Self::add_entry`].
     #[uniffi::constructor]
     pub fn new(path: String, vault_key: Vec<u8>) -> Result<std::sync::Arc<Self>, FfiVaultError> {
+        // (The doc comment above is unchanged on purpose — see "Doc
+        // comments on exported items are part of the FFI checksum" at the
+        // top of this module.)
+        //
+        // "No file exists there yet" means exactly that: reading the path
+        // failed with "not found". Any other failure to read it — the
+        // directory cannot be searched, the path runs through something
+        // that is not a directory, an I/O error — is `FfiVaultError::Io`,
+        // and no handle is returned. It must never be taken for a first
+        // run: a handle that believed the vault was empty would, on its
+        // first save, replace the real file with that empty vault
+        // (atomically, and verified), and there is no other copy.
         let key_len = vault_key.len() as u64;
         let key_bytes: [u8; crypto::KEY_LEN] = vault_key
             .try_into()
@@ -417,14 +464,20 @@ impl VaultHandle {
         let vault_key = crypto::VaultKey::from_bytes(key_bytes);
         let path_buf = PathBuf::from(&path);
 
-        let (vault_id, entries) = if path_buf.exists() {
-            let bytes = std::fs::read(&path_buf).map_err(|e| FfiVaultError::Io(e.to_string()))?;
-            let file: vault::VaultFile = serde_json::from_slice(&bytes)
-                .map_err(|e| FfiVaultError::Malformed(e.to_string()))?;
-            let entries = vault::open_vault(&bytes, &vault_key)?;
-            (file.vault_id, entries)
-        } else {
-            (Uuid::new_v4(), Vec::new())
+        // Read first and classify the failure, rather than asking whether
+        // the file exists: `Path::exists()` answers "no" for *every* error,
+        // not only for a missing file.
+        let (vault_id, entries) = match std::fs::read(&path_buf) {
+            Ok(bytes) => {
+                let file: vault::VaultFile = serde_json::from_slice(&bytes)
+                    .map_err(|e| FfiVaultError::Malformed(e.to_string()))?;
+                let entries = vault::open_vault(&bytes, &vault_key)?;
+                (file.vault_id, entries)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Uuid::new_v4(), Vec::new()),
+            // The OS's own description of the failure only — never the
+            // path, and there are no contents to quote.
+            Err(e) => return Err(FfiVaultError::Io(e.to_string())),
         };
 
         Ok(std::sync::Arc::new(Self {
@@ -859,6 +912,19 @@ impl VaultHandle {
     /// method touches `self`'s state at all — nothing already in the
     /// vault is ever mutated by a failed import.
     pub fn import_ferrumvault(&self, bytes: Vec<u8>, passphrase: String) -> Result<FfiMergeReport, FfiVaultError> {
+        // (The doc comment above is unchanged on purpose — see "Doc
+        // comments on exported items are part of the FFI checksum" at the
+        // top of this module.)
+        //
+        // A file over the limits every import is held to (decided
+        // 2026-12-11; `FORMAT.md` §10) fails the same way, before `self` is
+        // touched: more than 8 MiB or more than 5,000 entries is
+        // `FfiVaultError::Malformed`, and a passphrase slot asking for
+        // Argon2id parameters above 256 MiB, 10 passes or 16 lanes is
+        // `FfiVaultError::Kdf` — refused before any key is derived. Each
+        // carries a fixed text. The other `import_*` methods below apply
+        // the same size and count limits to their own formats, reported
+        // through each format's own `…Malformed` variant.
         let incoming = vault::open_vault_with_passphrase(&bytes, &passphrase)?;
         let mut state = self.lock();
         let report = merge_and_persist(&mut state, &incoming)?;
@@ -892,8 +958,16 @@ impl VaultHandle {
     /// parsed, merged, and persisted; bad lines come back separately with
     /// their line number and the specific parse failure.
     pub fn import_plain_otpauth_list(&self, text: String) -> Result<FfiPlainListImportResult, FfiVaultError> {
+        // (The doc comment above is unchanged on purpose — see "Doc
+        // comments on exported items are part of the FFI checksum" at the
+        // top of this module.)
+        //
+        // The one way the whole list is refused is the import limits: more
+        // than 8 MiB of text, more than 5,000 accounts, or more than 5,000
+        // bad lines is `FfiVaultError::Malformed` with a fixed text, and
+        // nothing is merged.
         let now = now_unix();
-        let batch = import::parse_plain_otpauth_list(&text, now);
+        let batch = import::parse_plain_otpauth_list(&text, now)?;
         let mut state = self.lock();
         let report = merge_and_persist(&mut state, &batch.entries)?;
         Ok(FfiPlainListImportResult {
@@ -977,10 +1051,9 @@ impl VaultHandle {
     /// the two formats happen to coincide.
     pub fn import_ente(&self, text: String) -> Result<FfiPlainListImportResult, FfiVaultError> {
         let now = now_unix();
-        let batch = match import::parse_ente_export(&text, now) {
-            Ok(batch) => batch,
-            Err(never) => match never {},
-        };
+        // The only error an Ente export can have is being over the import
+        // limits, as for `import_plain_otpauth_list`.
+        let batch = import::parse_ente_export(&text, now)?;
         let mut state = self.lock();
         let report = merge_and_persist(&mut state, &batch.entries)?;
         Ok(FfiPlainListImportResult {
@@ -2863,5 +2936,589 @@ mod tests {
         );
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    // =====================================================================
+    // Second review of 2026-12-11
+    // =====================================================================
+
+    // ---- 1. What the app exports as `otpauth://` it reads back unchanged --
+
+    /// Issuer/account pairs that used to come back changed from the app's
+    /// own export, or that contain something a link gives a meaning to. The
+    /// first seven are the ones the reviews reproduced.
+    const AWKWARD_NAMES: &[(Option<&str>, &str)] = &[
+        (Some("AT&T"), "alice@example.com"),        // came back as issuer "AT"
+        (Some("Disney+"), "bob@example.com"),       // came back as "Disney "
+        (Some("Foo: Bar"), "carol"),                // was stored as account "Bar:carol"
+        (Some("Acme"), "50%25 off"),                // came back as "50% off"
+        (None, "team:alice"),                       // came back as issuer "team", account "alice"
+        (Some("X&secret=AAAAAAAAAAAAAAAA"), "eve"), // came back with another secret
+        (Some("Rate=100%"), "frank"),
+        (Some("Acme"), "dave+tag@example.com"),
+        (Some("Acme"), "team:alice"),
+        (Some("Acme"), "Acme:alice"),
+        (None, "a&digits=8&algorithm=SHA512&period=60"),
+        (Some("Ünïcödé — 株式会社"), "ユーザー@例え.jp 🔐"),
+        (Some("  padded  "), "  spaced out  "),
+        (None, " leading and trailing "),
+        (Some("Acme"), "what?#frag/path\\x"),
+        (Some("Acme"), "two\nlines"),
+        (None, "."),
+        (None, ".."),
+    ];
+
+    /// A draft for `issuer`/`account` exactly as the Add-by-hand screen
+    /// produces one.
+    fn typed_draft(issuer: Option<&str>, account: &str, secret_base32: &str) -> FfiEntryDraft {
+        crate::validate_manual_entry(
+            FfiOtpType::Totp,
+            issuer.map(str::to_string),
+            account.to_string(),
+            secret_base32.to_string(),
+            FfiAlgorithm::Sha1,
+            6,
+            Some(30),
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{issuer:?}/{account:?} must be accepted: {e}"))
+    }
+
+    #[test]
+    fn an_exported_entry_imported_back_into_the_same_vault_is_skipped_as_a_duplicate() {
+        for (issuer, account) in AWKWARD_NAMES {
+            let path = unique_temp_path("otpauth-roundtrip-one");
+            let handle = open_handle(&path, &[0x70u8; 32]);
+
+            // Stored exactly as typed.
+            let draft = typed_draft(*issuer, account, "JBSWY3DPEHPK3PXP");
+            assert_eq!(draft.issuer.as_deref(), *issuer);
+            assert_eq!(draft.account, *account);
+            let saved = handle.add_entry(draft.clone()).unwrap();
+            assert_eq!(saved.issuer.as_deref(), *issuer);
+            assert_eq!(saved.account, *account);
+
+            // Show-as-QR: the link reads back as the very same account —
+            // issuer, account, secret, algorithm, digits, period.
+            let link = handle.entry_otpauth_uri(saved.id.clone()).unwrap();
+            assert_eq!(crate::parse_otpauth(link.clone()), Ok(draft), "{link}");
+
+            // The plain-text export of this one-entry vault is that link…
+            let exported = handle.export_otpauth_list();
+            assert_eq!(exported, link);
+            assert_eq!(exported.lines().count(), 1, "one line per entry: {exported:?}");
+
+            // …and importing it straight back adds nothing: the app
+            // recognises its own account. Before the fix every changed
+            // name came back as a second account ("added: 1").
+            let result = handle.import_plain_otpauth_list(exported).unwrap();
+            assert_eq!(
+                result.report,
+                FfiMergeReport { added: 0, updated: 0, skipped: 1 },
+                "issuer {issuer:?}, account {account:?}"
+            );
+            assert!(result.bad_lines.is_empty(), "issuer {issuer:?}, account {account:?}");
+            assert_eq!(handle.list_entries(), vec![saved]);
+
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+
+    #[test]
+    fn a_whole_vault_exported_as_an_otpauth_list_is_the_same_vault_when_imported() {
+        let path = unique_temp_path("otpauth-roundtrip-all");
+        let handle = open_handle(&path, &[0x71u8; 32]);
+
+        // Every awkward name, each with its own secret, plus an HOTP entry
+        // and one with non-default parameters.
+        for (index, (issuer, account)) in AWKWARD_NAMES.iter().enumerate() {
+            let secret = uri::encode_base32_secret(&[index as u8 + 1; 10]);
+            handle.add_entry(typed_draft(*issuer, account, &secret)).unwrap();
+        }
+        let mut hotp = rfc4226_hotp_draft();
+        hotp.issuer = Some("Counter & Co".to_string());
+        hotp.account = "hotp:user".to_string();
+        hotp.counter = Some(41);
+        handle.add_entry(hotp).unwrap();
+        let mut strong = sample_draft();
+        strong.issuer = Some("SHA-512 / 8".to_string());
+        strong.account = "strong=yes".to_string();
+        strong.algorithm = FfiAlgorithm::Sha512;
+        strong.digits = 8;
+        strong.period_secs = Some(60);
+        handle.add_entry(strong).unwrap();
+
+        let stored = handle.list_entries();
+        let total = stored.len() as u32;
+        assert_eq!(total as usize, AWKWARD_NAMES.len() + 2);
+
+        let exported = handle.export_otpauth_list();
+        assert_eq!(exported.lines().count(), stored.len());
+
+        // Into the vault it came from: every line is an account it has.
+        let again = handle.import_plain_otpauth_list(exported.clone()).unwrap();
+        assert_eq!(again.report, FfiMergeReport { added: 0, updated: 0, skipped: total });
+        assert!(again.bad_lines.is_empty());
+        assert_eq!(handle.list_entries(), stored);
+
+        // Into an empty vault: every line is an account, and they are the
+        // same accounts — same names, same parameters, and (since the
+        // export of that vault is the same text) the same secrets.
+        let fresh_path = unique_temp_path("otpauth-roundtrip-all-fresh");
+        let fresh = open_handle(&fresh_path, &[0x72u8; 32]);
+        let first = fresh.import_plain_otpauth_list(exported.clone()).unwrap();
+        assert_eq!(first.report, FfiMergeReport { added: total, updated: 0, skipped: 0 });
+        assert!(first.bad_lines.is_empty());
+
+        let what_matters = |e: &FfiEntry| {
+            (e.otp_type, e.issuer.clone(), e.account.clone(), e.algorithm, e.digits, e.period_secs, e.counter)
+        };
+        assert_eq!(
+            fresh.list_entries().iter().map(what_matters).collect::<Vec<_>>(),
+            stored.iter().map(what_matters).collect::<Vec<_>>()
+        );
+        assert_eq!(fresh.export_otpauth_list(), exported);
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&fresh_path);
+    }
+
+    #[test]
+    fn a_link_that_names_its_secret_twice_is_a_bad_line_not_an_account() {
+        let path = unique_temp_path("otpauth-duplicate-secret");
+        let handle = open_handle(&path, &[0x73u8; 32]);
+
+        let text = "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&secret=KRSXG5CTMVRXEZLU\n\
+                    otpauth://totp/Example:bob?secret=JBSWY3DPEHPK3PXP";
+        let result = handle.import_plain_otpauth_list(text.to_string()).unwrap();
+
+        assert_eq!(result.report, FfiMergeReport { added: 1, updated: 0, skipped: 0 });
+        assert_eq!(result.bad_lines.len(), 1);
+        assert_eq!(result.bad_lines[0].line_number, 1);
+        assert_eq!(
+            result.bad_lines[0].reason,
+            "not a valid URI: the \"secret\" parameter appears more than once",
+            "the reason names the parameter and neither secret"
+        );
+        assert_eq!(handle.list_entries().len(), 1);
+        assert_eq!(handle.list_entries()[0].account, "bob");
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    // ---- 2. Limits on what an import will read ----------------------------
+
+    const MIB_8: usize = 8 * 1024 * 1024;
+
+    fn too_large() -> String {
+        "the import is larger than the 8 MiB limit".to_string()
+    }
+
+    fn too_many_accounts() -> String {
+        "the import holds more than the limit of 5,000 accounts".to_string()
+    }
+
+    /// `count` distinct accounts as a plain `otpauth://` list.
+    fn plain_list_of(count: usize) -> String {
+        (0..count)
+            .map(|i| format!("otpauth://totp/Example:user{i}@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Example"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// A vault with one account in it, and what its file and its list look
+    /// like — to show afterwards that a refused import changed neither.
+    struct UntouchedVault {
+        dir: PathBuf,
+        path: PathBuf,
+        handle: std::sync::Arc<VaultHandle>,
+        file_before: Vec<u8>,
+        entries_before: Vec<FfiEntry>,
+    }
+
+    impl UntouchedVault {
+        fn new(name: &str) -> Self {
+            let dir = unique_temp_dir(name);
+            let path = dir.join(VAULT_FILE_NAME);
+            let handle = open_handle(&path, &[0x74u8; 32]);
+            handle.add_entry(sample_draft()).unwrap();
+            let file_before = std::fs::read(&path).unwrap();
+            let entries_before = handle.list_entries();
+            Self { dir, path, handle, file_before, entries_before }
+        }
+
+        fn assert_untouched(&self, what: &str) {
+            assert_eq!(std::fs::read(&self.path).unwrap(), self.file_before, "{what}: the vault file changed");
+            assert_eq!(self.handle.list_entries(), self.entries_before, "{what}: the vault in memory changed");
+            assert_eq!(file_names_in(&self.dir), vec![VAULT_FILE_NAME.to_string()], "{what}: a file was left behind");
+        }
+    }
+
+    impl Drop for UntouchedVault {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn every_import_refuses_more_than_8_mib_with_a_fixed_error_and_changes_nothing() {
+        let vault = UntouchedVault::new("limit-size");
+        let handle = &vault.handle;
+
+        // One byte over, of nothing any parser could read: if the size were
+        // not checked first, each of these would be a *parse* error (or, for
+        // the lists, one bad line and a successful import).
+        let text = "x".repeat(MIB_8 + 1);
+        let bytes = text.clone().into_bytes();
+
+        assert_eq!(
+            handle.import_ferrumvault(bytes, "correct horse battery staple".to_string()).unwrap_err(),
+            FfiVaultError::Malformed(too_large())
+        );
+        vault.assert_untouched("import_ferrumvault");
+
+        assert_eq!(
+            handle.import_plain_otpauth_list(text.clone()).unwrap_err(),
+            FfiVaultError::Malformed(too_large())
+        );
+        vault.assert_untouched("import_plain_otpauth_list");
+
+        assert_eq!(handle.import_ente(text.clone()).unwrap_err(), FfiVaultError::Malformed(too_large()));
+        vault.assert_untouched("import_ente");
+
+        assert_eq!(
+            handle.import_google_migration(text.clone()).unwrap_err(),
+            FfiVaultError::MigrationMalformed(too_large())
+        );
+        vault.assert_untouched("import_google_migration");
+
+        assert_eq!(handle.import_cxf(text.clone()).unwrap_err(), FfiVaultError::CxfMalformed(too_large()));
+        vault.assert_untouched("import_cxf");
+
+        assert_eq!(handle.import_aegis(text.clone()).unwrap_err(), FfiVaultError::AegisMalformed(too_large()));
+        vault.assert_untouched("import_aegis");
+
+        assert_eq!(handle.import_twofas(text.clone()).unwrap_err(), FfiVaultError::TwoFasMalformed(too_large()));
+        vault.assert_untouched("import_twofas");
+
+        assert_eq!(handle.import_proton(text).unwrap_err(), FfiVaultError::ProtonMalformed(too_large()));
+        vault.assert_untouched("import_proton");
+    }
+
+    #[test]
+    fn an_import_of_exactly_8_mib_is_read() {
+        let vault = UntouchedVault::new("limit-size-at");
+
+        // A two-account list, padded to the byte with a blank line.
+        let mut text = plain_list_of(2);
+        text.push('\n');
+        text.push_str(&" ".repeat(MIB_8 - text.len()));
+        assert_eq!(text.len(), MIB_8);
+
+        let result = vault.handle.import_plain_otpauth_list(text).unwrap();
+        assert_eq!(result.report, FfiMergeReport { added: 2, updated: 0, skipped: 0 });
+        assert!(result.bad_lines.is_empty());
+        assert_eq!(vault.handle.list_entries().len(), 3);
+    }
+
+    #[test]
+    fn a_plain_list_of_exactly_5000_accounts_imports_and_one_of_5001_is_refused_before_merging() {
+        let vault = UntouchedVault::new("limit-count");
+        let handle = &vault.handle;
+
+        // One over: refused whole. Nothing is merged — not even the first
+        // 5,000 — and nothing is written.
+        assert_eq!(
+            handle.import_plain_otpauth_list(plain_list_of(5_001)).unwrap_err(),
+            FfiVaultError::Malformed(too_many_accounts())
+        );
+        vault.assert_untouched("5,001 accounts");
+        assert_eq!(handle.import_ente(plain_list_of(5_001)).unwrap_err(), FfiVaultError::Malformed(too_many_accounts()));
+        vault.assert_untouched("5,001 accounts (Ente)");
+
+        // The list the review measured: 20,000 lines, 3.1 s under the
+        // vault's lock. It is turned away at line 5,001.
+        assert_eq!(
+            handle.import_plain_otpauth_list(plain_list_of(20_000)).unwrap_err(),
+            FfiVaultError::Malformed(too_many_accounts())
+        );
+        vault.assert_untouched("20,000 accounts");
+
+        // Exactly at the limit: all of them, on top of the one already
+        // there.
+        let result = handle.import_plain_otpauth_list(plain_list_of(5_000)).unwrap();
+        assert_eq!(result.report, FfiMergeReport { added: 5_000, updated: 0, skipped: 0 });
+        assert_eq!(handle.list_entries().len(), 5_001);
+        // And what was saved reopens with all of them.
+        assert_eq!(open_handle(&vault.path, &[0x74u8; 32]).list_entries().len(), 5_001);
+    }
+
+    #[test]
+    fn a_plain_list_with_more_than_5000_bad_lines_is_refused() {
+        let vault = UntouchedVault::new("limit-bad-lines");
+        let lines = |count: usize| vec!["not a link"; count].join("\n");
+
+        assert_eq!(
+            vault.handle.import_plain_otpauth_list(lines(5_001)).unwrap_err(),
+            FfiVaultError::Malformed("the import holds more than 5,000 lines or records that could not be used".to_string())
+        );
+        vault.assert_untouched("5,001 bad lines");
+
+        let result = vault.handle.import_plain_otpauth_list(lines(5_000)).unwrap();
+        assert_eq!(result.report, FfiMergeReport { added: 0, updated: 0, skipped: 0 });
+        assert_eq!(result.bad_lines.len(), 5_000);
+    }
+
+    #[test]
+    fn a_third_party_file_with_5001_accounts_is_refused_through_its_own_error() {
+        let vault = UntouchedVault::new("limit-count-third-party");
+        let handle = &vault.handle;
+
+        let services: Vec<serde_json::Value> = (0..5_001)
+            .map(|i| {
+                serde_json::json!({
+                    "name": "Example", "secret": "JBSWY3DPEHPK3PXP",
+                    "otp": { "tokenType": "TOTP", "source": "Manual", "account": format!("user{i}@example.com") }
+                })
+            })
+            .collect();
+        let twofas = serde_json::json!({ "services": services, "schemaVersion": 4 }).to_string();
+        assert_eq!(handle.import_twofas(twofas).unwrap_err(), FfiVaultError::TwoFasMalformed(too_many_accounts()));
+        vault.assert_untouched("import_twofas");
+
+        let entries: Vec<serde_json::Value> = (0..5_001)
+            .map(|i| {
+                serde_json::json!({
+                    "type": "totp", "name": format!("user{i}@example.com"), "issuer": "Example",
+                    "info": { "secret": "JBSWY3DPEHPK3PXP", "algo": "SHA1", "digits": 6, "period": 30 }
+                })
+            })
+            .collect();
+        let aegis = serde_json::json!({
+            "version": 1, "header": { "slots": null, "params": null }, "db": { "version": 3, "entries": entries }
+        })
+        .to_string();
+        assert_eq!(handle.import_aegis(aegis).unwrap_err(), FfiVaultError::AegisMalformed(too_many_accounts()));
+        vault.assert_untouched("import_aegis");
+    }
+
+    /// A `.ferrumvault` file whose one passphrase slot claims the given
+    /// Argon2id parameters, over an all-zero salt, wrapped key, nonce and
+    /// payload — the review's 419-byte file. It needs no secret to build.
+    fn export_claiming(m_kib: u64, t: u64, p: u64) -> Vec<u8> {
+        serde_json::json!({
+            "format": "ferrum-vault",
+            "version": 1,
+            "vault_id": Uuid::new_v4().to_string(),
+            "slots": [{
+                "type": "passphrase", "kdf": "argon2id", "m_kib": m_kib, "t": t, "p": p,
+                "salt": "AAAAAAAAAAAAAAAAAAAAAA==",        // 16 zero bytes
+                "wrapped_key": "A".repeat(96),             // 72 zero bytes
+            }],
+            "cipher": "xchacha20-poly1305",
+            "nonce": "A".repeat(32),                       // 24 zero bytes
+            "payload": "A".repeat(24),
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    #[test]
+    fn a_ferrumvault_file_asking_for_oversized_argon2id_parameters_is_refused_without_deriving_a_key() {
+        use std::time::{Duration, Instant};
+
+        let vault = UntouchedVault::new("limit-kdf");
+        let refused = FfiVaultError::Kdf(vault::IMPORT_KDF_PARAMS_REFUSED.to_string());
+
+        let started = Instant::now();
+        for (m_kib, t, p) in [
+            (1_048_576, 3, 4), // the review's file: 1.07 GB
+            (2_097_152, 3, 4), // 2.15 GB
+            (65_536, 300, 4),  // 12.7 s
+            (262_145, 3, 4),   // one past each ceiling
+            (65_536, 11, 4),
+            (65_536, 3, 17),
+            (0, 3, 4),
+            (65_536, 0, 4),
+            (65_536, 3, 0),
+        ] {
+            let file = export_claiming(m_kib, t, p);
+            assert!(file.len() < 1024);
+            // The code path: this error is only raised by the parameter
+            // check. Had a key been derived, the all-zero wrapped key would
+            // have failed to open — `WrongPassphrase`.
+            assert_eq!(
+                vault.handle.import_ferrumvault(file, "whatever the user types".to_string()).unwrap_err(),
+                refused,
+                "m_kib={m_kib} t={t} p={p}"
+            );
+        }
+        // And the time: nine refusals in less than one derivation takes.
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(1), "refusing took {took:?} — was a key derived?");
+        vault.assert_untouched("oversized Argon2id parameters");
+
+        // Inside the limits the same file gets as far as the passphrase.
+        assert_eq!(
+            vault.handle.import_ferrumvault(export_claiming(8, 1, 1), "whatever the user types".to_string()).unwrap_err(),
+            FfiVaultError::WrongPassphrase
+        );
+        vault.assert_untouched("a wrong passphrase");
+    }
+
+    #[test]
+    fn a_ferrumvault_file_holding_5001_entries_is_refused_before_merging() {
+        // A real export, made by this build, of a vault that has grown to
+        // 5,001 entries.
+        let source_path = unique_temp_path("limit-ferrumvault-count-source");
+        let source = open_handle(&source_path, &[0x75u8; 32]);
+        source.import_plain_otpauth_list(plain_list_of(5_000)).unwrap();
+        let mut one_more = sample_draft();
+        one_more.account = "one-more@example.com".to_string();
+        source.add_entry(one_more).unwrap();
+        let export = source.export_to_passphrase(EXPORT_PASSPHRASE.to_string()).unwrap();
+
+        let vault = UntouchedVault::new("limit-ferrumvault-count");
+        assert_eq!(
+            vault.handle.import_ferrumvault(export, EXPORT_PASSPHRASE.to_string()).unwrap_err(),
+            FfiVaultError::Malformed(too_many_accounts())
+        );
+        vault.assert_untouched("5,001 entries");
+
+        let _ = std::fs::remove_file(&source_path);
+    }
+
+    // ---- 3. Only "not found" means there is no vault yet --------------------
+
+    /// Asserts that opening `path` fails as an I/O error whose text carries
+    /// nothing of the path.
+    fn assert_open_is_an_io_error(path: &Path, what: &str) {
+        match VaultHandle::new(path.to_string_lossy().to_string(), vec![0x76u8; 32]) {
+            Ok(handle) => panic!(
+                "{what}: the vault could not be read, and it was opened as an empty one ({} entries) — \
+                 the next save would have replaced the real file",
+                handle.list_entries().len()
+            ),
+            Err(FfiVaultError::Io(text)) => {
+                for part in path.components() {
+                    let part = part.as_os_str().to_string_lossy();
+                    // "/" and the like are not names.
+                    if part.len() > 3 {
+                        assert!(!text.contains(part.as_ref()), "{what}: the error names the path: {text}");
+                    }
+                }
+            }
+            Err(other) => panic!("{what}: expected an I/O error, got {other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_vault_whose_directory_cannot_be_searched_is_an_io_error_not_an_empty_vault() {
+        use std::os::unix::fs::PermissionsExt;
+
+        /// Puts the directory's permissions back even if an assertion
+        /// below fails, so the test never leaves an undeletable directory.
+        struct Restore<'a>(&'a Path);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+
+        let dir = unique_temp_dir("open-unsearchable");
+        let data = dir.join("data");
+        std::fs::create_dir(&data).unwrap();
+        let path = data.join(VAULT_FILE_NAME);
+        let key = [0x76u8; 32];
+
+        // A real vault with two accounts in it.
+        {
+            let handle = open_handle(&path, &key);
+            handle.add_entry(sample_draft()).unwrap();
+            handle.add_entry(rfc4226_hotp_draft()).unwrap();
+        }
+        let file_before = std::fs::read(&path).unwrap();
+
+        {
+            // For the length of one call the file cannot be reached — not
+            // gone, just not readable right now.
+            std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let _restore = Restore(&data);
+
+            if std::fs::metadata(&path).is_ok() {
+                // Permission bits do not bind this user (root): the failure
+                // cannot be staged this way. The two tests below make the
+                // same point without relying on permissions.
+                eprintln!("skipped: this user can search a directory with mode 000");
+            } else {
+                // This returned `Ok` — an empty vault — before the fix.
+                assert_open_is_an_io_error(&path, "an unsearchable directory");
+            }
+        }
+
+        // The failure has passed; the vault is exactly as it was.
+        assert_eq!(std::fs::read(&path).unwrap(), file_before);
+        assert_eq!(open_handle(&path, &key).list_entries().len(), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_path_that_runs_through_a_file_is_an_io_error_not_a_first_run() {
+        // "Not a directory" rather than "not found": the path cannot name a
+        // vault at all. `Path::exists()` said "no such file" to this too.
+        let dir = unique_temp_dir("open-through-a-file");
+        let not_a_directory = dir.join("not-a-directory");
+        std::fs::write(&not_a_directory, b"x").unwrap();
+
+        assert_open_is_an_io_error(&not_a_directory.join(VAULT_FILE_NAME), "a path through a regular file");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_cannot_be_resolved_is_an_io_error_not_a_first_run() {
+        // A symbolic link that points at itself: resolving it fails with
+        // "too many levels of symbolic links", which is not "not found".
+        let dir = unique_temp_dir("open-symlink-loop");
+        let path = dir.join(VAULT_FILE_NAME);
+        std::os::unix::fs::symlink(&path, &path).unwrap();
+
+        assert_open_is_an_io_error(&path, "a symbolic link loop");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_that_is_not_there_is_still_a_first_run() {
+        // The one case that does mean "no vault yet" — including when the
+        // directory it will live in has not been created.
+        let dir = unique_temp_dir("open-not-found");
+        for path in [dir.join(VAULT_FILE_NAME), dir.join("not-created-yet").join(VAULT_FILE_NAME)] {
+            let handle = open_handle(&path, &[0x77u8; 32]);
+            assert!(handle.list_entries().is_empty());
+            assert!(!path.exists(), "opening must not create anything");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_that_is_there_but_is_not_a_vault_is_an_error_not_a_first_run() {
+        // Unchanged by the fix, pinned beside it: an empty or damaged file
+        // where the vault should be is never treated as "no vault yet"
+        // either, so it is never silently overwritten.
+        let dir = unique_temp_dir("open-not-a-vault");
+        let path = dir.join(VAULT_FILE_NAME);
+        for contents in [&b""[..], &b"{\"format\":\"ferrum-vault\",\"versi"[..]] {
+            std::fs::write(&path, contents).unwrap();
+            match VaultHandle::new(path.to_string_lossy().to_string(), vec![0x78u8; 32]) {
+                Ok(_) => panic!("a damaged vault file must not open as an empty vault"),
+                Err(e) => assert!(matches!(e, FfiVaultError::Malformed(_)), "{e:?}"),
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), contents, "and it is left as it was");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

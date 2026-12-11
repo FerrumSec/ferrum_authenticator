@@ -56,8 +56,13 @@ skill as a summary pointing to it.
   without touching the payload shape.
 - Header fields are authenticated together with the payload (AEAD associated data) — slots and
   parameters must not be swappable without detection.
-- Argon2id: 64 MiB, 3 passes, 4 lanes (RFC 9106 memory-constrained profile). Store the parameters in
-  the file so they can rise later without breaking old files.
+- Argon2id: 64 MiB, 3 passes, 4 lanes (RFC 9106 memory-constrained profile) is what the writer
+  uses. The parameters are stored in the file so they can rise later without breaking old files; a
+  reader uses what the slot records, up to a ceiling of 256 MiB, 10 passes and 16 lanes, and refuses
+  a slot above that (or with a zero) before deriving anything.
+- An import is bounded (reader limits of 2026-12-11, `FORMAT.md` §10): a `.ferrumvault` file — and
+  any third-party file — is at most 8 MiB and yields at most 5,000 accounts. The on-device vault is
+  not subject to either limit; it is never refused for its size.
 - Every write uses a fresh nonce; every export uses a fresh salt.
 - Readers reject an unknown top-level `version`. Unknown fields anywhere else are preserved, not
   dropped — this is what makes I9 ([[invariant-gates]]) possible.

@@ -69,6 +69,9 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(batch) = import::parse_proton_export(text, UNIX_TIME) {
         must_survive_save_and_reopen("proton", &batch.entries);
     }
-    let batch = import::parse_plain_otpauth_list(text, UNIX_TIME);
-    must_survive_save_and_reopen("plain_list", &batch.entries);
+    // The plain list is the one importer with no format error of its own:
+    // it only refuses input over the import limits (`import::ImportLimit`).
+    if let Ok(batch) = import::parse_plain_otpauth_list(text, UNIX_TIME) {
+        must_survive_save_and_reopen("plain_list", &batch.entries);
+    }
 });

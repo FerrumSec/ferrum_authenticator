@@ -18,7 +18,7 @@
 
 use uuid::Uuid;
 
-use crate::protobuf;
+use crate::{protobuf, ImportLimit};
 
 /// Everything that can go wrong turning a scanned `otpauth-migration://`
 /// string into accounts. Every variant is a clean rejection — this
@@ -35,6 +35,14 @@ pub enum GoogleMigrationError {
     InvalidBase64(String),
     #[error("malformed migration payload: {0}")]
     InvalidProtobuf(String),
+}
+
+/// A code over one of the limits every import is held to is refused whole,
+/// with that limit's fixed message.
+impl From<ImportLimit> for GoogleMigrationError {
+    fn from(limit: ImportLimit) -> Self {
+        GoogleMigrationError::Malformed(limit.to_string())
+    }
 }
 
 /// One batch's worth of decoded accounts, plus Google's own batching
@@ -234,8 +242,12 @@ fn decode_base64_flexible(data: &str) -> Result<Vec<u8>, String> {
 /// never reads the clock itself, matching `otp`'s explicit-time design).
 ///
 /// Never panics on malformed input — every failure is a specific
-/// [`GoogleMigrationError`] variant.
+/// [`GoogleMigrationError`] variant. Input over the import limits is
+/// refused whole ([`ImportLimit`]: its size is checked before it is parsed,
+/// its counts as its accounts are converted).
 pub fn parse_migration_uri(uri: &str, unix_time: i64) -> Result<GoogleMigrationBatch, GoogleMigrationError> {
+    ImportLimit::check_size(uri.len())?;
+
     let url = url::Url::parse(uri).map_err(|e| GoogleMigrationError::Malformed(e.to_string()))?;
 
     if url.scheme() != "otpauth-migration" {
@@ -255,12 +267,20 @@ pub fn parse_migration_uri(uri: &str, unix_time: i64) -> Result<GoogleMigrationB
         decode_migration_payload(&payload_bytes).map_err(GoogleMigrationError::InvalidProtobuf)?;
 
     let total = raw_payload.accounts.len();
-    let mut entries = Vec::with_capacity(total);
+    // Never reserve for more than an import may yield, whatever the payload
+    // claims to hold.
+    let mut entries = Vec::with_capacity(total.min(crate::MAX_IMPORT_ENTRIES));
     let mut unsupported = 0usize;
     for raw in &raw_payload.accounts {
         match try_into_entry(raw, unix_time) {
-            Some(entry) => entries.push(entry),
-            None => unsupported += 1,
+            Some(entry) => {
+                ImportLimit::room_for_account(entries.len())?;
+                entries.push(entry);
+            }
+            None => {
+                ImportLimit::room_for_unusable(unsupported)?;
+                unsupported += 1;
+            }
         }
     }
 

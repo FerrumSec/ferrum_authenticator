@@ -54,7 +54,7 @@
 use serde_json::Value as JsonValue;
 use uuid::Uuid;
 
-use crate::ImportWarning;
+use crate::{ImportLimit, ImportWarning};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AegisError {
@@ -62,6 +62,14 @@ pub enum AegisError {
     Malformed(String),
     #[error("this export is encrypted — use Aegis's own export-without-encryption option")]
     Encrypted,
+}
+
+/// A file over one of the limits every import is held to is refused whole,
+/// with that limit's fixed message.
+impl From<ImportLimit> for AegisError {
+    fn from(limit: ImportLimit) -> Self {
+        AegisError::Malformed(limit.to_string())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -200,8 +208,12 @@ fn build_entry(
 
 /// Parses `text` as an Aegis plaintext JSON export. Never panics: every
 /// entry is handled defensively, and the only whole-file rejections are
-/// invalid top-level JSON and a detected encrypted export.
+/// invalid top-level JSON, a detected encrypted export, and a file over the
+/// import limits ([`ImportLimit`]: its size is checked before it is parsed,
+/// its counts as its entries are read).
 pub fn parse_aegis_export(text: &str, unix_time: i64) -> Result<AegisBatch, AegisError> {
+    ImportLimit::check_size(text.len())?;
+
     let root: JsonValue = serde_json::from_str(text).map_err(|e| AegisError::Malformed(e.to_string()))?;
 
     let header = root
@@ -239,8 +251,14 @@ pub fn parse_aegis_export(text: &str, unix_time: i64) -> Result<AegisBatch, Aegi
             None => format!("entry {idx}"),
         };
         match build_entry(entry_val, unix_time) {
-            Ok(entry) => out_entries.push(entry),
-            Err(reason) => skipped.push(ImportWarning { context, reason }),
+            Ok(entry) => {
+                ImportLimit::room_for_account(out_entries.len())?;
+                out_entries.push(entry);
+            }
+            Err(reason) => {
+                ImportLimit::room_for_unusable(skipped.len())?;
+                skipped.push(ImportWarning { context, reason });
+            }
         }
     }
 

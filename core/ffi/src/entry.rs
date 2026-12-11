@@ -6,30 +6,30 @@
 //! place a shell can get an `otpauth://` string or hand-typed fields turned
 //! into a confirmable draft, and this module does not reimplement any of
 //! that parsing/validation itself. [`validate_manual_entry`] in particular
-//! builds a synthetic `otpauth://` query string from its arguments and
-//! hands it straight to `uri::parse_otpauth`, so manual entry and QR entry
-//! share exactly one validation path rather than two that could drift.
+//! builds a synthetic `otpauth://` query string from the typed secret,
+//! algorithm, digits and period/counter and hands it straight to
+//! `uri::parse_otpauth`, so manual entry and QR entry share exactly one
+//! validation path for those rather than two that could drift. The typed
+//! issuer and account are *not* sent through a link: they are names, there
+//! is nothing in them to validate beyond "the account is not blank", and
+//! they are stored exactly as typed.
 
-use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 
-/// Characters escaped when assembling the synthetic `otpauth://` URI that
-/// [`validate_manual_entry`] feeds into `uri::parse_otpauth`. Broader than
-/// `uri`'s own serialization encode set (that crate controls its own
-/// output; this one only needs to survive `url`'s parser without losing or
-/// corrupting user-typed text) — in particular `%` is escaped so a literal
-/// percent sign in, say, an account name isn't mistaken for the start of a
-/// percent-escape, and `+` is escaped because `url::Url::query_pairs()`
-/// decodes it as a space (form-urlencoding convention), not literally.
-const MANUAL_ENCODE_SET: &AsciiSet = &CONTROLS
-    .add(b'/')
-    .add(b'?')
-    .add(b'#')
-    .add(b' ')
-    .add(b':')
-    .add(b'&')
-    .add(b'=')
-    .add(b'%')
-    .add(b'+');
+/// Characters escaped in the one piece of user-typed text that goes into
+/// the synthetic `otpauth://` URI [`validate_manual_entry`] feeds into
+/// `uri::parse_otpauth` — the secret. Everything that is not a letter or a
+/// digit, so nothing typed into the secret field can be read as link syntax
+/// (`&`, `=`, `#`, …), as the start of a percent-escape (`%`), or as a
+/// space (`+`, which `url::Url::query_pairs()` decodes as one). What the
+/// user typed reaches `uri`'s Base32 normalization character for
+/// character.
+const MANUAL_ENCODE_SET: &AsciiSet = NON_ALPHANUMERIC;
+
+/// The label of the synthetic URI. Never shown and never stored — the
+/// draft's issuer and account come from the caller's own arguments — it is
+/// only there because a link needs a label to parse.
+const MANUAL_PLACEHOLDER_LABEL: &str = "manual";
 
 /// Which RFC the entry's code generation follows. Mirrors `uri::OtpType`/
 /// `vault::EntryType`, which can't themselves cross the UniFFI boundary
@@ -295,25 +295,46 @@ pub fn validate_manual_entry(
     period_secs: Option<u64>,
     counter: Option<u64>,
 ) -> Result<FfiEntryDraft, FfiParseError> {
-    let uri_text = build_manual_otpauth_uri(
-        otp_type,
-        issuer.as_deref(),
-        &account,
-        &secret_base32,
-        algorithm,
-        digits,
-        period_secs,
-        counter,
-    );
-    let draft = uri::parse_otpauth(&uri_text)?;
-    Ok(draft.into())
+    // NOTE ON THE DOC COMMENT ABOVE: it is deliberately left exactly as it
+    // was. UniFFI folds an exported item's doc comment into that item's API
+    // checksum, which the generated Swift and Kotlin bindings verify when
+    // the library loads — editing it means regenerating and recommitting
+    // both bindings, or the apps fail at start-up with a checksum mismatch
+    // (see the note at the top of `vault_handle.rs`). What this function
+    // guarantees is therefore written here instead.
+    //
+    // The issuer and account come back exactly as they were passed in —
+    // every character, surrounding spaces included. The one exception is an
+    // issuer that is empty or only whitespace, which is "no issuer"
+    // (`None`). An account that is empty or only whitespace is rejected with
+    // `FfiParseError::MissingLabel`, the same answer a link with no label
+    // gets.
+    //
+    // Until 2026-12-11 the two names were joined into an `issuer:account`
+    // label and read back out of it, which moved text from one field to the
+    // other whenever the issuer contained a colon (issuer `Foo: Bar`,
+    // account `carol` was stored as account `Bar:carol`). They no longer
+    // pass through a link at all: only the secret, algorithm, digits and
+    // period/counter go into the synthetic URI the doc comment describes.
+    if account.trim().is_empty() {
+        return Err(FfiParseError::MissingLabel);
+    }
+
+    let uri_text = build_manual_otpauth_uri(otp_type, &secret_base32, algorithm, digits, period_secs, counter);
+    let mut draft: FfiEntryDraft = uri::parse_otpauth(&uri_text)?.into();
+
+    // The names never went into `uri_text`; put the caller's own in place
+    // of the placeholder label the parser read back.
+    draft.issuer = issuer.filter(|issuer| !issuer.trim().is_empty());
+    draft.account = account;
+    Ok(draft)
 }
 
-#[allow(clippy::too_many_arguments)] // mirrors validate_manual_entry's own argument list
+/// The synthetic link [`validate_manual_entry`] validates the typed secret
+/// and parameters through. It carries no issuer and no account — only
+/// [`MANUAL_PLACEHOLDER_LABEL`] where a label has to be.
 fn build_manual_otpauth_uri(
     otp_type: FfiOtpType,
-    issuer: Option<&str>,
-    account: &str,
     secret_base32: &str,
     algorithm: FfiAlgorithm,
     digits: u32,
@@ -324,21 +345,9 @@ fn build_manual_otpauth_uri(
         FfiOtpType::Totp => "totp",
         FfiOtpType::Hotp => "hotp",
     };
-    let label = match issuer {
-        Some(i) if !i.is_empty() => format!("{i}:{account}"),
-        _ => account.to_string(),
-    };
-    let encoded_label = utf8_percent_encode(&label, MANUAL_ENCODE_SET).to_string();
     let encoded_secret = utf8_percent_encode(secret_base32, MANUAL_ENCODE_SET).to_string();
 
-    let mut out = format!("otpauth://{host}/{encoded_label}?secret={encoded_secret}");
-
-    if let Some(i) = issuer {
-        if !i.is_empty() {
-            let encoded_issuer = utf8_percent_encode(i, MANUAL_ENCODE_SET).to_string();
-            out.push_str(&format!("&issuer={encoded_issuer}"));
-        }
-    }
+    let mut out = format!("otpauth://{host}/{MANUAL_PLACEHOLDER_LABEL}?secret={encoded_secret}");
 
     let algorithm_str = match algorithm {
         FfiAlgorithm::Sha1 => "SHA1",
@@ -566,5 +575,95 @@ mod tests {
         .unwrap();
         assert_eq!(draft.issuer, Some("Issuer & Co".to_string()));
         assert_eq!(draft.account, "alice+test@example.com");
+    }
+
+    // ---- Review fixes of 2026-12-11: names are stored as typed ----------
+
+    fn manual(issuer: Option<&str>, account: &str) -> Result<FfiEntryDraft, FfiParseError> {
+        validate_manual_entry(
+            FfiOtpType::Totp,
+            issuer.map(str::to_string),
+            account.to_string(),
+            "jbsw y3dp ehpk 3pxp".to_string(),
+            FfiAlgorithm::Sha256,
+            8,
+            Some(60),
+            None,
+        )
+    }
+
+    #[test]
+    fn validate_manual_entry_returns_the_issuer_and_account_exactly_as_typed() {
+        let cases: &[(Option<&str>, &str)] = &[
+            // Reproduced on 2026-12-11: stored as account "Bar:carol".
+            (Some("Foo: Bar"), "carol"),
+            (Some("AT&T"), "alice@example.com"),
+            (Some("Disney+"), "bob@example.com"),
+            (Some("Acme"), "50%25 off"),
+            (None, "team:alice"),
+            (Some("X&secret=AAAAAAAAAAAAAAAA"), "eve"),
+            (Some("Rate=100%"), "frank"),
+            (Some("a:b:c"), ":d:"),
+            (Some("Acme"), "Acme:alice"),
+            (Some("Ünïcödé — 株式会社"), "ユーザー@例え.jp 🔐"),
+            (Some("  padded  "), "  spaced out  "),
+            (None, "what?#frag/path&x=y"),
+            (None, "."),
+            (None, ".."),
+        ];
+        for (issuer, account) in cases {
+            let draft = manual(*issuer, account).unwrap_or_else(|e| panic!("{issuer:?}/{account:?}: {e}"));
+            assert_eq!(draft.issuer.as_deref(), *issuer, "issuer for {issuer:?}/{account:?}");
+            assert_eq!(draft.account, *account, "account for {issuer:?}/{account:?}");
+            // And the rest still came through the one validation path.
+            assert_eq!(draft.secret_base32, "JBSWY3DPEHPK3PXP");
+            assert_eq!(draft.algorithm, FfiAlgorithm::Sha256);
+            assert_eq!(draft.digits, 8);
+            assert_eq!(draft.period_secs, Some(60));
+        }
+    }
+
+    #[test]
+    fn validate_manual_entry_treats_a_blank_issuer_as_none_and_rejects_a_blank_account() {
+        for blank in ["", " ", " \t\u{a0}"] {
+            assert_eq!(manual(Some(blank), "alice").unwrap().issuer, None, "issuer {blank:?}");
+            assert_eq!(manual(Some("Acme"), blank), Err(FfiParseError::MissingLabel), "account {blank:?}");
+            assert_eq!(manual(None, blank), Err(FfiParseError::MissingLabel), "account {blank:?}");
+        }
+    }
+
+    #[test]
+    fn validate_manual_entry_cannot_have_parameters_smuggled_in_through_the_secret_field() {
+        // Whatever is typed into the secret field is one secret, not link
+        // syntax: none of these may come back as a valid entry with eight
+        // digits, another algorithm or a second secret.
+        for typed in [
+            "JBSWY3DPEHPK3PXP&digits=8",
+            "JBSWY3DPEHPK3PXP&secret=KRSXG5CTMVRXEZLU",
+            "JBSWY3DPEHPK3PXP#",
+            "JBSWY3DPEHPK3PXP%26digits%3D8",
+            "JBSWY3DPEHPK3PXP+",
+        ] {
+            let result = validate_manual_entry(
+                FfiOtpType::Totp,
+                None,
+                "alice".to_string(),
+                typed.to_string(),
+                FfiAlgorithm::Sha1,
+                6,
+                Some(30),
+                None,
+            );
+            assert!(matches!(result, Err(FfiParseError::InvalidSecret(_))), "{typed}: {result:?}");
+        }
+    }
+
+    #[test]
+    fn parse_otpauth_rejects_a_link_that_names_the_secret_twice() {
+        let err = parse_otpauth(
+            "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&secret=KRSXG5CTMVRXEZLU".to_string(),
+        )
+        .unwrap_err();
+        assert_eq!(err, FfiParseError::Malformed("the \"secret\" parameter appears more than once".to_string()));
     }
 }

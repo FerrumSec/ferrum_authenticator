@@ -57,7 +57,7 @@
 use serde_json::Value as JsonValue;
 use uuid::Uuid;
 
-use crate::ImportWarning;
+use crate::{ImportLimit, ImportWarning};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ProtonError {
@@ -67,6 +67,14 @@ pub enum ProtonError {
     UnsupportedVersion(u64),
     #[error("this export is password-protected — use Proton Authenticator's own export-without-password option")]
     PasswordProtected,
+}
+
+/// A file over one of the limits every import is held to is refused whole,
+/// with that limit's fixed message.
+impl From<ImportLimit> for ProtonError {
+    fn from(limit: ImportLimit) -> Self {
+        ProtonError::Malformed(limit.to_string())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -133,8 +141,12 @@ fn build_entry(entry_val: &JsonValue, unix_time: i64) -> Result<vault::Entry, St
     })
 }
 
-/// Parses `text` as a Proton Authenticator JSON export. Never panics.
+/// Parses `text` as a Proton Authenticator JSON export. Never panics. A file
+/// over the import limits is refused whole ([`ImportLimit`]: its size is
+/// checked before it is parsed, its counts as its entries are read).
 pub fn parse_proton_export(text: &str, unix_time: i64) -> Result<ProtonBatch, ProtonError> {
+    ImportLimit::check_size(text.len())?;
+
     let root: JsonValue = serde_json::from_str(text).map_err(|e| ProtonError::Malformed(e.to_string()))?;
     let obj = root
         .as_object()
@@ -168,8 +180,14 @@ pub fn parse_proton_export(text: &str, unix_time: i64) -> Result<ProtonBatch, Pr
     for (idx, entry_val) in entries_arr.iter().enumerate() {
         let context = format!("entry {idx}");
         match build_entry(entry_val, unix_time) {
-            Ok(entry) => entries.push(entry),
-            Err(reason) => skipped.push(ImportWarning { context, reason }),
+            Ok(entry) => {
+                ImportLimit::room_for_account(entries.len())?;
+                entries.push(entry);
+            }
+            Err(reason) => {
+                ImportLimit::room_for_unusable(skipped.len())?;
+                skipped.push(ImportWarning { context, reason });
+            }
         }
     }
 

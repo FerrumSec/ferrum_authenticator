@@ -54,9 +54,76 @@ pub use aegis::{parse_aegis_export, AegisBatch, AegisError};
 pub use cxf::{parse_cxf, write_cxf, CxfBatch, CxfError, CxfExport};
 pub use ente::{parse_ente_export, EnteBatch, EnteError};
 pub use google_migration::{parse_migration_uri, GoogleMigrationBatch, GoogleMigrationError};
-pub use plain_list::{parse_plain_otpauth_list, BadLine, PlainListBatch};
+pub use plain_list::{parse_plain_otpauth_list, BadLine, PlainListBatch, PlainListError};
 pub use proton::{parse_proton_export, ProtonBatch, ProtonError};
 pub use twofas::{parse_twofas_export, TwoFasBatch, TwoFasError};
+
+/// The limits every importer here holds its input to — the same two
+/// numbers `vault::open_vault_with_passphrase` applies to a `.ferrumvault`
+/// file, so "an import" means one thing across the core (owner's decision,
+/// 2026-12-11): at most 8 MiB of input, yielding at most 5,000 accounts.
+pub use vault::{MAX_IMPORT_BYTES, MAX_IMPORT_ENTRIES};
+
+/// Why an importer refused its input outright. Every importer checks these
+/// itself, so they hold for any caller (the `ffi` crate, a fuzz target, a
+/// test) rather than depending on one of them remembering to.
+///
+/// - The **size** is checked before the input is parsed at all.
+/// - The **counts** are checked as records are read, so an importer stops
+///   at the first record past a limit instead of building a result it is
+///   about to throw away — and always before anything is handed back to be
+///   merged into a vault.
+///
+/// `TooManyUnusable` bounds the other list an importer returns — bad lines,
+/// skipped records — to the same number as the accounts. Without it the
+/// account limit alone would not bound the result: 8 MiB of two-character
+/// lines is four million bad-line records, each with its reason text.
+///
+/// The messages are fixed text. Nothing from the input is ever quoted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ImportLimit {
+    /// More than [`MAX_IMPORT_BYTES`] of input.
+    #[error("{}", vault::IMPORT_TOO_LARGE)]
+    TooLarge,
+    /// More than [`MAX_IMPORT_ENTRIES`] accounts.
+    #[error("{}", vault::IMPORT_TOO_MANY_ENTRIES)]
+    TooManyAccounts,
+    /// More than [`MAX_IMPORT_ENTRIES`] lines or records that could not be
+    /// turned into an account.
+    #[error("the import holds more than 5,000 lines or records that could not be used")]
+    TooManyUnusable,
+}
+
+impl ImportLimit {
+    /// The first thing every importer does with its input.
+    pub(crate) fn check_size(input_len: usize) -> Result<(), ImportLimit> {
+        if input_len > MAX_IMPORT_BYTES {
+            Err(ImportLimit::TooLarge)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Called before an importer keeps one more account: `kept` is how many
+    /// it holds already.
+    pub(crate) fn room_for_account(kept: usize) -> Result<(), ImportLimit> {
+        if kept >= MAX_IMPORT_ENTRIES {
+            Err(ImportLimit::TooManyAccounts)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Called before an importer keeps one more bad line or skipped
+    /// record: `kept` is how many it holds already.
+    pub(crate) fn room_for_unusable(kept: usize) -> Result<(), ImportLimit> {
+        if kept >= MAX_IMPORT_ENTRIES {
+            Err(ImportLimit::TooManyUnusable)
+        } else {
+            Ok(())
+        }
+    }
+}
 
 /// One record (an entry, a credential, a service — whatever the source
 /// format calls it) that didn't become a [`vault::Entry`], with enough

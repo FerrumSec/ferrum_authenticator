@@ -13,12 +13,16 @@ change to this format after this sprint needs an explicit, deliberate
 decision — see the PRD's invariant I9 ("old files stay readable") and risk R8
 ("the vault format is frozen with a mistake in it").
 
-**Recorded decisions since the freeze.** One, dated 2026-12-11: an export's
-payload is encrypted under a random key generated for that export, and its
-`passphrase` slot wraps that key — no longer the on-device vault key. This is
-a writer-side change only: the file's shape, every field in it, and what a
-reader does are unchanged, and files written before it still open. §10 holds
-the full record; the format is still frozen.
+**Recorded decisions since the freeze.** Two, both dated 2026-12-11.
+(1) An export's payload is encrypted under a random key generated for that
+export, and its `passphrase` slot wraps that key — no longer the on-device
+vault key. This is a writer-side change only: the file's shape, every field
+in it, and what a reader does are unchanged, and files written before it
+still open. (2) A reader bounds what an export file can make it do: the file
+is at most 8 MiB, holds at most 5,000 entries, and its passphrase slot's
+Argon2id parameters are at most 256 MiB, 10 passes and 16 lanes. This is a
+reader-side change only: nothing about what is written changes. §10 holds
+the full record of both; the format is still frozen.
 
 ## 1. Scope: one format, three jobs
 
@@ -165,9 +169,9 @@ handled safely.
 | --- | --- | --- |
 | `type` | string | Always `"passphrase"` for this slot type. |
 | `kdf` | string | Always `"argon2id"` in this version — the only key derivation function this codebase implements (invariant I4). |
-| `m_kib` | integer | Argon2id memory cost, in kibibytes. This version writes `65536` (64 MiB, RFC 9106's memory-constrained profile). Stored per-slot (not implied by the code) so a later release can raise it without invalidating files sealed under the current value — a reader uses whatever this field says, not a hardcoded constant, when deriving the unwrapping key. |
-| `t` | integer | Argon2id iteration count ("time cost"). This version writes `3`. |
-| `p` | integer | Argon2id parallelism ("lanes"). This version writes `4`. |
+| `m_kib` | integer | Argon2id memory cost, in kibibytes. This version writes `65536` (64 MiB, RFC 9106's memory-constrained profile). Stored per-slot (not implied by the code) so a later release can raise it without invalidating files sealed under the current value — a reader uses what this field says, not a hardcoded constant, when deriving the unwrapping key, up to a ceiling of `262144` (256 MiB) above which it refuses the file (§5, §10). |
+| `t` | integer | Argon2id iteration count ("time cost"). This version writes `3`. A reader accepts up to `10`. |
+| `p` | integer | Argon2id parallelism ("lanes"). This version writes `4`. A reader accepts up to `16`. |
 | `salt` | string | Base64 encoding of 16 raw salt bytes, freshly generated for *every* export — never reused, never derived from anything predictable. |
 | `wrapped_key` | string | Base64 encoding of this file's wrapped payload key (§1, §5), computed as described below. For an export that is the key generated for that export, not the on-device vault key. |
 
@@ -193,7 +197,9 @@ the fields in the table above — no extra `nonce` key needed — while still
 giving the key-wrap step its own fresh nonce, independent of the payload's
 nonce.
 
-To unwrap: base64-decode `salt` and `wrapped_key`; split `wrapped_key` into
+To unwrap: check `m_kib`/`t`/`p` against the reader's limits (§5) and
+refuse the file, without deriving anything, if any of them is zero or above
+its ceiling; base64-decode `salt` and `wrapped_key`; split `wrapped_key` into
 its first 24 bytes (the nonce) and the rest (the ciphertext); derive the
 32-byte unwrapping key via Argon2id with the passphrase and this slot's own
 `salt`/`m_kib`/`t`/`p`; XChaCha20-Poly1305-open the ciphertext with that key,
@@ -244,7 +250,7 @@ slot object generically (`type` plus a map of everything else) so that:
 | --- | --- |
 | AEAD cipher | XChaCha20-Poly1305 (the extended-nonce variant of RFC 8439/ChaCha20-Poly1305; no authoritative RFC number exists for the "X" extension itself, but it has "rough consensus and running code" per libsodium, WireGuard, and multiple interoperable implementations — see the `chacha20poly1305` crate's own documentation). |
 | Nonce length | 24 bytes, generated fresh (OS CSPRNG) for every seal of the payload. Nonce reuse under the same key is never acceptable and this crate never does it — every write gets its own `rand_core::OsRng`-sourced nonce. |
-| Key derivation (passphrase slots only) | Argon2id, RFC 9106's memory-constrained profile: 64 MiB (`m_kib = 65536`), 3 passes (`t = 3`), 4 lanes (`p = 4`), 32-byte output. These are the only parameters this version's *writer* ever uses; a *reader* always uses whatever `m_kib`/`t`/`p` are recorded in the slot being unwrapped, so a future release can raise these parameters without invalidating files sealed under today's values. |
+| Key derivation (passphrase slots only) | Argon2id, RFC 9106's memory-constrained profile: 64 MiB (`m_kib = 65536`), 3 passes (`t = 3`), 4 lanes (`p = 4`), 32-byte output. These are the only parameters this version's *writer* ever uses. A *reader* uses the `m_kib`/`t`/`p` recorded in the slot being unwrapped — so a future release can raise these parameters without invalidating files sealed under today's values — **up to a ceiling of 256 MiB (`m_kib` ≤ 262144), 10 passes (`t` ≤ 10) and 16 lanes (`p` ≤ 16)**. A slot with any of the three above its ceiling, or zero, is refused (`VaultError::Kdf`, not `WrongPassphrase`) before any memory is allocated or any pass is run: these parameters are read from the file before anything in it has been authenticated (the key they derive is what authenticates the rest), so they cannot be allowed to ask for unbounded work. Decided 2026-12-11; see §10. |
 | Vault key (the on-device file's payload key) | 256 bits (32 bytes) of OS CSPRNG output, generated once per vault **by the shell** (not by this crate) and never derived from anything else. The shell stores it only as a copy wrapped under a hardware-bound key (a Secure Enclave key on iOS, an Android Keystore key on Android) — that wrapped copy is a platform-specific blob outside this format — and hands the raw key to this crate for each on-device seal/open. It is never written into a vault-format file: not the on-device file (which has no slots) and, since 2026-12-11, not an export either (§10). |
 | Export key (an export's payload key) | 256 bits (32 bytes), generated from the OS CSPRNG (`crypto::VaultKey::generate`) **fresh for every export**, inside `vault::seal_vault_for_export`, and wiped as soon as that export is sealed. The export's payload is encrypted under it, and the export's one `passphrase` slot wraps it under a passphrase-derived key (§4a). It is unrelated to the on-device vault key and to every other export's key, so two exports of the same vault share no key, and recovering one export's key opens only that export. The passphrase never becomes the payload key itself. |
 | Salt (passphrase slots only) | 16 bytes, generated fresh (OS CSPRNG) for every export. Never reused across exports, even of the same vault. |
@@ -416,3 +422,72 @@ down here so that a change to this document is never a silent edit.
   unchanged. The decision is not retroactive: an export written by an
   earlier build still holds the vault key of the device that wrote it,
   wrapped under that export's passphrase.
+
+### 2026-12-11 — a reader bounds what an export file can make it do
+
+- **Before.** A reader used whatever `m_kib`/`t`/`p` a passphrase slot
+  recorded, read a file of any size, and returned any number of entries.
+  The slot's parameters are used *before* anything in the file has been
+  authenticated — the key they derive is what authenticates the rest — so a
+  file needed no secret at all to demand unbounded work. Measured in the
+  code review of 2026-12-11, on the code as it then stood: a 419-byte file
+  whose slot asked for `m_kib = 1048576` made the reader allocate 1.07 GB,
+  `2097152` made it allocate 2.15 GB, and `t = 300` kept it busy for
+  12.7 s, each before the passphrase was found to be wrong — against 68 MB
+  and 155 ms at the parameters in §5.
+- **Now.** Reading an export — opening a file with a passphrase
+  (`vault::open_vault_with_passphrase`) — has three limits, each enforced
+  before the work it protects:
+  1. **Size.** The file is at most **8 MiB** (8,388,608 bytes). Checked
+     before the file is parsed. Over it: `VaultError::Malformed`.
+  2. **Argon2id parameters.** `m_kib` is at most **262144** (256 MiB) and
+     `t` at most **10**; `p` is at most **16**; none of the three is zero.
+     Checked before any memory is allocated or any pass is run
+     (`crypto::Argon2Params::check_limits`, called by `crypto::derive_key`).
+     Outside them: `VaultError::Kdf` — deliberately not `WrongPassphrase`,
+     since no passphrase would open such a file here. This applies to the
+     first well-formed `passphrase` slot (§4b); the reader does not go on to
+     try another slot.
+  3. **Entries.** The decrypted payload holds at most **5,000** entries,
+     tombstones included. Checked before the entries are returned, and so
+     before anything is merged into a vault. Over it:
+     `VaultError::Malformed`.
+
+  Every one of these refusals carries a fixed text that quotes nothing from
+  the file.
+- **Who decided what.** The size limit, the entry limit and the ceilings on
+  `m_kib` and `t` are the project owner's decision. The ceiling of 16 on
+  `p`, and refusing a zero in any of the three, were chosen while that
+  decision was being implemented, to complete it (it named no value for
+  lanes); they are recorded here as exactly that, and are the owner's to
+  revise.
+- **What did not change.** What is written: the writer still uses 64 MiB,
+  3 passes and 4 lanes (§5) and nothing else, the file's shape and every
+  field in §2–§4 are as they were, and `version` stays `1`. Every file this
+  format's writer has produced with those parameters opens as before; the
+  golden export fixture
+  (`core/vault/tests/fixtures/s5_export_sample.ferrumvault`) is unchanged.
+  There is still no *floor*: a slot recording weaker parameters than §5's
+  is opened, as before — weak parameters are a weakness of the file's
+  writer, not a way to exhaust its reader.
+- **The on-device file is not subject to the size or entry limits.** It has
+  no passphrase slot, so the Argon2id ceiling never applies to it, and
+  `vault::open_vault` does not check its size or count its entries: the
+  vault on the device is the user's only copy of their own data and is
+  never refused for having grown.
+- **What the ceiling means for later versions.** §5 stores the parameters
+  in the slot so that they can rise. They can now rise only as far as the
+  ceiling — four times today's memory, just over three times today's
+  passes — and still be read by this version. A later version that needs
+  more must ship a reader with a higher ceiling first, or accept that
+  builds older than it refuse its exports.
+- **Known gap: the writer does not enforce the reader's size and entry
+  limits.** Nothing stops a vault growing past 5,000 entries (tombstones
+  are entries, are exported, and are not yet purged), and an export of such
+  a vault — or one that seals to more than 8 MiB — is written without
+  complaint and then refused when it is imported. No realistic vault is
+  near either number, but as it stands the first sign would be a backup
+  that cannot be restored. Recorded here deliberately, not decided.
+- **Other import formats.** The same size limit and the same limit on
+  accounts apply to every third-party format the app imports (the `import`
+  crate). Those are not this format and are not specified here.

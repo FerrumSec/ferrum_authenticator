@@ -13,7 +13,11 @@
 //!
 //! - Argon2id at 64 MiB / 3 passes / 4 lanes — RFC 9106's memory-constrained
 //!   profile — via the RustCrypto `argon2` crate. No other KDF, no tunable
-//!   parameter exposed to callers beyond what's already fixed here.
+//!   parameter exposed to callers beyond what's already fixed here. Those
+//!   are the parameters this crate *writes*; when it *reads* a passphrase
+//!   slot it uses the parameters the file recorded, and refuses any above
+//!   256 MiB, 10 passes or 16 lanes before allocating anything
+//!   ([`Argon2Params::check_limits`]).
 //! - XChaCha20-Poly1305 via the RustCrypto `chacha20poly1305` crate. No
 //!   other AEAD, no custom cipher construction.
 //! - Randomness (salts, nonces, the vault key itself) comes from the `rand`
@@ -55,6 +59,20 @@ pub const ARGON2ID_T_COST: u32 = 3;
 /// Argon2id degree of parallelism ("lanes").
 pub const ARGON2ID_P_COST: u32 = 4;
 
+/// The most Argon2id memory, in kibibytes, this build will ever spend on a
+/// derivation: 256 MiB. See [`Argon2Params::check_limits`].
+pub const ARGON2ID_MAX_M_KIB: u32 = 256 * 1024;
+/// The most Argon2id passes this build will ever run.
+pub const ARGON2ID_MAX_T_COST: u32 = 10;
+/// The most Argon2id lanes this build will ever use.
+pub const ARGON2ID_MAX_P_COST: u32 = 16;
+
+/// The one message for Argon2id parameters outside
+/// [`Argon2Params::check_limits`]. Fixed text: it names no value from the
+/// file being read.
+pub const KDF_PARAMS_REFUSED: &str =
+    "the Argon2id parameters are outside the limits this app accepts (at most 256 MiB, 10 passes, 16 lanes; none zero)";
+
 /// Recommended salt length for [`derive_key`] and passphrase wrapping.
 pub const SALT_LEN: usize = 16;
 /// XChaCha20-Poly1305's extended nonce length.
@@ -95,13 +113,46 @@ pub struct Argon2Params {
 impl Argon2Params {
     /// The one set of parameters this version of Ferrum Authenticator
     /// writes: 64 MiB, 3 passes, 4 lanes (RFC 9106 memory-constrained
-    /// profile). Reading code must still accept whatever parameters an
-    /// older or newer file recorded — this constant is for writing only.
+    /// profile). Reading code accepts whatever parameters a file recorded,
+    /// up to the ceiling in [`Self::check_limits`] — this constant is for
+    /// writing only.
     pub const STANDARD: Argon2Params = Argon2Params {
         m_kib: ARGON2ID_M_KIB,
         t_cost: ARGON2ID_T_COST,
         p_cost: ARGON2ID_P_COST,
     };
+
+    /// Refuses parameters this build will not derive a key with: memory
+    /// above [`ARGON2ID_MAX_M_KIB`] (256 MiB), more than
+    /// [`ARGON2ID_MAX_T_COST`] (10) passes, more than
+    /// [`ARGON2ID_MAX_P_COST`] (16) lanes, or a zero anywhere (`FORMAT.md`
+    /// §10, 2026-12-11).
+    ///
+    /// A passphrase slot's parameters come out of the file being imported,
+    /// and nothing authenticates them before they are used — the key they
+    /// derive is what authenticates everything else. Without a ceiling a
+    /// 419-byte file asking for `m_kib = 1048576` made this crate fill a
+    /// gigabyte of memory, and one asking for `t = 300` kept it busy for
+    /// twelve seconds, before the passphrase was even found to be wrong.
+    ///
+    /// [`derive_key`] calls this before it allocates anything, so no caller
+    /// can skip it. The ceiling is well above what this version writes
+    /// ([`Self::STANDARD`]), leaving room for a later version to raise its
+    /// own parameters and still be readable here.
+    ///
+    /// There is deliberately no *floor* beyond "not zero": parameters weaker
+    /// than the standard ones are a weakness of whoever wrote the file, not
+    /// a way to exhaust the device reading it.
+    pub fn check_limits(&self) -> Result<(), CryptoError> {
+        let within = (1..=ARGON2ID_MAX_M_KIB).contains(&self.m_kib)
+            && (1..=ARGON2ID_MAX_T_COST).contains(&self.t_cost)
+            && (1..=ARGON2ID_MAX_P_COST).contains(&self.p_cost);
+        if within {
+            Ok(())
+        } else {
+            Err(CryptoError::Kdf(KDF_PARAMS_REFUSED.to_string()))
+        }
+    }
 }
 
 impl Default for Argon2Params {
@@ -187,11 +238,18 @@ pub fn random_nonce() -> [u8; NONCE_LEN] {
 /// Derives a 256-bit key from `passphrase` and `salt` using Argon2id at
 /// `params`. This is the only KDF this crate exposes — no "fast" or
 /// "custom parameter" escape hatch (invariant I4).
+///
+/// Parameters outside [`Argon2Params::check_limits`] are refused with
+/// [`CryptoError::Kdf`] carrying [`KDF_PARAMS_REFUSED`] **before any memory
+/// is allocated or any pass is run** — this is the single place every
+/// derivation in the core goes through, so it is where the ceiling lives.
 pub fn derive_key(
     passphrase: &str,
     salt: &[u8],
     params: Argon2Params,
 ) -> Result<DerivedKey, CryptoError> {
+    params.check_limits()?;
+
     let argon2_params = Argon2RawParams::new(params.m_kib, params.t_cost, params.p_cost, Some(KEY_LEN))
         .map_err(|e| CryptoError::Kdf(e.to_string()))?;
     let argon2 = Argon2::new(Argon2Algorithm::Argon2id, Argon2Version::V0x13, argon2_params);
@@ -291,10 +349,21 @@ pub fn wrap_key_with_passphrase_params(
 /// Unwraps a [`PassphraseSlot`] back into a [`VaultKey`] using `passphrase`.
 /// Fails closed on a wrong passphrase, a tampered slot, or a malformed
 /// `wrapped_key` — never returns a wrong-but-plausible key.
+///
+/// `slot.params` is whatever the file being read recorded. Parameters
+/// outside [`Argon2Params::check_limits`] are refused first, before
+/// anything else about the slot is looked at, with [`CryptoError::Kdf`] — a
+/// different error from the [`CryptoError::Open`] a wrong passphrase gets —
+/// and nothing is derived.
 pub fn unwrap_key_from_passphrase(
     slot: &PassphraseSlot,
     passphrase: &str,
 ) -> Result<VaultKey, CryptoError> {
+    // `derive_key` below makes this same check and is what guarantees no
+    // derivation runs past the ceiling; doing it here as well only makes
+    // the answer for such a slot the same whatever else is wrong with it.
+    slot.params.check_limits()?;
+
     if slot.wrapped_key.len() < NONCE_LEN + KEY_LEN + TAG_LEN {
         return Err(CryptoError::InvalidWrappedKeyLength);
     }
@@ -606,6 +675,142 @@ mod tests {
         assert_eq!(
             unwrap_key_from_passphrase(&slot, "anything"),
             Err(CryptoError::InvalidWrappedKeyLength)
+        );
+    }
+
+    // ---- The ceiling on Argon2id parameters read from a file -------------
+    // (FORMAT.md §10, 2026-12-11: at most 256 MiB, 10 passes, 16 lanes)
+
+    fn params(m_kib: u32, t_cost: u32, p_cost: u32) -> Argon2Params {
+        Argon2Params { m_kib, t_cost, p_cost }
+    }
+
+    fn refused() -> CryptoError {
+        CryptoError::Kdf(KDF_PARAMS_REFUSED.to_string())
+    }
+
+    #[test]
+    fn the_limits_are_the_ones_that_were_decided() {
+        assert_eq!(ARGON2ID_MAX_M_KIB, 262_144, "256 MiB");
+        assert_eq!(ARGON2ID_MAX_T_COST, 10);
+        assert_eq!(ARGON2ID_MAX_P_COST, 16);
+    }
+
+    #[test]
+    fn check_limits_accepts_everything_up_to_the_ceiling_and_nothing_past_it() {
+        // What this version writes, and the ceiling itself, on every axis
+        // at once.
+        assert_eq!(Argon2Params::STANDARD.check_limits(), Ok(()));
+        assert_eq!(params(262_144, 10, 16).check_limits(), Ok(()));
+        assert_eq!(params(1, 1, 1).check_limits(), Ok(()), "there is no floor other than zero");
+
+        // One past the ceiling on each axis, the others at the standard
+        // values.
+        assert_eq!(params(262_145, 3, 4).check_limits(), Err(refused()));
+        assert_eq!(params(65_536, 11, 4).check_limits(), Err(refused()));
+        assert_eq!(params(65_536, 3, 17).check_limits(), Err(refused()));
+
+        // Zero on each axis.
+        assert_eq!(params(0, 3, 4).check_limits(), Err(refused()));
+        assert_eq!(params(65_536, 0, 4).check_limits(), Err(refused()));
+        assert_eq!(params(65_536, 3, 0).check_limits(), Err(refused()));
+
+        // The values the review reproduced with, and the largest a slot can
+        // name at all.
+        assert_eq!(params(1_048_576, 3, 4).check_limits(), Err(refused()));
+        assert_eq!(params(2_097_152, 3, 4).check_limits(), Err(refused()));
+        assert_eq!(params(65_536, 300, 4).check_limits(), Err(refused()));
+        assert_eq!(params(u32::MAX, u32::MAX, u32::MAX).check_limits(), Err(refused()));
+    }
+
+    #[test]
+    fn the_refusal_text_is_fixed_and_names_no_value_from_the_file() {
+        let text = params(1_048_576, 300, 77).check_limits().unwrap_err().to_string();
+        assert_eq!(text, format!("key derivation failed: {KDF_PARAMS_REFUSED}"));
+        for from_the_file in ["1048576", "300", "77"] {
+            assert!(!text.contains(from_the_file), "{text}");
+        }
+    }
+
+    #[test]
+    fn derive_key_derives_at_each_ceiling_and_refuses_one_past_it() {
+        let salt = [7u8; SALT_LEN];
+
+        // Exactly at the ceiling on one axis at a time (the other two as
+        // small as Argon2 allows, to keep the test quick): a key comes back.
+        // Memory must be at least 8 KiB per lane, hence 128 KiB for 16.
+        for at_the_limit in [params(262_144, 1, 1), params(8, 10, 1), params(128, 1, 16)] {
+            assert!(
+                derive_key("correct horse battery staple", &salt, at_the_limit).is_ok(),
+                "{at_the_limit:?} is within the limits and must derive"
+            );
+        }
+
+        // One past it: refused, with the fixed message.
+        for past_the_limit in [params(262_145, 1, 1), params(8, 11, 1), params(136, 1, 17)] {
+            assert_eq!(
+                derive_key("correct horse battery staple", &salt, past_the_limit).err(),
+                Some(refused()),
+                "{past_the_limit:?} is past the limits"
+            );
+        }
+
+        // And zeros, which used to surface as whatever text `argon2` chose.
+        for zero in [params(0, 1, 1), params(8, 0, 1), params(8, 1, 0)] {
+            assert_eq!(derive_key("x", &salt, zero).err(), Some(refused()), "{zero:?}");
+        }
+    }
+
+    #[test]
+    fn unwrap_refuses_a_slot_with_oversized_parameters_without_deriving_anything() {
+        use std::time::{Duration, Instant};
+
+        // The file the review reproduced with: a well-formed slot, garbage
+        // salt and wrapped key (no secret is needed to build it), asking
+        // for a gigabyte. Before the ceiling this allocated the gigabyte
+        // and ran Argon2id over it before failing as a wrong passphrase.
+        let slot = PassphraseSlot {
+            params: params(1_048_576, 3, 4),
+            salt: [0u8; SALT_LEN],
+            wrapped_key: vec![0u8; NONCE_LEN + KEY_LEN + TAG_LEN],
+        };
+
+        let started = Instant::now();
+        let result = unwrap_key_from_passphrase(&slot, "whatever the user types");
+        let took = started.elapsed();
+
+        // The code path: `Kdf` with the fixed text can only come from the
+        // parameter check. Had the key been derived, the garbage wrapped
+        // key would have failed to authenticate — `CryptoError::Open`.
+        assert_eq!(result, Err(refused()));
+        // And the time: a refusal is a comparison of three integers; three
+        // passes over a gigabyte take seconds even in an optimized build.
+        assert!(took < Duration::from_secs(1), "refusing took {took:?} — was the key derived?");
+
+        // Refused parameters are the answer whatever else is wrong with the
+        // slot — here a wrapped key that is also too short.
+        let also_too_short = PassphraseSlot { wrapped_key: vec![0u8; 4], ..slot.clone() };
+        assert_eq!(unwrap_key_from_passphrase(&also_too_short, "whatever the user types"), Err(refused()));
+
+        // The same slot at the ceiling is derived (and then fails as a
+        // wrong passphrase, since the wrapped key is garbage).
+        let at_the_limit = PassphraseSlot { params: params(262_144, 1, 1), ..slot };
+        assert_eq!(unwrap_key_from_passphrase(&at_the_limit, "whatever the user types"), Err(CryptoError::Open));
+    }
+
+    #[test]
+    fn a_key_wrapped_at_the_ceiling_unwraps_and_one_wrapped_past_it_cannot_be_made() {
+        // The reader limit is a ceiling, not "only the standard values": a
+        // later version may write stronger parameters, and this one must
+        // still open the result.
+        let vault_key = VaultKey::generate();
+        let slot = wrap_key_with_passphrase_params(&vault_key, "a passphrase", params(128, 10, 16)).unwrap();
+        let unwrapped = unwrap_key_from_passphrase(&slot, "a passphrase").unwrap();
+        assert_eq!(vault_key.as_bytes(), unwrapped.as_bytes());
+
+        assert_eq!(
+            wrap_key_with_passphrase_params(&vault_key, "a passphrase", params(128, 11, 16)).err(),
+            Some(refused())
         );
     }
 }

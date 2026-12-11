@@ -32,7 +32,7 @@ use serde::Deserialize;
 use serde_json::Value as JsonValue;
 use uuid::Uuid;
 
-use crate::ImportWarning;
+use crate::{ImportLimit, ImportWarning};
 
 /// Everything that can go wrong turning a CXF export file into accounts.
 /// Every variant is a clean rejection of the *whole file* — malformed
@@ -42,6 +42,14 @@ use crate::ImportWarning;
 pub enum CxfError {
     #[error("not valid CXF JSON: {0}")]
     Malformed(String),
+}
+
+/// A file over one of the limits every import is held to is refused whole,
+/// with that limit's fixed message.
+impl From<ImportLimit> for CxfError {
+    fn from(limit: ImportLimit) -> Self {
+        CxfError::Malformed(limit.to_string())
+    }
 }
 
 /// The result of importing one CXF export file: every `totp` credential
@@ -165,8 +173,12 @@ fn build_totp_entry(cred: &JsonValue, item_title: &str, unix_time: i64) -> Resul
 
 /// Parses `text` as a CXF 1.0 export file. Never panics: every credential
 /// is handled defensively (a malformed one is skipped with a reason, never
-/// a crash), and the only whole-file rejection is invalid top-level JSON.
+/// a crash), and the only whole-file rejections are invalid top-level JSON
+/// and a file over the import limits ([`ImportLimit`]: its size is checked
+/// before it is parsed, its counts as its credentials are read).
 pub fn parse_cxf(text: &str, unix_time: i64) -> Result<CxfBatch, CxfError> {
+    ImportLimit::check_size(text.len())?;
+
     let header: CxfHeader = serde_json::from_str(text).map_err(|e| CxfError::Malformed(e.to_string()))?;
 
     let mut entries = Vec::new();
@@ -184,24 +196,23 @@ pub fn parse_cxf(text: &str, unix_time: i64) -> Result<CxfBatch, CxfError> {
                 };
 
                 let cred_type = cred.get("type").and_then(JsonValue::as_str);
-                match cred_type {
-                    Some("totp") => match build_totp_entry(cred, &item.title, unix_time) {
-                        Ok(entry) => entries.push(entry),
-                        Err(reason) => skipped.push(ImportWarning { context, reason }),
-                    },
-                    Some("hotp") => skipped.push(ImportWarning {
-                        context,
-                        reason: "CXF 1.0 has no HOTP credential type; this entry was skipped, not imported"
-                            .to_string(),
-                    }),
-                    Some(other) => skipped.push(ImportWarning {
-                        context,
-                        reason: format!("unsupported CXF credential type {other:?}"),
-                    }),
-                    None => skipped.push(ImportWarning {
-                        context,
-                        reason: "credential has no \"type\" field".to_string(),
-                    }),
+                let outcome = match cred_type {
+                    Some("totp") => build_totp_entry(cred, &item.title, unix_time),
+                    Some("hotp") => {
+                        Err("CXF 1.0 has no HOTP credential type; this entry was skipped, not imported".to_string())
+                    }
+                    Some(other) => Err(format!("unsupported CXF credential type {other:?}")),
+                    None => Err("credential has no \"type\" field".to_string()),
+                };
+                match outcome {
+                    Ok(entry) => {
+                        ImportLimit::room_for_account(entries.len())?;
+                        entries.push(entry);
+                    }
+                    Err(reason) => {
+                        ImportLimit::room_for_unusable(skipped.len())?;
+                        skipped.push(ImportWarning { context, reason });
+                    }
                 }
             }
         }

@@ -53,7 +53,7 @@
 use serde_json::Value as JsonValue;
 use uuid::Uuid;
 
-use crate::ImportWarning;
+use crate::{ImportLimit, ImportWarning};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TwoFasError {
@@ -61,6 +61,14 @@ pub enum TwoFasError {
     Malformed(String),
     #[error("this backup is encrypted — use 2FAS's own export-without-password option")]
     Encrypted,
+}
+
+/// A file over one of the limits every import is held to is refused whole,
+/// with that limit's fixed message.
+impl From<ImportLimit> for TwoFasError {
+    fn from(limit: ImportLimit) -> Self {
+        TwoFasError::Malformed(limit.to_string())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -249,8 +257,12 @@ fn build_entry(service_val: &JsonValue, unix_time: i64) -> Result<vault::Entry, 
     }
 }
 
-/// Parses `text` as a 2FAS plaintext backup file. Never panics.
+/// Parses `text` as a 2FAS plaintext backup file. Never panics. A file over
+/// the import limits is refused whole ([`ImportLimit`]: its size is checked
+/// before it is parsed, its counts as its services are read).
 pub fn parse_twofas_export(text: &str, unix_time: i64) -> Result<TwoFasBatch, TwoFasError> {
+    ImportLimit::check_size(text.len())?;
+
     let root: JsonValue = serde_json::from_str(text).map_err(|e| TwoFasError::Malformed(e.to_string()))?;
 
     if root.get("servicesEncrypted").is_some_and(|v| v.is_string()) {
@@ -269,8 +281,14 @@ pub fn parse_twofas_export(text: &str, unix_time: i64) -> Result<TwoFasBatch, Tw
         let name = service_val.get("name").and_then(JsonValue::as_str).unwrap_or("");
         let context = format!("service {idx} ({name:?})");
         match build_entry(service_val, unix_time) {
-            Ok(entry) => entries.push(entry),
-            Err(reason) => skipped.push(ImportWarning { context, reason }),
+            Ok(entry) => {
+                ImportLimit::room_for_account(entries.len())?;
+                entries.push(entry);
+            }
+            Err(reason) => {
+                ImportLimit::room_for_unusable(skipped.len())?;
+                skipped.push(ImportWarning { context, reason });
+            }
         }
     }
 

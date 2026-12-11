@@ -38,6 +38,42 @@ pub const CIPHER_NAME: &str = "xchacha20-poly1305";
 /// fields without bumping the whole file format.
 pub const PAYLOAD_SCHEMA: u32 = 1;
 
+// ---------------------------------------------------------------------
+// Limits on what an import will read (`FORMAT.md` §10, 2026-12-11)
+// ---------------------------------------------------------------------
+//
+// An imported file comes from outside the app and is read before anything
+// in it has been authenticated, so the work it can demand is bounded here.
+// These apply to *imports* — [`open_vault_with_passphrase`] in this crate
+// and every importer in the `import` crate, which uses these same two
+// constants. They do not apply to [`open_vault`]: the on-device vault is
+// the user's own data and is never refused for its size.
+//
+// The third limit of that decision, the ceiling on a passphrase slot's
+// Argon2id parameters, lives with the key derivation it protects:
+// `crypto::Argon2Params::check_limits`.
+
+/// The largest file an import reads, in bytes: 8 MiB. Checked before the
+/// file is parsed at all.
+pub const MAX_IMPORT_BYTES: usize = 8 * 1024 * 1024;
+
+/// The most accounts one import may yield. Checked before anything is
+/// merged into the vault. For a `.ferrumvault` file this counts every entry
+/// in the payload, tombstones included.
+pub const MAX_IMPORT_ENTRIES: usize = 5_000;
+
+/// The one message for an import over [`MAX_IMPORT_BYTES`]. Fixed text,
+/// like the two below: nothing from the file is ever quoted in it.
+pub const IMPORT_TOO_LARGE: &str = "the import is larger than the 8 MiB limit";
+
+/// The one message for an import over [`MAX_IMPORT_ENTRIES`].
+pub const IMPORT_TOO_MANY_ENTRIES: &str = "the import holds more than the limit of 5,000 accounts";
+
+/// The one message for a passphrase slot whose Argon2id parameters the
+/// `crypto` crate refuses to derive a key with.
+pub const IMPORT_KDF_PARAMS_REFUSED: &str =
+    "the file's passphrase slot asks for Argon2id parameters this app does not accept";
+
 /// Everything that can go wrong opening or sealing a vault file. Decryption
 /// failures are deliberately coarse (`Tampered`/`WrongPassphrase` never say
 /// *which* byte or field was wrong) — see `crypto::CryptoError` for why.
@@ -487,7 +523,34 @@ pub fn open_vault(bytes: &[u8], vault_key: &crypto::VaultKey) -> Result<Vec<Entr
 /// on a wrong passphrase or a tampered slot/payload — [`VaultError::WrongPassphrase`]
 /// covers both "wrong passphrase" and "export file is corrupted", since
 /// distinguishing them is itself information an attacker could use.
+///
+/// # Limits
+///
+/// An export file is untrusted input, and three limits bound what reading
+/// one can cost (`FORMAT.md` §10, 2026-12-11). Each is enforced before the
+/// work it protects, and each is reported with a fixed message:
+///
+/// 1. **Size, before parsing.** A file over [`MAX_IMPORT_BYTES`] (8 MiB) is
+///    [`VaultError::Malformed`] with [`IMPORT_TOO_LARGE`].
+/// 2. **Argon2id parameters, before deriving.** The slot's `m_kib`/`t`/`p`
+///    are used as recorded, up to a ceiling of 256 MiB, 10 passes and 16
+///    lanes (`crypto::Argon2Params::check_limits`); beyond it, or with a
+///    zero, the file is [`VaultError::Kdf`] with
+///    [`IMPORT_KDF_PARAMS_REFUSED`] and no memory is allocated and no pass
+///    run. That is deliberately not [`VaultError::WrongPassphrase`]: no
+///    passphrase would ever open such a file here.
+/// 3. **Entries, before returning** (and so before any merge). A payload
+///    with more than [`MAX_IMPORT_ENTRIES`] (5,000) entries, tombstones
+///    included, is [`VaultError::Malformed`] with
+///    [`IMPORT_TOO_MANY_ENTRIES`].
+///
+/// [`open_vault`] has none of these: it reads the on-device vault, which
+/// has no passphrase slot and is never refused for its size.
 pub fn open_vault_with_passphrase(bytes: &[u8], passphrase: &str) -> Result<Vec<Entry>, VaultError> {
+    if bytes.len() > MAX_IMPORT_BYTES {
+        return Err(VaultError::Malformed(IMPORT_TOO_LARGE.to_string()));
+    }
+
     let file: VaultFile = serde_json::from_slice(bytes)
         .map_err(|e| VaultError::Malformed(format!("not valid vault JSON: {e}")))?;
     validate_header(&file)?;
@@ -498,13 +561,23 @@ pub fn open_vault_with_passphrase(bytes: &[u8], passphrase: &str) -> Result<Vec<
         .find_map(Slot::as_passphrase)
         .ok_or(VaultError::NoPassphraseSlot)?;
 
-    let vault_key = crypto::unwrap_key_from_passphrase(&slot, passphrase)
-        .map_err(|_| VaultError::WrongPassphrase)?;
+    // `unwrap_key_from_passphrase` refuses out-of-range parameters itself,
+    // before it derives anything (`crypto::derive_key`); all this adds is
+    // the right name for that refusal.
+    let vault_key = crypto::unwrap_key_from_passphrase(&slot, passphrase).map_err(|e| match e {
+        crypto::CryptoError::Kdf(_) => VaultError::Kdf(IMPORT_KDF_PARAMS_REFUSED.to_string()),
+        _ => VaultError::WrongPassphrase,
+    })?;
 
-    decrypt_payload(&file, &vault_key).map_err(|e| match e {
+    let entries = decrypt_payload(&file, &vault_key).map_err(|e| match e {
         VaultError::Tampered => VaultError::WrongPassphrase,
         other => other,
-    })
+    })?;
+
+    if entries.len() > MAX_IMPORT_ENTRIES {
+        return Err(VaultError::Malformed(IMPORT_TOO_MANY_ENTRIES.to_string()));
+    }
+    Ok(entries)
 }
 
 // ---------------------------------------------------------------------
@@ -1273,5 +1346,205 @@ mod tests {
         assert!(merged.contains(&brand_new));
         assert!(merged.contains(&existing[0]));
         assert_eq!(merged.len(), 3);
+    }
+
+    // ---- Limits on what an import will read (FORMAT.md §10, 2026-12-11) --
+
+    /// Argon2id parameters that make a test export cheap to build and open.
+    /// Not what any real export is written with.
+    const FAST: crypto::Argon2Params = crypto::Argon2Params { m_kib: 8, t_cost: 1, p_cost: 1 };
+
+    const PASSPHRASE: &str = "correct horse battery staple";
+
+    /// A real export of `entries` under [`PASSPHRASE`] whose slot records
+    /// `params` instead of the standard ones `seal_vault_for_export` always
+    /// writes — what a later version with stronger parameters, or any other
+    /// writer of this format, could produce.
+    fn export_with_params(entries: &[Entry], params: crypto::Argon2Params) -> Vec<u8> {
+        let key = crypto::VaultKey::generate();
+        let wrapped = crypto::wrap_key_with_passphrase_params(&key, PASSPHRASE, params).unwrap();
+        seal_vault_with_slots(Uuid::new_v4(), entries, &key, vec![Slot::from_passphrase(&wrapped)]).unwrap()
+    }
+
+    /// The file the 2026-12-11 review reproduced with: a well-formed
+    /// passphrase slot that merely *claims* `m_kib`/`t`/`p`, over a garbage
+    /// salt and wrapped key. Building it needs no secret and no derivation,
+    /// which is the point — anyone can make one.
+    fn export_claiming(m_kib: u64, t: u64, p: u64) -> Vec<u8> {
+        let mut fields = BTreeMap::new();
+        fields.insert("kdf".to_string(), JsonValue::from("argon2id"));
+        fields.insert("m_kib".to_string(), JsonValue::from(m_kib));
+        fields.insert("t".to_string(), JsonValue::from(t));
+        fields.insert("p".to_string(), JsonValue::from(p));
+        fields.insert("salt".to_string(), JsonValue::from(BASE64.encode([0u8; crypto::SALT_LEN])));
+        fields.insert("wrapped_key".to_string(), JsonValue::from(BASE64.encode([0u8; 72])));
+        let slot = Slot { slot_type: "passphrase".to_string(), fields };
+        let key = crypto::VaultKey::from_bytes([1u8; crypto::KEY_LEN]);
+        seal_vault_with_slots(Uuid::new_v4(), &[], &key, vec![slot]).unwrap()
+    }
+
+    fn many_entries(count: usize) -> Vec<Entry> {
+        (0..count)
+            .map(|i| entry(Uuid::new_v4(), "Example", &format!("user{i}@example.com"), "JBSWY3DPEHPK3PXP", 100))
+            .collect()
+    }
+
+    /// `bytes` followed by spaces up to `len` — still the same JSON document.
+    fn padded_to(mut bytes: Vec<u8>, len: usize) -> Vec<u8> {
+        assert!(bytes.len() <= len);
+        bytes.resize(len, b' ');
+        bytes
+    }
+
+    #[test]
+    fn the_import_limits_are_the_ones_that_were_decided() {
+        assert_eq!(MAX_IMPORT_BYTES, 8_388_608, "8 MiB");
+        assert_eq!(MAX_IMPORT_ENTRIES, 5_000);
+    }
+
+    #[test]
+    fn an_export_of_exactly_the_size_limit_opens_and_one_byte_more_is_refused() {
+        let entries = many_entries(3);
+        let export = export_with_params(&entries, FAST);
+
+        let at_the_limit = padded_to(export.clone(), MAX_IMPORT_BYTES);
+        assert_eq!(open_vault_with_passphrase(&at_the_limit, PASSPHRASE).unwrap(), entries);
+
+        let one_over = padded_to(export, MAX_IMPORT_BYTES + 1);
+        assert_eq!(
+            open_vault_with_passphrase(&one_over, PASSPHRASE),
+            Err(VaultError::Malformed(IMPORT_TOO_LARGE.to_string()))
+        );
+    }
+
+    #[test]
+    fn an_oversized_file_is_refused_before_it_is_parsed() {
+        // Not JSON at all. At the limit it gets as far as the parser, which
+        // says so; one byte over, it is turned away on its size alone.
+        let parsed = open_vault_with_passphrase(&vec![b'x'; MAX_IMPORT_BYTES], PASSPHRASE).unwrap_err();
+        assert!(matches!(&parsed, VaultError::Malformed(text) if text.starts_with("not valid vault JSON")), "{parsed}");
+
+        let refused = open_vault_with_passphrase(&vec![b'x'; MAX_IMPORT_BYTES + 1], PASSPHRASE).unwrap_err();
+        assert_eq!(refused, VaultError::Malformed(IMPORT_TOO_LARGE.to_string()));
+    }
+
+    #[test]
+    fn a_slot_at_the_argon2id_ceiling_opens() {
+        // At the ceiling on each axis in turn. These are real derivations:
+        // the reader has to *use* parameters this high, not merely tolerate
+        // them — a later version may write them.
+        let entries = many_entries(2);
+        for at_the_limit in [
+            crypto::Argon2Params { m_kib: 262_144, t_cost: 1, p_cost: 1 },
+            crypto::Argon2Params { m_kib: 128, t_cost: 10, p_cost: 16 },
+        ] {
+            let export = export_with_params(&entries, at_the_limit);
+            assert_eq!(
+                open_vault_with_passphrase(&export, PASSPHRASE).unwrap(),
+                entries,
+                "{at_the_limit:?} is within the limits"
+            );
+        }
+    }
+
+    #[test]
+    fn a_slot_one_past_the_argon2id_ceiling_is_refused_and_so_is_a_zero() {
+        let refused = Err(VaultError::Kdf(IMPORT_KDF_PARAMS_REFUSED.to_string()));
+        for (m_kib, t, p) in [
+            (262_145, 3, 4),
+            (65_536, 11, 4),
+            (65_536, 3, 17),
+            (0, 3, 4),
+            (65_536, 0, 4),
+            (65_536, 3, 0),
+        ] {
+            assert_eq!(
+                open_vault_with_passphrase(&export_claiming(m_kib, t, p), PASSPHRASE),
+                refused,
+                "m_kib={m_kib} t={t} p={p}"
+            );
+        }
+
+        // The very same crafted file with parameters inside the limits is
+        // not refused: the key is derived, and only then does the garbage
+        // wrapped key fail — as a wrong passphrase. (Small parameters here;
+        // `a_slot_at_the_argon2id_ceiling_opens` covers the ceiling itself.)
+        assert_eq!(open_vault_with_passphrase(&export_claiming(8, 1, 1), PASSPHRASE), Err(VaultError::WrongPassphrase));
+        assert_eq!(
+            open_vault_with_passphrase(&export_claiming(128, 10, 16), PASSPHRASE),
+            Err(VaultError::WrongPassphrase)
+        );
+    }
+
+    #[test]
+    fn the_oversized_parameter_files_from_the_review_are_refused_without_deriving_a_key() {
+        use std::time::{Duration, Instant};
+
+        // 1 GiB, 2 GiB and 300 passes: measured on 2026-12-11 at 1.07 GB,
+        // 2.15 GB and 12.7 s respectively, from a file of a few hundred
+        // bytes.
+        let files = [export_claiming(1_048_576, 3, 4), export_claiming(2_097_152, 3, 4), export_claiming(65_536, 300, 4)];
+        assert!(files.iter().all(|file| file.len() < 1024), "the attack needs no large file");
+
+        let started = Instant::now();
+        for file in &files {
+            // The code path: this error is only produced by the parameter
+            // check. A derivation would have ended in `WrongPassphrase`.
+            assert_eq!(
+                open_vault_with_passphrase(file, PASSPHRASE),
+                Err(VaultError::Kdf(IMPORT_KDF_PARAMS_REFUSED.to_string()))
+            );
+        }
+        // And the time: all three together are refused in far less than
+        // any one of the derivations would take.
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(1), "refusing took {took:?} — was a key derived?");
+
+        // A value that does not even fit the parameter's type is not a
+        // usable passphrase slot at all (as before) — also without deriving.
+        assert_eq!(
+            open_vault_with_passphrase(&export_claiming(1 << 40, 3, 4), PASSPHRASE),
+            Err(VaultError::NoPassphraseSlot)
+        );
+    }
+
+    #[test]
+    fn an_export_of_exactly_the_entry_limit_opens_and_one_more_is_refused() {
+        let at_the_limit = many_entries(MAX_IMPORT_ENTRIES);
+        let export = export_with_params(&at_the_limit, FAST);
+        assert_eq!(open_vault_with_passphrase(&export, PASSPHRASE).unwrap().len(), MAX_IMPORT_ENTRIES);
+
+        let one_over = many_entries(MAX_IMPORT_ENTRIES + 1);
+        let refused = open_vault_with_passphrase(&export_with_params(&one_over, FAST), PASSPHRASE).unwrap_err();
+        assert_eq!(refused, VaultError::Malformed(IMPORT_TOO_MANY_ENTRIES.to_string()));
+        // The payload was decrypted to be counted; none of it is in the
+        // refusal.
+        let text = refused.to_string();
+        for from_the_file in ["JBSWY3DPEHPK3PXP", "user0@example.com", "5001"] {
+            assert!(!text.contains(from_the_file), "{text}");
+        }
+
+        // Tombstones are entries too: they are merged like any other.
+        let mut with_tombstones = many_entries(MAX_IMPORT_ENTRIES - 1);
+        with_tombstones.push(tombstone_of(entry(Uuid::new_v4(), "Gone", "a@example.com", "SECRETAAAA", 1), 2));
+        with_tombstones.push(tombstone_of(entry(Uuid::new_v4(), "Gone", "b@example.com", "SECRETBBBB", 1), 2));
+        assert_eq!(
+            open_vault_with_passphrase(&export_with_params(&with_tombstones, FAST), PASSPHRASE),
+            Err(VaultError::Malformed(IMPORT_TOO_MANY_ENTRIES.to_string()))
+        );
+    }
+
+    #[test]
+    fn the_on_device_vault_is_never_refused_for_its_size() {
+        // The import limits are about files that come from outside. The
+        // vault on the device is the user's only copy of their own data:
+        // `open_vault` must open it however large it has grown.
+        let key = crypto::VaultKey::generate();
+        let entries = many_entries(MAX_IMPORT_ENTRIES + 1);
+        let sealed = seal_vault(Uuid::new_v4(), &entries, &key).unwrap();
+        assert_eq!(open_vault(&sealed, &key).unwrap().len(), MAX_IMPORT_ENTRIES + 1);
+
+        let larger_than_an_import_may_be = padded_to(sealed, MAX_IMPORT_BYTES + 1);
+        assert_eq!(open_vault(&larger_than_an_import_may_be, &key).unwrap(), entries);
     }
 }

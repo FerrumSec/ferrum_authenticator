@@ -8,6 +8,8 @@
 
 use uuid::Uuid;
 
+use crate::ImportLimit;
+
 /// One line that failed to parse, with enough context to show the user
 /// why — not just that it failed.
 ///
@@ -37,14 +39,26 @@ pub struct PlainListBatch {
     pub bad_lines: Vec<BadLine>,
 }
 
+/// The only way a whole list is refused: it is over one of the limits every
+/// import is held to (see [`ImportLimit`]). A line that does not parse is
+/// never an error of the list — it is a [`BadLine`].
+pub type PlainListError = ImportLimit;
+
 /// Parses `text` as a plain `otpauth://` list, one URI per line. Blank
 /// lines (after trimming) are silently skipped — they're not "bad lines",
 /// just formatting. `unix_time` becomes every produced entry's
 /// `created_at`/`updated_at`.
 ///
+/// Refuses the whole list, before reading any of it, if it is larger than
+/// [`crate::MAX_IMPORT_BYTES`]; and stops with an error at the first line
+/// that would take the result past [`crate::MAX_IMPORT_ENTRIES`] accounts,
+/// or past that many bad lines.
+///
 /// Never panics: `uri::parse_otpauth` itself never does (it's fuzzed), and
 /// this function does nothing riskier than iterate lines and call it.
-pub fn parse_plain_otpauth_list(text: &str, unix_time: i64) -> PlainListBatch {
+pub fn parse_plain_otpauth_list(text: &str, unix_time: i64) -> Result<PlainListBatch, PlainListError> {
+    ImportLimit::check_size(text.len())?;
+
     let mut entries = Vec::new();
     let mut bad_lines = Vec::new();
 
@@ -57,6 +71,7 @@ pub fn parse_plain_otpauth_list(text: &str, unix_time: i64) -> PlainListBatch {
 
         match uri::parse_otpauth(line) {
             Ok(draft) => {
+                ImportLimit::room_for_account(entries.len())?;
                 let algorithm = match draft.algorithm {
                     uri::OtpAlgorithm::Sha1 => vault::Algorithm::Sha1,
                     uri::OtpAlgorithm::Sha256 => vault::Algorithm::Sha256,
@@ -86,6 +101,7 @@ pub fn parse_plain_otpauth_list(text: &str, unix_time: i64) -> PlainListBatch {
                 });
             }
             Err(e) => {
+                ImportLimit::room_for_unusable(bad_lines.len())?;
                 bad_lines.push(BadLine {
                     line_number,
                     reason: e.to_string(),
@@ -94,7 +110,7 @@ pub fn parse_plain_otpauth_list(text: &str, unix_time: i64) -> PlainListBatch {
         }
     }
 
-    PlainListBatch { entries, bad_lines }
+    Ok(PlainListBatch { entries, bad_lines })
 }
 
 #[cfg(test)]
@@ -109,7 +125,7 @@ mod tests {
 
     #[test]
     fn fixture_has_three_good_and_three_bad_lines() {
-        let batch = parse_plain_otpauth_list(&fixture_text(), 1_700_000_000);
+        let batch = parse_plain_otpauth_list(&fixture_text(), 1_700_000_000).unwrap();
         assert_eq!(batch.entries.len(), 3, "good lines must all be imported");
         assert_eq!(batch.bad_lines.len(), 3, "bad lines must be listed, not silently dropped");
 
@@ -132,7 +148,7 @@ mod tests {
 otpauth://totp/A:alice@example.com?secret=JBSWY3DPEHPK3PXP
 not a uri
 otpauth://totp/B:bob@example.com?secret=JBSWY3DPEHPK3PXP";
-        let batch = parse_plain_otpauth_list(text, 0);
+        let batch = parse_plain_otpauth_list(text, 0).unwrap();
         assert_eq!(batch.entries.len(), 2);
         assert_eq!(batch.bad_lines.len(), 1);
         assert_eq!(batch.bad_lines[0].line_number, 2);
@@ -142,7 +158,7 @@ otpauth://totp/B:bob@example.com?secret=JBSWY3DPEHPK3PXP";
     #[test]
     fn blank_lines_are_skipped_not_reported_as_bad() {
         let text = "otpauth://totp/A:alice@example.com?secret=JBSWY3DPEHPK3PXP\n\n   \n";
-        let batch = parse_plain_otpauth_list(text, 0);
+        let batch = parse_plain_otpauth_list(text, 0).unwrap();
         assert_eq!(batch.entries.len(), 1);
         assert!(batch.bad_lines.is_empty());
     }
@@ -150,14 +166,14 @@ otpauth://totp/B:bob@example.com?secret=JBSWY3DPEHPK3PXP";
     #[test]
     fn every_entry_gets_a_fresh_distinct_id() {
         let text = "otpauth://totp/A:alice@example.com?secret=JBSWY3DPEHPK3PXP\notpauth://totp/B:bob@example.com?secret=JBSWY3DPEHPK3PXP";
-        let batch = parse_plain_otpauth_list(text, 0);
+        let batch = parse_plain_otpauth_list(text, 0).unwrap();
         assert_eq!(batch.entries.len(), 2);
         assert_ne!(batch.entries[0].id, batch.entries[1].id);
     }
 
     #[test]
     fn empty_text_is_not_an_error() {
-        let batch = parse_plain_otpauth_list("", 0);
+        let batch = parse_plain_otpauth_list("", 0).unwrap();
         assert!(batch.entries.is_empty());
         assert!(batch.bad_lines.is_empty());
     }
@@ -169,7 +185,7 @@ otpauth://totp/B:bob@example.com?secret=JBSWY3DPEHPK3PXP";
         // secret was already successfully decoded. `BadLine` must not leak
         // that secret anywhere — including inside `reason`'s text.
         let text = "otpauth://totp/A:alice@example.com?secret=JBSWY3DPEHPK3PXP&digits=9";
-        let batch = parse_plain_otpauth_list(text, 0);
+        let batch = parse_plain_otpauth_list(text, 0).unwrap();
         assert_eq!(batch.entries.len(), 0);
         assert_eq!(batch.bad_lines.len(), 1);
         assert!(!batch.bad_lines[0].reason.contains("JBSWY3DPEHPK3PXP"));
