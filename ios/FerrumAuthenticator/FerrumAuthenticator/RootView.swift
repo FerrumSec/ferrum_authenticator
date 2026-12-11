@@ -4,17 +4,20 @@
 //
 //  Sprint S3 routed between Onboarding, a minimal unlock gate, and the
 //  Code list. Sprint S4 swaps the minimal gate for the real `LockScreenView`
-//  (`s2`) and adds the FR-LK-3 switcher-privacy overlay, driven by
-//  `AppLockCoordinator` (constructed once at the app root — see
+//  (`s2`). `AppLockCoordinator` (constructed once at the app root — see
 //  `FerrumAuthenticatorApp` — and handed down as an `@EnvironmentObject`
-//  alongside `session`/`settings`): it sits in an `.overlay` above
-//  everything else in this view so it covers the Code list, Add account,
-//  Confirm entry — any screen — equally, without each of them needing its
-//  own copy of this logic. `onboardingComplete` is a plain `UserDefaults`
-//  flag — not sensitive data, just "has this device seen onboarding," so
+//  alongside `session`/`settings`) drives the screenshot-taken banner
+//  below. `onboardingComplete` is a plain `UserDefaults` flag — not
+//  sensitive data, just "has this device seen onboarding," so
 //  `@AppStorage` is fine here unlike the vault key itself
 //  (`ios-platform-security`'s "SwiftUI state hygiene" note is about
 //  secrets, not this flag).
+//
+//  The FR-LK-3 switcher-privacy cover is *not* drawn here any more. It
+//  used to be an `.overlay` on this view, which every sheet and alert the
+//  app presents sat on top of; it now lives in its own window above the
+//  alert level (`PrivacyCoverWindow`), raised and lowered by
+//  `AppLockCoordinator`.
 //
 
 import SwiftUI
@@ -42,11 +45,6 @@ struct RootView: View {
         .environmentObject(session)
         .environmentObject(settings)
         .preferredColorScheme(settings.appearance.colorScheme)
-        .overlay {
-            if lockCoordinator.isPrivacyOverlayVisible {
-                PrivacyOverlayView()
-            }
-        }
         .overlay(alignment: .top) {
             if lockCoordinator.screenshotWarningVisible {
                 screenshotWarningBanner

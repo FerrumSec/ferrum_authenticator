@@ -116,7 +116,7 @@ struct CodeListView: View {
             .navigationDestination(for: AddAccountRoute.self) { route in
                 switch route {
                 case .addAccount:
-                    AddAccountView(path: $path)
+                    AddAccountView(path: $path, systemPrompts: session.systemPrompts)
                 case .manualEntry:
                     ManualEntryView(path: $path)
                 case .confirm(let draft):

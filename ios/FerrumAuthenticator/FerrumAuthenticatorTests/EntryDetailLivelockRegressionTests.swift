@@ -83,6 +83,21 @@ final class EntryDetailLivelockRegressionTests: XCTestCase {
     /// (already suspected ruled out while diagnosing this bug, per
     /// `EntryDetailView.swift`'s header — this locks it in as a
     /// regression guard rather than leaving it as an untested belief).
+    ///
+    /// **The bound, and why it is not tighter.** Every `setFavorite` is a
+    /// save, and since the 2026-12-11 fix a save is durable by design: the
+    /// core writes a temporary file, flushes it to stable storage, renames
+    /// it over the vault and flushes the directory (`write_file_atomically`
+    /// in `core/ffi/src/vault_handle.rs`). Measured on this project's Mac
+    /// that day, 50 saves took 2.1 s — 42 ms each, of which 40 ms is the two
+    /// flushes and under 1 ms is sealing and reading back; a debug and a
+    /// release core measure the same, so this is disk time, not code. The
+    /// earlier 2-second bound predates those flushes and sat exactly on
+    /// that cost. What this test is for is a deadlock (which never returns)
+    /// or a save that has become expensive in *code* — a key derivation
+    /// slipping into the save path would cost seconds per save — so the
+    /// bound is 200 ms a round: about five times the measured disk cost,
+    /// and far below either failure.
     func testInterleavedSetFavoriteAndCurrentCodeDoesNotDeadlockOrSlowDown() throws {
         let path = uniqueTempPath(name: "interleaved-favorite-current-code")
         let handle = try VaultHandle(path: path.path, vaultKey: sampleVaultKey())
@@ -101,7 +116,7 @@ final class EntryDetailLivelockRegressionTests: XCTestCase {
         let elapsed = Date().timeIntervalSince(start)
 
         XCTAssertLessThan(
-            elapsed, 2.0,
+            elapsed, 10.0,
             "interleaving currentCode/setFavorite on the same handle must never hang or deadlock — took \(elapsed)s for 50 rounds"
         )
 

@@ -27,6 +27,14 @@
 //  no sensitive-action screen calls it yet (Entry detail/Export/Show-QR are
 //  later sprints).
 //
+//  2026-12-11 review fix: both calls here that put a system prompt on
+//  screen — the Secure Enclave unwrap inside `unlock()` and
+//  `withFreshAuthentication`'s re-authentication — now run inside
+//  `systemPrompts.withPrompt`, so `AutoLockController` can tell the
+//  resign-active those prompts cause apart from the user leaving the app.
+//  Without that, the default "Immediately" auto-lock locked the vault under
+//  the FR-LK-5 prompt itself and `action` then failed with `.notUnlocked`.
+//
 
 import Foundation
 import LocalAuthentication
@@ -122,16 +130,24 @@ final class VaultSession: ObservableObject {
     @Published private(set) var entries: [FfiEntry] = []
     @Published private(set) var lastError: VaultSessionError?
 
+    /// Counts the system prompts this app has itself put on screen (Face
+    /// ID/passcode here; the camera-permission alert from the two scanner
+    /// screens). `AppLockCoordinator` hands this to `AutoLockController`,
+    /// which uses it to avoid auto-locking on the app's own prompt.
+    let systemPrompts: SelfInitiatedPromptTracker
+
     private let keyStore: VaultKeyStore
     private let reauthProvider: ReauthenticationProvider
     private var handle: VaultHandle?
 
     init(
         keyStore: VaultKeyStore = VaultKeyStore(),
-        reauthProvider: ReauthenticationProvider = SystemReauthenticationProvider()
+        reauthProvider: ReauthenticationProvider = SystemReauthenticationProvider(),
+        systemPrompts: SelfInitiatedPromptTracker = SelfInitiatedPromptTracker()
     ) {
         self.keyStore = keyStore
         self.reauthProvider = reauthProvider
+        self.systemPrompts = systemPrompts
     }
 
     /// Authenticates (Face ID/Touch ID/passcode, via `VaultKeyStore`) and
@@ -148,7 +164,12 @@ final class VaultSession: ObservableObject {
     func unlock(acknowledgingEnrollmentChange: Bool = false) async -> Bool {
         lastError = nil
         do {
-            let vaultKey = try await keyStore.unlockVaultKey(acknowledgingEnrollmentChange: acknowledgingEnrollmentChange)
+            // The unwrap is what raises Face ID/the passcode sheet; counted
+            // as a self-initiated prompt only for as long as that call
+            // takes, whichever way it ends.
+            let vaultKey = try await systemPrompts.withPrompt {
+                try await self.keyStore.unlockVaultKey(acknowledgingEnrollmentChange: acknowledgingEnrollmentChange)
+            }
             let path = try VaultPaths.vaultFileURL().path
             let handle = try VaultHandle(path: path, vaultKey: vaultKey)
             self.handle = handle
@@ -292,12 +313,20 @@ final class VaultSession: ObservableObject {
     /// mechanism itself is built and tested now, per this sprint's own
     /// scope note, not invoked from a placeholder screen built just to
     /// exercise it.
+    ///
+    /// The re-authentication is counted as a self-initiated prompt
+    /// (`systemPrompts`) for exactly as long as it is on screen — success,
+    /// failure and cancellation alike — so the resign-active it causes does
+    /// not auto-lock the vault out from under `action`. `action` itself
+    /// runs after the prompt has been counted back down.
     @discardableResult
     func withFreshAuthentication<T>(
         reason: String,
         action: () throws -> T
     ) async throws -> T {
-        try await reauthProvider.reauthenticate(reason: reason)
+        try await systemPrompts.withPrompt {
+            try await self.reauthProvider.reauthenticate(reason: reason)
+        }
         return try action()
     }
 

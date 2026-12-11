@@ -44,6 +44,29 @@ enum CameraAuthorizationState: Equatable {
     case needsExplanation
     case authorized
     case denied
+
+    /// Raises the system camera-permission alert and reports the answer.
+    ///
+    /// That alert is drawn by iOS outside this process, so the app resigns
+    /// active while it is up — which the default "Immediately" auto-lock
+    /// used to answer by locking the vault and throwing the user out of
+    /// Add account. Counting it as a self-initiated prompt for exactly as
+    /// long as it is on screen is what tells `AutoLockController` not to.
+    /// Shared by both scanner screens (Add account and the Google
+    /// Authenticator import).
+    ///
+    /// `request` is the system call itself; it is a parameter only so a
+    /// test can stand in for an alert nobody is there to answer.
+    @MainActor
+    static func requestAccess(
+        tracking prompts: SelfInitiatedPromptTracker,
+        using request: @MainActor () async -> Bool = { await AVCaptureDevice.requestAccess(for: .video) }
+    ) async -> CameraAuthorizationState {
+        let granted = await prompts.withPrompt {
+            await request()
+        }
+        return granted ? .authorized : .denied
+    }
 }
 
 /// Every screen in the add-account flow (Add account itself, manual entry,
@@ -59,6 +82,12 @@ enum AddAccountRoute: Hashable {
 
 struct AddAccountView: View {
     @Binding var path: NavigationPath
+
+    /// The session's prompt tracker, for the camera-permission alert (see
+    /// `CameraAuthorizationState.requestAccess`). Passed in rather than
+    /// read from the session in the environment: this screen never reads
+    /// or writes the vault itself and has no reason to observe it.
+    let systemPrompts: SelfInitiatedPromptTracker
 
     @State private var cameraAuthorization: CameraAuthorizationState = .checking
     @State private var scanErrorMessage: String?
@@ -177,10 +206,10 @@ struct AddAccountView: View {
                 .foregroundStyle(FerrumTheme.secondaryText)
                 .multilineTextAlignment(.center)
             Button("Allow camera access") {
-                AVCaptureDevice.requestAccess(for: .video) { granted in
-                    DispatchQueue.main.async {
-                        cameraAuthorization = granted ? .authorized : .denied
-                    }
+                Task {
+                    cameraAuthorization = await CameraAuthorizationState.requestAccess(
+                        tracking: systemPrompts
+                    )
                 }
             }
             .buttonStyle(FerrumPrimaryButtonStyle())
@@ -321,6 +350,6 @@ struct FerrumPrimaryButtonStyle: ButtonStyle {
 
 #Preview {
     NavigationStack {
-        AddAccountView(path: .constant(NavigationPath()))
+        AddAccountView(path: .constant(NavigationPath()), systemPrompts: SelfInitiatedPromptTracker())
     }
 }

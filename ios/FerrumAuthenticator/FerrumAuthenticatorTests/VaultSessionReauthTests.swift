@@ -7,7 +7,20 @@
 //  directly here via an injected `ReauthenticationProvider` fake, per this
 //  sprint's own instruction not to fake a delete screen just to drive it.
 //
+//  2026-12-11 review fix (from "MARK: Auto-lock and the session's own
+//  prompts" down): the re-authentication and unlock prompts make the app
+//  resign active, and the default "Immediately" auto-lock used to lock the
+//  vault underneath them. These tests run the real `VaultSession` against
+//  the real `AppLockCoordinator`/`AutoLockController`, with the resign-
+//  active posted from *inside* the fake prompt — the point at which the
+//  system would post it — to prove the session's own prompts are excused,
+//  that the excuse ends with the prompt however it ends, and that every
+//  other resign-active still locks.
+//
 
+import Combine
+import LocalAuthentication
+import UIKit
 import XCTest
 @testable import FerrumAuthenticator
 
@@ -93,5 +106,242 @@ final class VaultSessionReauthTests: XCTestCase {
         } catch {
             XCTFail("expected ActionError, got \(error)")
         }
+    }
+
+    // MARK: Auto-lock and the session's own prompts
+
+    /// Stands in for the system prompt: runs `whilePromptIsUp` at the point
+    /// where the real Face ID/passcode UI would be on screen (and the app
+    /// would have resigned active because of it), then succeeds or fails.
+    private struct InterruptingReauthenticationProvider: ReauthenticationProvider {
+        let shouldSucceed: Bool
+        let whilePromptIsUp: @MainActor () -> Void
+
+        func reauthenticate(reason: String) async throws {
+            await whilePromptIsUp()
+            if !shouldSucceed {
+                throw VaultSessionError.authenticationFailed
+            }
+        }
+    }
+
+    /// `VaultKeyStore.unlockVaultKey` consults this first, off the main
+    /// actor, from inside the unlock prompt's scope — which makes it a
+    /// place to observe that scope from without touching the Keychain.
+    /// Reporting "no device authentication" then ends the unlock with
+    /// FR-LK-6's refusal before any key is created.
+    private struct ObservingAuthenticationAvailability: DeviceAuthenticationAvailability {
+        let whileUnlockIsRunning: @MainActor () -> Void
+
+        func canEvaluateDeviceOwnerAuthentication() -> (canEvaluate: Bool, error: NSError?) {
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { whileUnlockIsRunning() }
+            } else {
+                DispatchQueue.main.sync {
+                    MainActor.assumeIsolated { whileUnlockIsRunning() }
+                }
+            }
+            return (false, NSError(domain: LAError.errorDomain, code: LAError.passcodeNotSet.rawValue))
+        }
+    }
+
+    @MainActor
+    private final class RecordingCover: PrivacyCovering {
+        private(set) var isRaised = false
+        var hasModalContentBehindCover: Bool { false }
+        func raise(appearance: AppearanceMode) { isRaised = true }
+        func lower() { isRaised = false }
+        func dismissModalContentBehindCover() {}
+    }
+
+    /// The real session and the real coordinator, wired together the way
+    /// `FerrumAuthenticatorApp` wires them, on a private notification
+    /// centre. A session cannot be unlocked in a unit test (that needs the
+    /// device's own authentication), so a lock is observed the only way it
+    /// shows from outside: `lock()` publishes changes, and nothing else in
+    /// these tests does.
+    @MainActor
+    private final class Wiring {
+        let center = NotificationCenter()
+        let lockScheduler = FakeAutoLockScheduler()
+        let clock = FakeAutoLockClock()
+        let cover = RecordingCover()
+        let settings: AppSettings
+        private(set) var session: VaultSession!
+        private(set) var coordinator: AppLockCoordinator!
+        private(set) var sessionChangeCount = 0
+        /// Whatever a `whilePromptIsUp` closure wants to hand back to its
+        /// test.
+        var observations: [Bool] = []
+        private var observation: AnyCancellable?
+        private let defaultsSuiteName: String
+
+        init(
+            timing: AutoLockTiming,
+            name: String,
+            reauthenticationSucceeds: Bool = true,
+            whilePromptIsUp: @escaping @MainActor (Wiring) -> Void = { _ in }
+        ) {
+            defaultsSuiteName = "VaultSessionReauthTests.\(name).\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: defaultsSuiteName)!
+            settings = AppSettings(defaults: defaults)
+            settings.autoLockTiming = timing
+
+            let keyStore = VaultKeyStore(
+                keyTagSuffix: "VaultSessionReauthTests.\(name)",
+                authenticationAvailability: ObservingAuthenticationAvailability(
+                    whileUnlockIsRunning: { [unowned self] in whilePromptIsUp(self) }
+                ),
+                defaults: defaults
+            )
+            session = VaultSession(
+                keyStore: keyStore,
+                reauthProvider: InterruptingReauthenticationProvider(
+                    shouldSucceed: reauthenticationSucceeds,
+                    whilePromptIsUp: { [unowned self] in whilePromptIsUp(self) }
+                )
+            )
+            coordinator = AppLockCoordinator(
+                settings: settings,
+                session: session,
+                scheduler: lockScheduler,
+                clock: clock,
+                cover: cover,
+                coverScheduler: FakeAutoLockScheduler(),
+                notificationCenter: center
+            )
+            observation = session.objectWillChange.sink { [unowned self] _ in
+                self.sessionChangeCount += 1
+            }
+        }
+
+        deinit {
+            UserDefaults.standard.removePersistentDomain(forName: defaultsSuiteName)
+        }
+
+        func resignActive() {
+            center.post(name: UIApplication.willResignActiveNotification, object: nil)
+        }
+
+        func enterBackground() {
+            center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        }
+
+        func becomeActive() {
+            center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        }
+    }
+
+    func testAnOrdinaryResignActiveLocksTheRealSession() {
+        // The control for every test below: this is what "locked" looks
+        // like through `Wiring`.
+        let wiring = Wiring(timing: .immediately, name: "control")
+
+        wiring.resignActive()
+
+        XCTAssertGreaterThan(wiring.sessionChangeCount, 0, "'immediately' must call VaultSession.lock() on resign-active")
+        XCTAssertTrue(wiring.cover.isRaised)
+    }
+
+    func testImmediateAutoLockDoesNotFireOnTheReauthenticationPromptsOwnResignActive() async throws {
+        // The confirmed blocker, reproduced: Delete/Show QR/Export call
+        // `withFreshAuthentication`, the prompt makes the app resign
+        // active, and the vault was locked before `action` could run.
+        let wiring = Wiring(timing: .immediately, name: "reauth.success") { wiring in
+            XCTAssertTrue(wiring.session.systemPrompts.isPromptInFlight)
+            wiring.resignActive()
+        }
+
+        var actionRan = false
+        try await wiring.session.withFreshAuthentication(reason: "Confirm it's you to delete this account") {
+            XCTAssertEqual(wiring.sessionChangeCount, 0, "the vault must still be open when the action runs")
+            actionRan = true
+        }
+        wiring.becomeActive()
+
+        XCTAssertTrue(actionRan)
+        XCTAssertEqual(wiring.sessionChangeCount, 0, "the app's own prompt must not lock the session")
+        XCTAssertFalse(wiring.session.systemPrompts.isPromptInFlight)
+    }
+
+    func testThePrivacyCoverStillGoesUpForTheReauthenticationPrompt() async throws {
+        let wiring = Wiring(timing: .immediately, name: "reauth.cover") { wiring in
+            wiring.resignActive()
+            XCTAssertTrue(wiring.cover.isRaised, "the prompt's resign-active still raises the cover")
+        }
+
+        try await wiring.session.withFreshAuthentication(reason: "Confirm it's you to export your vault") {}
+
+        XCTAssertEqual(wiring.sessionChangeCount, 0)
+    }
+
+    func testEnteringTheBackgroundDuringTheReauthenticationPromptLocksTheSession() async throws {
+        let wiring = Wiring(timing: .immediately, name: "reauth.background") { wiring in
+            wiring.resignActive()
+            XCTAssertEqual(wiring.sessionChangeCount, 0)
+            wiring.enterBackground()
+        }
+
+        try await wiring.session.withFreshAuthentication(reason: "Confirm it's you to export your vault") {}
+
+        XCTAssertGreaterThan(wiring.sessionChangeCount, 0, "really leaving the foreground must lock, prompt or no prompt")
+    }
+
+    func testSuppressionIsBalancedAfterAFailedReauthentication() async {
+        // A cancelled or failed authentication throws; nothing may be left
+        // suppressed afterwards.
+        let wiring = Wiring(timing: .immediately, name: "reauth.failure", reauthenticationSucceeds: false) { wiring in
+            wiring.resignActive()
+        }
+
+        do {
+            try await wiring.session.withFreshAuthentication(reason: "Confirm it's you to delete this account") {
+                XCTFail("the action must not run after a failed re-authentication")
+            }
+            XCTFail("expected the re-authentication failure to propagate")
+        } catch {
+            // expected
+        }
+        XCTAssertFalse(wiring.session.systemPrompts.isPromptInFlight)
+        wiring.becomeActive()
+        XCTAssertEqual(wiring.sessionChangeCount, 0)
+
+        wiring.resignActive()
+
+        XCTAssertGreaterThan(wiring.sessionChangeCount, 0, "the next ordinary resign-active must lock exactly as before")
+    }
+
+    func testATimedSettingStillLocksTheRealSessionOnReturnAfterTheDelay() {
+        // Fix B through the real wiring: no timer fires, only the clock
+        // moves.
+        let wiring = Wiring(timing: .fiveMinutes, name: "timed")
+
+        wiring.resignActive()
+        wiring.enterBackground()
+        XCTAssertEqual(wiring.sessionChangeCount, 0)
+        wiring.clock.advance(by: 3_600)
+
+        wiring.becomeActive()
+
+        XCTAssertGreaterThan(wiring.sessionChangeCount, 0)
+    }
+
+    func testTheUnlockPromptIsCountedAsSelfInitiatedAndIsBalancedWhenUnlockFails() async {
+        let wiring = Wiring(timing: .oneMinute, name: "unlock") { wiring in
+            wiring.observations.append(wiring.session.systemPrompts.isPromptInFlight)
+            wiring.resignActive()
+        }
+
+        let unlocked = await wiring.session.unlock()
+
+        XCTAssertFalse(unlocked)
+        XCTAssertEqual(wiring.session.lastError, .devicePasscodeNotSet)
+        XCTAssertEqual(wiring.observations, [true], "unlock() must run the key-store call inside the prompt scope")
+        XCTAssertFalse(wiring.session.systemPrompts.isPromptInFlight, "and leave nothing in flight when it fails")
+        XCTAssertEqual(
+            wiring.lockScheduler.outstanding.first?.seconds,
+            AutoLockController.promptHandBackGrace,
+            "the unlock prompt's resign-active did not start the one-minute idle clock"
+        )
     }
 }

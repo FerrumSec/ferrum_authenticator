@@ -29,10 +29,21 @@ skill's "what." Load this one when you're about to write the actual Swift, not j
 - Use `LAContext.evaluatePolicy(.deviceOwnerAuthentication, ...)` for the lock screen itself — this
   policy falls back to the device passcode automatically when biometrics fail or aren't available,
   satisfying FR-LK-1 without separate fallback code.
-- Auto-lock: observe `UIApplication.willResignActiveNotification` to start the idle timer (or lock
+- Auto-lock: observe `UIApplication.willResignActiveNotification` to start the idle period (or lock
   immediately, per the "immediately" default) and `UIApplication.didBecomeActiveNotification` to
   re-check it. Resigning active fires on the app switcher and on an incoming call/notification
-  center swipe alike — both must re-lock.
+  center swipe alike — both must re-lock. Three things the 2026-12-11 review found the hard way
+  (see `Vault/AutoLockController.swift`):
+  - **Measure the idle period with a clock, not only a timer.** An in-process timer does not run
+    while the app is suspended, so a timed setting never fired for an app left in the background.
+    Record when the app went away (a continuous clock, which keeps counting through device sleep)
+    and lock on `didBecomeActive` if the delay has passed; a timer is only the early path.
+  - **The app's own prompts resign active too.** The Face ID/passcode sheet for unlock and for
+    re-authentication, and the camera-permission alert, all make the app inactive. Locking on that
+    resign cancels the very action the prompt was for. Wrap every such prompt in
+    `SelfInitiatedPromptTracker.withPrompt` and don't lock on a resign it caused — but still lock
+    on `UIApplication.didEnterBackgroundNotification`, which means the user really left.
+  - The privacy cover goes up on every resign regardless; only the *lock* is held back.
 - Re-authentication for export/show-QR/delete (FR-LK-5) is a fresh `evaluatePolicy` call scoped to
   that action, not a check of "is the app currently unlocked" — the two are deliberately different
   gates in the PRD.
@@ -41,10 +52,15 @@ skill's "what." Load this one when you're about to write the actual Swift, not j
 
 - iOS has no `FLAG_SECURE` equivalent — screenshots cannot be blocked outright (the PRD states this
   as accepted residual risk under T-05). What you can and must do:
-  - Blank the app-switcher snapshot: in `applicationDidEnterBackground` (or on
-    `willResignActiveNotification`), swap the visible view for a privacy overlay (a plain branded
-    view with no codes/secrets) before the system captures the snapshot, then swap back in
-    `didBecomeActiveNotification`.
+  - Blank the app-switcher snapshot: on `willResignActiveNotification`, synchronously (the system
+    may snapshot as soon as the handler returns), put up a privacy cover — a plain branded view
+    with no codes/secrets — and take it down on `didBecomeActiveNotification`. **The cover must be
+    a `UIWindow` of its own above `UIWindow.Level.alert`** (`Lock/PrivacyCoverWindow.swift`), not a
+    SwiftUI `.overlay` on the root view: sheets and alerts are presented *above* the view that
+    presents them, so an overlay leaves the seed-QR sheet, Settings, Export and every alert in
+    the snapshot. The cover window never becomes key, so it does not disturb the first responder.
+    When the vault locked while away, keep the cover up until whatever was presented over the
+    unlocked screens is gone (`AppLockCoordinator`).
   - Detect `UIApplication.userDidTakeScreenshotNotification` to react (e.g. show a warning) — this
     is detection, not prevention; don't present it to the user as if it blocks the capture.
   - For the one deliberately sensitive view (show-QR, FR-OR-5), set

@@ -125,10 +125,10 @@ struct GoogleMigrationImportView: View {
                 .foregroundStyle(FerrumTheme.titleText)
                 .multilineTextAlignment(.center)
             Button("Allow camera access") {
-                AVCaptureDevice.requestAccess(for: .video) { granted in
-                    DispatchQueue.main.async {
-                        cameraAuthorization = granted ? .authorized : .denied
-                    }
+                Task {
+                    cameraAuthorization = await CameraAuthorizationState.requestAccess(
+                        tracking: session.systemPrompts
+                    )
                 }
             }
             .buttonStyle(FerrumPrimaryButtonStyle())

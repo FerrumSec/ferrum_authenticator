@@ -78,12 +78,25 @@ becomes worth the extra packaging once a device-arch slice is also needed — re
    ```sh
    rustup target add x86_64-apple-ios        # Intel host; use aarch64-apple-ios-sim on Apple Silicon
    ```
-2. Build `ferrum-ffi`'s `staticlib` for that target from `core/`:
+2. Build `ferrum-ffi`'s `staticlib` for that target from `core/`, in the profile that matches the
+   Xcode configuration you are about to build — the Xcode project links a different file for each
+   and does not build either one for you:
+
+   | Xcode configuration | Build this first | Xcode links |
+   | --- | --- | --- |
+   | Debug (run, `xcodebuild build`, `xcodebuild test`) | `cargo build -p ferrum-ffi --target <triple>` | `core/target/<triple>/debug/libferrum_ffi.a` |
+   | Release (archive, TestFlight, App Store, Profile) | `cargo build -p ferrum-ffi --release --target <triple>` | `core/target/<triple>/release/libferrum_ffi.a` |
+
+   `<triple>` is `x86_64-apple-ios` for the Simulator on an Intel host and `aarch64-apple-ios` for a
+   real device (`rustup target add aarch64-apple-ios` once). So a device archive needs:
    ```sh
-   cargo build -p ferrum-ffi --target x86_64-apple-ios
+   cargo build -p ferrum-ffi --release --target aarch64-apple-ios
    ```
-   This produces `core/target/x86_64-apple-ios/debug/libferrum_ffi.a` (release builds go in
-   `.../release/` with `--release`).
+   **A Release or archive build must never link the debug core.** The debug profile runs the export
+   key derivation (Argon2id) about 21 times slower and is roughly 200 MB. If the release library has
+   not been built, a Release build fails at link time with a missing-file error for
+   `…/release/libferrum_ffi.a` — that is the reminder to run the `--release` build above, not a
+   reason to point Release back at `debug/`.
 3. In the Xcode project (`ios/FerrumAuthenticator/FerrumAuthenticator.xcodeproj`), the app and test
    targets' build settings point at that output directly — no copying, no xcframework:
    - `HEADER_SEARCH_PATHS` / `SWIFT_INCLUDE_PATHS` include `ios/Generated` (so the compiler can see
@@ -91,8 +104,13 @@ becomes worth the extra packaging once a device-arch slice is also needed — re
    - `OTHER_SWIFT_FLAGS` passes `-Xcc -fmodule-map-file=.../ios/Generated/ferrum_ffiFFI.modulemap`
      so Swift's `import ferrum_ffiFFI` (inside the generated `ferrum_ffi.swift`) resolves to a real
      Clang module instead of silently no-oping behind its `#if canImport(ferrum_ffiFFI)` guard.
-   - `LIBRARY_SEARCH_PATHS` includes `core/target/x86_64-apple-ios/debug` and `OTHER_LDFLAGS`
-     contains `-lferrum_ffi` to statically link the lib into the app binary.
+   - `OTHER_LDFLAGS[sdk=iphonesimulator*]` and `OTHER_LDFLAGS[sdk=iphoneos*]` each name the static
+     archive in full — `core/target/x86_64-apple-ios/<profile>/libferrum_ffi.a` and
+     `core/target/aarch64-apple-ios/<profile>/libferrum_ffi.a` — where `<profile>` is `debug` in the
+     Debug configuration and `release` in the Release configuration. The full path rather than
+     `-lferrum_ffi` is deliberate: `cargo` builds a `.dylib` next to the `.a`, and a bare `-l` lets
+     the linker pick the dylib, which launches on the Simulator and fails on a real device.
+     `LIBRARY_SEARCH_PATHS` follows the same per-configuration, per-SDK split.
    - The generated `ferrum_ffi.swift` itself is added as a source file to the app target (not
      copied into `ios/FerrumAuthenticator/` — it's referenced in place from `ios/Generated/` so
      `core/generate-bindings.sh` stays the single source of truth).
@@ -104,8 +122,9 @@ becomes worth the extra packaging once a device-arch slice is also needed — re
      `error: unable to resolve module dependency: 'ferrum_ffiFFI'`.
 
 **When the next sprint adds real functionality to `ffi`:** re-run step 2 (`cargo build -p
-ferrum-ffi --target <triple>`) after any change — the `.a` is a build artifact, not committed, so
-every contributor/CI runner needs to rebuild it locally before opening the Xcode project. If a
+ferrum-ffi --target <triple>`, plus the `--release` build before any Release/archive build) after
+any change — the `.a` is a build artifact, not committed, so every contributor/CI runner needs to
+rebuild it locally before opening the Xcode project. If a
 device-arch build is ever needed on this toolchain (`aarch64-apple-ios`) alongside the simulator
 one, that's the point to switch to `xcodebuild -create-xcframework` (bundling both arch slices'
 `.a` files plus the headers/module map) rather than juggling two sets of

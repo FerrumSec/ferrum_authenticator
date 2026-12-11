@@ -8,6 +8,10 @@
 //  search text — just the mark and the app name, matching the Lock
 //  screen's own idle look so there's no visible "jump" between the two.
 //
+//  Hosted in `PrivacyCoverWindow` (a window above the alert level), not in
+//  an `.overlay` on `RootView` — an overlay there is underneath every
+//  sheet and alert.
+//
 
 import SwiftUI
 
