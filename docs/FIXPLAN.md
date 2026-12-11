@@ -53,7 +53,8 @@ Android
 - [x] Reported by the owner on the Samsung: a blank screen after deleting an account (the screen
       asked to go back twice and the second pop removed the code list — present before round 1);
       dark text on the dark-green result card in the light theme (hard-coded dark colours in five
-      places, and every icon drawn in the dark theme's green).
+      places, and every icon drawn in the dark theme's green); no viewfinder card or corner marks
+      on the Google Authenticator import's scanner (both scanners now draw one shared viewfinder).
 
 How it was checked: `cargo test --workspace` (236) and clippy; the iOS suite on the iOS 26.5
 Simulator (253 tests, 0 failures); the Android instrumented suite on the `ferrum_test` AVD
@@ -96,6 +97,9 @@ Samsung Galaxy A51
 - [ ] Tap Export, press Home during the spinner, return: locked.
 - [ ] Leave a picker open for more than five minutes: locked on return.
 - [ ] The light theme: the import result cards, the onboarding chip, every icon.
+- [ ] The Google Authenticator import's scanner shows the viewfinder card and corner marks, and
+      the marks can be seen over the camera image in the light theme (they are the dark-green
+      accent there, as on iOS).
 
 ## Deferred
 
