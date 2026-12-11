@@ -91,6 +91,8 @@ fun ImportOtherAppsScreen(
     val openDocumentLauncher = rememberOwnPickerLauncher(
         ActivityResultContracts.OpenDocument(),
         ownPickerAutoLock,
+        // The vault locked while the picker was open: nothing is read, nothing is imported.
+        onResultDropped = { pendingImport = null },
     ) { uri: Uri? ->
         val importFn = pendingImport
         pendingImport = null
@@ -123,7 +125,12 @@ fun ImportOtherAppsScreen(
 
     fun pickFile(importFn: (String) -> ImportOutcome) {
         pendingImport = importFn
-        openDocumentLauncher.launch(arrayOf("*/*"))
+        val launch = openDocumentLauncher.launch(arrayOf("*/*"))
+        if (launch != PickerLaunch.LAUNCHED) {
+            // No picker opened (see [PickerLaunch]), so no result is coming.
+            pendingImport = null
+            errorText = launch.failureMessage
+        }
     }
 
     Surface(modifier = Modifier.fillMaxSize(), color = FerrumColors.Background) {

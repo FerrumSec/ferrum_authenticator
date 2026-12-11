@@ -21,6 +21,13 @@ import uniffi.ferrum_ffi.FfiEntryDraft
  * these directly either; `ui/OwnPickerLauncher.kt` pairs them around every launch.
  */
 interface OwnPickerAutoLock {
+    /**
+     * Whether the vault is open right now. A picker is only ever opened on behalf of an open
+     * vault, and its result is only ever handed to one — `ui/OwnPickerLauncher.kt` checks this
+     * on both sides of the round trip.
+     */
+    val isVaultOpen: Boolean
+
     /** Immediately before `launch(...)`. */
     fun pickerLaunching()
 
@@ -155,6 +162,7 @@ class AppViewModel internal constructor(
 
     /** The only handle screens get on auto-lock: mark one of the app's own pickers as opening/returned. */
     val ownPickerAutoLock: OwnPickerAutoLock = object : OwnPickerAutoLock {
+        override val isVaultOpen: Boolean get() = vaultRepository.isOpen()
         override fun pickerLaunching() = autoLockPolicy.beginOwnPickerRoundTrip()
         override fun pickerReturned() = autoLockPolicy.endOwnPickerRoundTrip()
     }
@@ -239,12 +247,25 @@ class AppViewModel internal constructor(
 
     /**
      * FR-LK-2/FR-LK-3/I8: close the vault and wipe the in-memory session key. [isLocked] follows
-     * from the vault being closed. Also drops [pendingDraft] — it carries a seed.
+     * from the vault being closed. Everything else that belonged to the unlocked stretch goes
+     * with it:
+     * - [pendingDraft] — it carries a seed;
+     * - [lastImportOutcome] — its skipped-record and bad-line descriptions are text taken from
+     *   the imported file, and have no business sitting in memory behind the Lock screen;
+     * - the [UiSession]'s ViewModels, if this lock ends the session (i.e. the app is now locked,
+     *   and the Lock screen is replacing the session's UI). Not when the vault is closed
+     *   mid-onboarding: the app isn't locked then, the onboarding screens stay up, and their
+     *   navigation state lives in that store. A fresh session object is still only created by
+     *   the unlock that passes the Lock screen ([openVault]).
      */
     fun lockVault() {
         vaultRepository.close()
         vaultKeyManager.wipeSession()
         pendingDraft = null
+        lastImportOutcome = null
+        if (isLocked) {
+            uiSession.close()
+        }
     }
 
     companion object {

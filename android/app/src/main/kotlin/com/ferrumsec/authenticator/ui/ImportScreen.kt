@@ -99,13 +99,17 @@ fun ImportScreen(
     var importing by remember { mutableStateOf(false) }
     var dialogError by remember { mutableStateOf<String?>(null) }
     var cxfError by remember { mutableStateOf<String?>(null) }
+    // A picker that never opened (see [PickerLaunch]): fixed text, shown above the rows.
+    var pickerError by remember { mutableStateOf<String?>(null) }
 
     // One of the app's own pickers: launched through [rememberOwnPickerLauncher] so the default
     // "Immediately" auto-lock doesn't close the vault while the user is choosing the file — the
-    // import below needs it open when they come back.
+    // import below needs it open when they come back. A result that arrives after the vault has
+    // locked anyway is dropped by the launcher, and never reaches the import code.
     val openDocumentLauncher = rememberOwnPickerLauncher(
         ActivityResultContracts.OpenDocument(),
         ownPickerAutoLock,
+        onResultDropped = { pendingKind = null },
     ) { uri: Uri? ->
         if (uri == null) {
             pendingKind = null
@@ -146,6 +150,16 @@ fun ImportScreen(
                 }
             }
             null -> Unit
+        }
+    }
+
+    fun pickFile(kind: PendingImportKind) {
+        pickerError = null
+        pendingKind = kind
+        val launch = openDocumentLauncher.launch(arrayOf("*/*"))
+        if (launch != PickerLaunch.LAUNCHED) {
+            pendingKind = null
+            pickerError = launch.failureMessage
         }
     }
 
@@ -204,6 +218,10 @@ fun ImportScreen(
                         color = FerrumColors.TextSecondary,
                         fontSize = 15.sp,
                     )
+                    if (pickerError != null) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(text = pickerError ?: "", color = FerrumColors.Danger, fontSize = 13.sp)
+                    }
                     Spacer(modifier = Modifier.height(20.dp))
                 }
                 item {
@@ -211,10 +229,7 @@ fun ImportScreen(
                         icon = R.drawable.ic_vault_file,
                         title = "Ferrum vault file",
                         subtitle = ".ferrumvault, encrypted",
-                        onClick = {
-                            pendingKind = PendingImportKind.FERRUM_VAULT
-                            openDocumentLauncher.launch(arrayOf("*/*"))
-                        },
+                        onClick = { pickFile(PendingImportKind.FERRUM_VAULT) },
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                 }
@@ -248,8 +263,7 @@ fun ImportScreen(
                         subtitle = "CXF 1.0 JSON",
                         onClick = {
                             cxfError = null
-                            pendingKind = PendingImportKind.CXF
-                            openDocumentLauncher.launch(arrayOf("*/*"))
+                            pickFile(PendingImportKind.CXF)
                         },
                     )
                     if (importing && pendingKind == PendingImportKind.CXF) {

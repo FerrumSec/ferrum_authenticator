@@ -1,6 +1,7 @@
 package com.ferrumsec.authenticator
 
 import android.app.Application
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -97,6 +98,48 @@ class DeepLinkRoutingInstrumentedTest {
         val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         assertNull(DeepLinkIntents.launchUriOrNull(launcherIntent, savedInstanceState = null))
         assertNull(DeepLinkIntents.launchUriOrNull(null, savedInstanceState = null))
+    }
+
+    // --- What the Activity keeps of the Intent that started it: nothing -----------------------------
+
+    @Test
+    fun theBareIntent_carriesTheComponent_andNothingAnotherAppPutInTheLaunchIntent() {
+        // An explicit Intent to the exported Activity, as crafted by another app: the
+        // Navigation library's own "go to these destinations" extra, plus everything else an
+        // Intent can carry.
+        val component = ComponentName("com.ferrumsec.authenticator", "com.ferrumsec.authenticator.MainActivity")
+        val crafted = Intent(Intent.ACTION_VIEW, Uri.parse(sampleOtpauthUri))
+            .setComponent(component)
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            .putExtra("android-support-nav:controller:deepLinkIds", intArrayOf(0, -722397463))
+            .putExtra("android-support-nav:controller:deepLinkExtras", Bundle().apply { putString("entryId", "x") })
+            .putExtra("anything-else", "at all")
+
+        val bare = DeepLinkIntents.bareIntent(crafted.component)
+
+        assertEquals(component, bare.component)
+        assertNull("no extras survive — in particular not the navigation deep-link ids", bare.extras)
+        assertFalse(bare.hasExtra("android-support-nav:controller:deepLinkIds"))
+        assertNull(bare.action)
+        assertNull(bare.data)
+        assertNull(bare.categories)
+        assertEquals(0, bare.flags)
+        assertNull("and it is not a link: nothing for a later reader to hand over again", DeepLinkIntents.otpauthUriOrNull(bare))
+    }
+
+    @Test
+    fun theLinkIsReadFromTheRealIntent_beforeItIsReplaced() {
+        // The order MainActivity.onCreate uses: take the otpauth string, then go bare.
+        val real = Intent(Intent.ACTION_VIEW, Uri.parse(sampleOtpauthUri))
+            .putExtra("android-support-nav:controller:deepLinkIds", intArrayOf(0, 1))
+
+        val link = DeepLinkIntents.launchUriOrNull(real, savedInstanceState = null)
+        val kept = DeepLinkIntents.bareIntent(real.component)
+
+        assertEquals("the one thing the app takes from a launch Intent still arrives", sampleOtpauthUri, link)
+        assertNull(kept.extras)
+        assertNull(DeepLinkIntents.launchUriOrNull(kept, savedInstanceState = null))
     }
 
     // --- The link is held until the vault is open, then handed over exactly once -----------------

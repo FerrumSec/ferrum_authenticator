@@ -38,7 +38,17 @@ class MainActivity : FragmentActivity() {
         // `intent` is still that same launch intent on every later re-creation (rotation, theme
         // change, restore after process death) — see DeepLinkIntents.launchUriOrNull for why
         // those must not hand the link over again.
-        DeepLinkIntents.launchUriOrNull(intent, savedInstanceState)?.let(viewModel::handleDeepLinkUri)
+        val launchUri = DeepLinkIntents.launchUriOrNull(intent, savedInstanceState)
+
+        // That string is all this app takes from a launch Intent. The Intent itself came from
+        // whoever started this exported Activity, so it is replaced — before the ViewModel or
+        // any UI exists — with one that says nothing: see DeepLinkIntents.bareIntent for what
+        // the Navigation library would otherwise do with a crafted extra after every unlock.
+        // On every creation, not just the first; and onNewIntent never calls setIntent, so a
+        // later Intent can't put anything back.
+        intent = DeepLinkIntents.bareIntent(componentName)
+
+        launchUri?.let(viewModel::handleDeepLinkUri)
 
         setContent {
             FerrumApp(viewModel = viewModel)
@@ -52,6 +62,9 @@ class MainActivity : FragmentActivity() {
     // (I3), and it never navigates. [AppViewModel] holds the link until the vault is open, and
     // `FerrumApp` takes it from there exactly once — so a link can't put Confirm entry on top of
     // the Lock screen (I8), however the app was started.
+    //
+    // Deliberately no `setIntent(intent)` here: `getIntent()` stays the bare Intent onCreate
+    // installed, so nothing that reads it later can be steered by what another app sends.
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         DeepLinkIntents.otpauthUriOrNull(intent)?.let(viewModel::handleDeepLinkUri)

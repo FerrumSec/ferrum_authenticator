@@ -1,5 +1,6 @@
 package com.ferrumsec.authenticator
 
+import android.content.ComponentName
 import android.content.Intent
 import android.os.Bundle
 
@@ -40,4 +41,21 @@ object DeepLinkIntents {
         if (intent != null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return null
         return otpauthUriOrNull(intent)
     }
+
+    /**
+     * The Intent [MainActivity] keeps once `onCreate` has read the one thing it wants from the
+     * real one (the `otpauth://` string, via [launchUriOrNull]): the same component and nothing
+     * else — no action, no data, no flags, no extras.
+     *
+     * The Activity is exported, so anything on the device can start it with an Intent of its own
+     * making, and other code reads `activity.intent` long after `onCreate`. In particular the
+     * Navigation library calls `handleDeepLink(activity.intent)` every time a new controller is
+     * given its graph, and honours an extra named `android-support-nav:controller:deepLinkIds`
+     * as "go to these destinations". This app builds a new controller after every unlock, so
+     * one crafted launch Intent chose the screen each session opened on — the plain-text export
+     * instead of the code list, say — for as long as the Activity lived. Replacing the Intent
+     * leaves nothing for any later reader to act on. It has to happen on *every* creation: a
+     * re-created Activity is handed the original Intent again.
+     */
+    fun bareIntent(component: ComponentName?): Intent = Intent().setComponent(component)
 }

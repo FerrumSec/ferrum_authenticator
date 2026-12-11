@@ -5,6 +5,8 @@ import android.content.Context
 import android.os.Bundle
 import android.os.Parcel
 import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -23,6 +25,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.ferrum_ffi.FfiAlgorithm
+import uniffi.ferrum_ffi.FfiMergeReport
 import uniffi.ferrum_ffi.FfiOtpType
 import uniffi.ferrum_ffi.validateManualEntry
 
@@ -221,6 +224,88 @@ class LockStateInstrumentedTest {
         onMain { viewModel.lockVault() }
 
         assertNull("a typed/scanned secret must not sit in memory behind the Lock screen", viewModel.pendingDraft)
+    }
+
+    @Test
+    fun lockVault_dropsTheLastImportOutcome_becauseItCanCarryTextFromTheImportedFile() {
+        val viewModel = onboardedViewModel()
+        onMain {
+            viewModel.openVault(vaultKey)
+            viewModel.recordImportOutcome(
+                ImportOutcome.PlainOtpauthList(
+                    report = FfiMergeReport(added = 1u, updated = 0u, skipped = 0u),
+                    badLines = emptyList(),
+                ),
+            )
+        }
+        assertNotNull(viewModel.lastImportOutcome)
+
+        onMain { viewModel.lockVault() }
+
+        assertNull("an import's result card must not survive behind the Lock screen", viewModel.lastImportOutcome)
+    }
+
+    /** Stands in for a destination's ViewModel living in the session's store. */
+    class ProbeViewModel : ViewModel() {
+        var cleared = false
+            private set
+
+        override fun onCleared() {
+            cleared = true
+        }
+    }
+
+    @Test
+    fun lockVault_clearsTheSessionsViewModels_atTheLock_notAtTheNextUnlock() {
+        val viewModel = onboardedViewModel()
+        lateinit var probe: ProbeViewModel
+        onMain {
+            viewModel.openVault(vaultKey)
+            probe = ViewModelProvider(viewModel.uiSession)[ProbeViewModel::class.java]
+        }
+        assertFalse(probe.cleared)
+
+        onMain { viewModel.lockVault() }
+
+        assertTrue(
+            "a session's ViewModels must not outlive the lock that ends it — and the next " +
+                "unlock may be hours away, or never",
+            probe.cleared,
+        )
+    }
+
+    @Test
+    fun closingTheVaultMidOnboarding_doesNotClearTheOnboardingSessionsViewModels() {
+        // The app isn't locked then (LockState): the onboarding screens stay up, and their
+        // navigation state lives in this store.
+        val viewModel = newViewModel()
+        lateinit var probe: ProbeViewModel
+        onMain {
+            viewModel.openVault(vaultKey) // step 2
+            probe = ViewModelProvider(viewModel.uiSession)[ProbeViewModel::class.java]
+            viewModel.lockVault() // backgrounded on step 3
+        }
+
+        assertFalse(viewModel.isLocked)
+        assertFalse("the onboarding session is still on screen", probe.cleared)
+    }
+
+    @Test
+    fun theSessionThatReplacesALockedOne_startsWithAnEmptyStore() {
+        val viewModel = onboardedViewModel()
+        lateinit var before: ProbeViewModel
+        lateinit var after: ProbeViewModel
+        onMain {
+            viewModel.openVault(vaultKey)
+            before = ViewModelProvider(viewModel.uiSession)[ProbeViewModel::class.java]
+            viewModel.lockVault()
+            viewModel.openVault(vaultKey)
+            after = ViewModelProvider(viewModel.uiSession)[ProbeViewModel::class.java]
+        }
+
+        assertTrue(before.cleared)
+        assertFalse(after.cleared)
+        assertNotEquals("nothing is carried from one session's store into the next", before, after)
     }
 
     // --- Onboarding ---------------------------------------------------------------------------

@@ -45,7 +45,9 @@ object LockState {
  *   restored into that same session — i.e. across a rotation or theme change — and never into the
  *   session after a re-lock, nor into a new process, whose `AppViewModel` has a different [id];
  * - the destinations' ViewModels survive configuration changes (this object lives in the
- *   Activity-retained `AppViewModel`) but not the session: [close] clears them.
+ *   Activity-retained `AppViewModel`) but not the session: [close] clears them, and
+ *   `AppViewModel.lockVault` calls it the moment a lock ends the session — not later, at the
+ *   next unlock.
  *
  * [id] is random, not a counter: the first session of a new process must not collide with the
  * first session of the process whose saved state it was handed.

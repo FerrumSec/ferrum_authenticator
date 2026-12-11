@@ -53,6 +53,7 @@ import com.ferrumsec.authenticator.ExportFileWriter
 import com.ferrumsec.authenticator.ExportValidation
 import com.ferrumsec.authenticator.FfiErrorMessages
 import com.ferrumsec.authenticator.OwnPickerAutoLock
+import com.ferrumsec.authenticator.PendingExportBytes
 import com.ferrumsec.authenticator.R
 import com.ferrumsec.authenticator.SensitiveActionAuth
 import com.ferrumsec.authenticator.SettingsRepository
@@ -133,17 +134,21 @@ fun ExportScreen(
                 var confirmation by remember { mutableStateOf("") }
                 var errorText by remember { mutableStateOf<String?>(null) }
                 var exporting by remember { mutableStateOf(false) }
-                var pendingBytes by remember { mutableStateOf<ByteArray?>(null) }
+                // The sealed export, held only for the save picker's round trip and wiped on
+                // every path that doesn't write it — see [PendingExportBytes].
+                val pendingExport = remember { PendingExportBytes() }
 
                 // One of the app's own pickers — see [rememberOwnPickerLauncher]: auto-lock is
-                // held off while the user chooses where to save.
+                // held off while the user chooses where to save. If the vault locks before the
+                // picker's result arrives, the launcher drops the result and nothing is written.
                 val saveLauncher = rememberOwnPickerLauncher(
                     ActivityResultContracts.CreateDocument("application/octet-stream"),
                     ownPickerAutoLock,
+                    onResultDropped = { pendingExport.wipe() },
                 ) { uri: Uri? ->
-                    val bytes = pendingBytes
-                    pendingBytes = null
+                    val bytes = pendingExport.take()
                     if (uri == null || bytes == null) {
+                        bytes?.fill(0)
                         return@rememberOwnPickerLauncher
                     }
                     val written = ExportFileWriter.write(context.contentResolver, uri, bytes)
@@ -173,9 +178,16 @@ fun ExportScreen(
                             val bytes = withContext(Dispatchers.IO) {
                                 vaultRepository.requireHandle().exportToPassphrase(passphrase)
                             }
-                            pendingBytes = bytes
+                            pendingExport.hold(bytes)
                             val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-                            saveLauncher.launch("ferrum-backup-$stamp.ferrumvault")
+                            // The derivation above takes a while, and the user may have left the
+                            // app during it. The launcher then refuses to open a picker (and to
+                            // suspend auto-lock for one) — see [OwnPickerLauncher].
+                            val launch = saveLauncher.launch("ferrum-backup-$stamp.ferrumvault")
+                            if (launch != PickerLaunch.LAUNCHED) {
+                                pendingExport.wipe()
+                                errorText = launch.failureMessage
+                            }
                         } catch (e: FfiVaultException) {
                             errorText = FfiErrorMessages.forVaultError(e)
                         } finally {

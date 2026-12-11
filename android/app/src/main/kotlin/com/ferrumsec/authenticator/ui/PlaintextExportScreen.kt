@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import com.ferrumsec.authenticator.ExportFileWriter
 import com.ferrumsec.authenticator.OwnPickerAutoLock
+import com.ferrumsec.authenticator.PendingExportBytes
 import com.ferrumsec.authenticator.SensitiveActionAuth
 import com.ferrumsec.authenticator.VaultRepository
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
@@ -124,18 +125,23 @@ fun PlaintextExportScreen(
                 var selectedFormat by remember { mutableStateOf(PlaintextFormat.OTPAUTH_LIST) }
                 var showConfirmDialog by remember { mutableStateOf(false) }
                 var exporting by remember { mutableStateOf(false) }
-                var pendingBytes by remember { mutableStateOf<ByteArray?>(null) }
+                // Every seed in the clear, held only for the save picker's round trip and
+                // wiped on every path that doesn't write it — see [PendingExportBytes].
+                val pendingExport = remember { PendingExportBytes() }
                 var errorText by remember { mutableStateOf<String?>(null) }
 
                 // One of the app's own pickers — see [rememberOwnPickerLauncher]: auto-lock is
-                // held off while the user chooses where to save.
+                // held off while the user chooses where to save. If the vault locks before the
+                // picker's result arrives, the launcher drops the result: an unprotected file
+                // is never written after a lock.
                 val saveLauncher = rememberOwnPickerLauncher(
                     ActivityResultContracts.CreateDocument("*/*"),
                     ownPickerAutoLock,
+                    onResultDropped = { pendingExport.wipe() },
                 ) { uri: Uri? ->
-                    val bytes = pendingBytes
-                    pendingBytes = null
+                    val bytes = pendingExport.take()
                     if (uri == null || bytes == null) {
+                        bytes?.fill(0)
                         return@rememberOwnPickerLauncher
                     }
                     val written = ExportFileWriter.write(context.contentResolver, uri, bytes)
@@ -155,17 +161,24 @@ fun PlaintextExportScreen(
                     scope.launch {
                         val handle = vaultRepository.requireHandle()
                         val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-                        when (selectedFormat) {
+                        val fileName = when (selectedFormat) {
                             PlaintextFormat.OTPAUTH_LIST -> {
                                 val text = withContext(Dispatchers.IO) { handle.exportOtpauthList() }
-                                pendingBytes = text.toByteArray(Charsets.UTF_8)
-                                saveLauncher.launch("ferrum-export-$stamp.txt")
+                                pendingExport.hold(text.toByteArray(Charsets.UTF_8))
+                                "ferrum-export-$stamp.txt"
                             }
                             PlaintextFormat.CXF -> {
                                 val result = withContext(Dispatchers.IO) { handle.exportCxf() }
-                                pendingBytes = result.data
-                                saveLauncher.launch("ferrum-export-$stamp.cxf.json")
+                                pendingExport.hold(result.data)
+                                "ferrum-export-$stamp.cxf.json"
                             }
+                        }
+                        // The user may have left the app while the export was being built; the
+                        // launcher then refuses to open a picker — see [OwnPickerLauncher].
+                        val launch = saveLauncher.launch(fileName)
+                        if (launch != PickerLaunch.LAUNCHED) {
+                            pendingExport.wipe()
+                            errorText = launch.failureMessage
                         }
                         exporting = false
                     }
