@@ -32,6 +32,17 @@
 //! How the label is split into issuer and account is described on
 //! [`parse_otpauth`].
 //!
+//! # Errors say what is wrong, never what the input was
+//!
+//! A link is a seed, and what fails to parse as a link may be one too — a
+//! pasted secret, a line of someone's export. So no [`UriError`] carries
+//! anything taken from its input: not the scheme it had instead of
+//! `otpauth`, not the value that was not a number, not a parser's own
+//! message. A variant holds nothing, or text written in this file
+//! (`&'static str` — the type cannot hold anything else), or a position, or
+//! a number bounded by [`reported_number`]. An error from this crate can be
+//! shown, stored or logged as it is.
+//!
 //! # Secrets
 //!
 //! A seed is held in `crypto`'s [`SecretBytes`]/[`SecretString`] — wiped
@@ -140,39 +151,122 @@ pub const DEFAULT_ALGORITHM: Algorithm = Algorithm::Sha1;
 pub const DEFAULT_DIGITS: u32 = 6;
 pub const DEFAULT_PERIOD_SECS: u64 = 30;
 
+/// The largest number read out of the input that an error repeats exactly.
+/// Anything larger is reported as this ("100000 or more").
+///
+/// A number an error repeats — "digits must be between 6 and 8, got 9" —
+/// was parsed from the input, and a long enough run of digits can be
+/// somebody's secret (Base32 uses `2`–`7`). Five digits are enough for every
+/// value a person could have meant, and far too few to be one.
+pub const REPORTED_NUMBER_CAP: u64 = 100_000;
+
+/// `number` as an error may carry it: itself up to [`REPORTED_NUMBER_CAP`],
+/// and that cap for anything larger. Every number that reaches an error
+/// from input — here, in the importers and at the FFI — goes through this.
+/// (A position, a line number or a count is not such a number: it says
+/// where or how many, not what the input contained.)
+pub fn reported_number(number: u64) -> u64 {
+    number.min(REPORTED_NUMBER_CAP)
+}
+
+/// How a number that went through [`reported_number`] is written in a
+/// message: the number, or "100000 or more".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReportedNumber(pub u64);
+
+impl std::fmt::Display for ReportedNumber {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0 >= REPORTED_NUMBER_CAP {
+            write!(f, "{REPORTED_NUMBER_CAP} or more")
+        } else {
+            write!(f, "{}", self.0)
+        }
+    }
+}
+
+/// Why some text is not a Base32 secret: what is wrong with it and where —
+/// never the text, or any character of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Base32Fault {
+    /// One of four fixed descriptions.
+    pub what: &'static str,
+    /// Where the problem is: an index into the text once its whitespace is
+    /// removed, counting from 0.
+    pub position: usize,
+}
+
+impl Base32Fault {
+    fn from_decoder(error: data_encoding::DecodeError) -> Self {
+        // The decoder's own error holds a kind and a position and nothing
+        // of the input; its wording is replaced by this crate's anyway, so
+        // that what an error says does not depend on a library's version.
+        let what = match error.kind {
+            data_encoding::DecodeKind::Length => "the wrong number of characters",
+            data_encoding::DecodeKind::Symbol => "a character that is not Base32",
+            data_encoding::DecodeKind::Trailing => "an incomplete last character",
+            data_encoding::DecodeKind::Padding => "the wrong amount of padding",
+        };
+        Base32Fault { what, position: error.position }
+    }
+}
+
+impl std::fmt::Display for Base32Fault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} at position {}", self.what, self.position)
+    }
+}
+
 /// Everything that can go wrong parsing an `otpauth://` URI. Every variant
 /// is a rejection with a specific, user-facing-able reason — this type
 /// never needs to be reached via a panic (fuzzed in `fuzz/`).
+///
+/// **No variant carries anything from the input** — see "Errors say what is
+/// wrong, never what the input was" in this module's documentation. The
+/// payload types enforce it: a `&'static str` or a [`Base32Fault`] cannot
+/// hold a piece of a link, and the two numbers are bounded by
+/// [`reported_number`] where they are made.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum UriError {
-    #[error("not a valid URI: {0}")]
-    Malformed(String),
-    #[error("expected scheme \"otpauth\", got {0:?}")]
-    WrongScheme(String),
-    #[error("unsupported otpauth type {0:?} (expected \"totp\" or \"hotp\")")]
-    UnsupportedType(String),
+    /// The text is not a link this crate can take apart; the payload is one
+    /// of this crate's own descriptions of why.
+    #[error("not a valid link: {0}")]
+    Malformed(&'static str),
+    /// One of [`SINGLE_USE_PARAMS`] — named from that list, not from the
+    /// link — is there more than once.
+    #[error("the \"{0}\" parameter appears more than once")]
+    RepeatedParameter(&'static str),
+    /// A link, but not an `otpauth://` one. What it was instead is not
+    /// kept: text shaped `SECRET:label` parses as a link whose "scheme" is
+    /// the secret.
+    #[error("not an otpauth:// link")]
+    WrongScheme,
+    /// `otpauth://` followed by something other than `totp` or `hotp`.
+    #[error("unsupported otpauth type (expected \"totp\" or \"hotp\")")]
+    UnsupportedType,
     #[error("missing or empty label")]
     MissingLabel,
     #[error("missing required \"secret\" parameter")]
     MissingSecret,
     #[error("invalid Base32 secret: {0}")]
-    InvalidSecret(String),
+    InvalidSecret(Base32Fault),
     #[error("empty secret")]
     EmptySecret,
-    #[error("invalid \"algorithm\" value {0:?} (expected SHA1, SHA256, or SHA512)")]
-    InvalidAlgorithm(String),
-    #[error("invalid \"digits\" value {0:?}")]
-    InvalidDigitsValue(String),
-    #[error("digits must be between 6 and 8, got {0}")]
+    #[error("unsupported \"algorithm\" value (expected SHA1, SHA256, or SHA512)")]
+    InvalidAlgorithm,
+    #[error("the \"digits\" value is not a number")]
+    InvalidDigitsValue,
+    /// The number is bounded by [`reported_number`].
+    #[error("digits must be between 6 and 8, got {}", ReportedNumber(u64::from(*.0)))]
     DigitsOutOfRange(u32),
-    #[error("invalid \"period\" value {0:?}")]
-    InvalidPeriodValue(String),
-    #[error("period must be between 15 and 300 seconds, got {0}")]
+    #[error("the \"period\" value is not a number")]
+    InvalidPeriodValue,
+    /// The number is bounded by [`reported_number`].
+    #[error("period must be between 15 and 300 seconds, got {}", ReportedNumber(*.0))]
     PeriodOutOfRange(u64),
     #[error("hotp entries require a \"counter\" parameter")]
     MissingCounter,
-    #[error("invalid \"counter\" value {0:?}")]
-    InvalidCounterValue(String),
+    #[error("the \"counter\" value is not a number")]
+    InvalidCounterValue,
 }
 
 /// Normalizes a user- or QR-provided Base32 secret per FR-AC-2: accepts
@@ -213,11 +307,11 @@ pub fn decode_base32_secret(input: &str) -> Result<SecretBytes, UriError> {
     }
     let room = data_encoding::BASE32
         .decode_len(text.len())
-        .map_err(|e| UriError::InvalidSecret(e.to_string()))?;
+        .map_err(|e| UriError::InvalidSecret(Base32Fault::from_decoder(e)))?;
     let mut decoded = SecretBytes::new(vec![0u8; room]);
     let len = data_encoding::BASE32
         .decode_mut(text, decoded.expose_mut())
-        .map_err(|partial| UriError::InvalidSecret(partial.error.to_string()))?;
+        .map_err(|partial| UriError::InvalidSecret(Base32Fault::from_decoder(partial.error)))?;
     decoded.expose_mut().truncate(len);
     if decoded.expose().is_empty() {
         return Err(UriError::EmptySecret);
@@ -233,13 +327,13 @@ pub fn encode_base32_secret(secret: &[u8]) -> SecretString {
     SecretString::new(data_encoding::BASE32_NOPAD.encode(secret))
 }
 
-/// Percent-decodes (part of) a label. The error text is the decoder's own
-/// "invalid utf-8 sequence at index N" — it never quotes the label.
+/// Percent-decodes (part of) a label. The error is a fixed text; it says
+/// nothing of the label.
 fn decode_label_text(raw: &str) -> Result<String, UriError> {
     percent_decode_str(raw)
         .decode_utf8()
         .map(|text| text.into_owned())
-        .map_err(|e| UriError::Malformed(e.to_string()))
+        .map_err(|_| UriError::Malformed("its label is not valid UTF-8"))
 }
 
 /// Splits a still-percent-encoded label into `(issuer, account)` given the
@@ -319,7 +413,7 @@ fn split_label(raw_label: &str, issuer_param: Option<String>) -> Result<(Option<
 /// # Repeated parameters
 ///
 /// A link that names one of [`SINGLE_USE_PARAMS`] more than once is rejected
-/// with [`UriError::Malformed`] — never resolved first-wins or last-wins.
+/// with [`UriError::RepeatedParameter`] — never resolved first-wins or last-wins.
 /// Other (unrecognized) parameters are kept in `extra_params`; if one of
 /// those is repeated the last value is kept.
 ///
@@ -335,7 +429,10 @@ fn split_label(raw_label: &str, issuer_param: Option<String>) -> Result<(Option<
 /// that needs percent-encoding added outgrows it), and the percent-decoded
 /// copy `url` makes of a `secret` value that contains `%` or `+`.
 pub fn parse_otpauth(uri: &str) -> Result<EntryDraft, UriError> {
-    let url = Url::parse(uri).map_err(|e| UriError::Malformed(e.to_string()))?;
+    // (`url`'s own message is one of ten fixed strings and says nothing of
+    // the text either; this crate's own is used so that the error's type
+    // can promise it.)
+    let url = Url::parse(uri).map_err(|_| UriError::Malformed("it could not be read as a link"))?;
     let parsed = parse_url(&url);
     // `url`'s buffer holds the link. Taken out of it and wiped, whatever
     // `parse_url` made of it.
@@ -346,13 +443,13 @@ pub fn parse_otpauth(uri: &str) -> Result<EntryDraft, UriError> {
 /// [`parse_otpauth`] proper, on a link `url` has already taken apart.
 fn parse_url(url: &Url) -> Result<EntryDraft, UriError> {
     if url.scheme() != "otpauth" {
-        return Err(UriError::WrongScheme(url.scheme().to_string()));
+        return Err(UriError::WrongScheme);
     }
 
     let otp_type = match url.host_str() {
         Some("totp") => OtpType::Totp,
         Some("hotp") => OtpType::Hotp,
-        other => return Err(UriError::UnsupportedType(other.unwrap_or("").to_string())),
+        _ => return Err(UriError::UnsupportedType),
     };
 
     // Still percent-encoded: whether a colon in the label was written
@@ -378,9 +475,7 @@ fn parse_url(url: &Url) -> Result<EntryDraft, UriError> {
             if params.contains_key(*name) || (*name == "secret" && secret_text.is_some()) {
                 // `name` is one of six fixed words — nothing from the link
                 // itself is quoted here, least of all either value.
-                return Err(UriError::Malformed(format!(
-                    "the \"{name}\" parameter appears more than once"
-                )));
+                return Err(UriError::RepeatedParameter(name));
             }
         }
         if k == "secret" {
@@ -405,18 +500,18 @@ fn parse_url(url: &Url) -> Result<EntryDraft, UriError> {
             "SHA1" => Algorithm::Sha1,
             "SHA256" => Algorithm::Sha256,
             "SHA512" => Algorithm::Sha512,
-            _ => return Err(UriError::InvalidAlgorithm(value)),
+            _ => return Err(UriError::InvalidAlgorithm),
         },
     };
 
     let digits = match params.remove("digits") {
         None => DEFAULT_DIGITS,
         Some(value) => {
-            let parsed: u32 = value
-                .parse()
-                .map_err(|_| UriError::InvalidDigitsValue(value.clone()))?;
+            let parsed: u32 = value.parse().map_err(|_| UriError::InvalidDigitsValue)?;
             if !(otp::MIN_DIGITS..=otp::MAX_DIGITS).contains(&parsed) {
-                return Err(UriError::DigitsOutOfRange(parsed));
+                // At most `REPORTED_NUMBER_CAP`, so it fits.
+                let reported = reported_number(u64::from(parsed)) as u32;
+                return Err(UriError::DigitsOutOfRange(reported));
             }
             parsed
         }
@@ -427,11 +522,9 @@ fn parse_url(url: &Url) -> Result<EntryDraft, UriError> {
             let period = match params.remove("period") {
                 None => DEFAULT_PERIOD_SECS,
                 Some(value) => {
-                    let parsed: u64 = value
-                        .parse()
-                        .map_err(|_| UriError::InvalidPeriodValue(value.clone()))?;
+                    let parsed: u64 = value.parse().map_err(|_| UriError::InvalidPeriodValue)?;
                     if !(otp::MIN_PERIOD_SECS..=otp::MAX_PERIOD_SECS).contains(&parsed) {
-                        return Err(UriError::PeriodOutOfRange(parsed));
+                        return Err(UriError::PeriodOutOfRange(reported_number(parsed)));
                     }
                     parsed
                 }
@@ -443,9 +536,7 @@ fn parse_url(url: &Url) -> Result<EntryDraft, UriError> {
         }
         OtpType::Hotp => {
             let value = params.remove("counter").ok_or(UriError::MissingCounter)?;
-            let parsed: u64 = value
-                .parse()
-                .map_err(|_| UriError::InvalidCounterValue(value.clone()))?;
+            let parsed: u64 = value.parse().map_err(|_| UriError::InvalidCounterValue)?;
             (None, Some(parsed))
         }
     };
@@ -803,7 +894,8 @@ mod tests {
             ("period", "60"),
             ("counter", "2"),
         ] {
-            let expected = UriError::Malformed(format!("the \"{name}\" parameter appears more than once"));
+            let expected = UriError::RepeatedParameter(name);
+            assert_eq!(expected.to_string(), format!("the \"{name}\" parameter appears more than once"));
 
             // Appended (the old parser took this one), prepended (a
             // first-wins parser would take the original), written with a
@@ -832,8 +924,8 @@ mod tests {
         // HOTP one, but the rule is about the link, not the entry type.
         let totp = "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&counter=1&counter=2";
         let hotp = "otpauth://hotp/Example:alice?secret=JBSWY3DPEHPK3PXP&counter=1&period=30&period=60";
-        assert!(matches!(parse_otpauth(totp), Err(UriError::Malformed(_))));
-        assert!(matches!(parse_otpauth(hotp), Err(UriError::Malformed(_))));
+        assert_eq!(parse_otpauth(totp), Err(UriError::RepeatedParameter("counter")));
+        assert_eq!(parse_otpauth(hotp), Err(UriError::RepeatedParameter("period")));
     }
 
     #[test]
@@ -861,7 +953,7 @@ mod tests {
     #[test]
     fn rejects_foreign_scheme() {
         let err = parse_otpauth("https://example.com/totp/Example:alice?secret=AAAA").unwrap_err();
-        assert!(matches!(err, UriError::WrongScheme(ref s) if s == "https"));
+        assert_eq!(err, UriError::WrongScheme);
     }
 
     #[test]
@@ -923,7 +1015,154 @@ mod tests {
             "otpauth://totp/Example:alice@example.com?secret=JBSWY3DPEHPK3PXP&algorithm=MD5",
         )
         .unwrap_err();
-        assert_eq!(err, UriError::InvalidAlgorithm("MD5".to_string()));
+        assert_eq!(err, UriError::InvalidAlgorithm);
+    }
+
+    // ---- An error says what is wrong, never what the input was -----------
+
+    /// A seed, as it might be pasted or scanned into the wrong place.
+    const SEED: &str = "JBSWY3DPEHPK3PXP";
+    /// A seed that happens to be all digits (Base32 uses `2`–`7`), so that
+    /// it parses as a number wherever a number is expected.
+    const NUMERIC_SEED: &str = "2345672345672345";
+
+    /// Neither seed, nor any eight characters in a row of either, appears
+    /// in what `error` shows — as a message or as `{:?}` — in any letter
+    /// case (`url` lower-cases a scheme and a host before this crate sees
+    /// them).
+    fn assert_says_nothing_of_the_seeds(error: &UriError, input: &str) {
+        let shown = format!("{error} | {error:?}").to_lowercase();
+        for seed in [SEED, NUMERIC_SEED] {
+            let seed = seed.to_lowercase();
+            for start in 0..=seed.len() - 8 {
+                let piece = &seed[start..start + 8];
+                assert!(!shown.contains(piece), "{input:?} -> {shown:?} repeats {piece:?} of the input");
+            }
+        }
+    }
+
+    #[test]
+    fn no_error_repeats_a_seed_that_was_put_in_the_wrong_place() {
+        let good = "otpauth://totp/Example:alice?secret=KRSXG5CTMVRXEZLU";
+        let cases: Vec<(String, UriError)> = vec![
+            // Not a link at all: a bare secret, pasted where a link goes.
+            (SEED.to_string(), UriError::Malformed("it could not be read as a link")),
+            // `SECRET:label` is a link as far as `url` is concerned — one
+            // whose scheme is the secret.
+            (format!("{SEED}:alice"), UriError::WrongScheme),
+            (format!("{SEED}://totp/alice?secret={SEED}"), UriError::WrongScheme),
+            // Where the type goes.
+            (format!("otpauth://{SEED}/alice?secret=KRSXG5CTMVRXEZLU"), UriError::UnsupportedType),
+            // Where each parameter's value goes.
+            (format!("{good}&algorithm={SEED}"), UriError::InvalidAlgorithm),
+            (format!("{good}&digits={SEED}"), UriError::InvalidDigitsValue),
+            (format!("{good}&period={SEED}"), UriError::InvalidPeriodValue),
+            (
+                format!("otpauth://hotp/alice?secret=KRSXG5CTMVRXEZLU&counter={SEED}"),
+                UriError::InvalidCounterValue,
+            ),
+            // A secret that is one character off being valid.
+            (
+                format!("otpauth://totp/alice?secret={}!", &SEED[..15]),
+                UriError::InvalidSecret(Base32Fault { what: "a character that is not Base32", position: 15 }),
+            ),
+            // …and one that is one character too long (it is padded out to
+            // a whole group before it is decoded, and that group is one
+            // the alphabet does not allow).
+            (
+                format!("otpauth://totp/alice?secret={SEED}A"),
+                UriError::InvalidSecret(Base32Fault { what: "the wrong amount of padding", position: 17 }),
+            ),
+            // The secret given twice.
+            (format!("{good}&secret={SEED}"), UriError::RepeatedParameter("secret")),
+            // In the label, with nothing else right about the link.
+            (format!("otpauth://totp/{SEED}"), UriError::MissingSecret),
+            (format!("otpauth://totp/{SEED}%FF?secret={SEED}"), UriError::Malformed("its label is not valid UTF-8")),
+            (format!("otpauth://hotp/{SEED}?secret={SEED}"), UriError::MissingCounter),
+            // A seed made of digits is a number wherever a number goes. Too
+            // large for the type, it is "not a number"; within it, it is a
+            // number out of range — and is reported as the cap, not as
+            // itself.
+            (format!("{good}&digits={NUMERIC_SEED}"), UriError::InvalidDigitsValue),
+            (format!("{good}&digits={}", &NUMERIC_SEED[..9]), UriError::DigitsOutOfRange(100_000)),
+            (format!("{good}&period={NUMERIC_SEED}"), UriError::PeriodOutOfRange(100_000)),
+        ];
+
+        for (input, expected) in cases {
+            let error = parse_otpauth(&input).expect_err(&input);
+            assert_eq!(error, expected, "{input}");
+            assert_says_nothing_of_the_seeds(&error, &input);
+        }
+
+        // The same for a secret decoded on its own (Add by hand).
+        for typed in [format!("{}!", &SEED[..15]), format!("{SEED}="), format!("{SEED}{SEED}1"), "=".repeat(8)] {
+            if let Err(error) = decode_base32_secret(&typed) {
+                assert_says_nothing_of_the_seeds(&error, &typed);
+            }
+        }
+    }
+
+    #[test]
+    fn a_number_from_the_input_is_repeated_only_while_it_is_small() {
+        // What a person could have meant is said back exactly…
+        assert_eq!(reported_number(9), 9);
+        assert_eq!(reported_number(86_400), 86_400);
+        assert_eq!(reported_number(99_999), 99_999);
+        assert_eq!(ReportedNumber(99_999).to_string(), "99999");
+        // …and anything longer is not said back at all.
+        assert_eq!(reported_number(100_000), 100_000);
+        assert_eq!(reported_number(100_001), 100_000);
+        assert_eq!(reported_number(u64::MAX), 100_000);
+        assert_eq!(ReportedNumber(reported_number(2_345_672_345_672_345)).to_string(), "100000 or more");
+
+        let small = parse_otpauth("otpauth://totp/a?secret=KRSXG5CTMVRXEZLU&digits=9").unwrap_err();
+        assert_eq!(small.to_string(), "digits must be between 6 and 8, got 9");
+        let large = parse_otpauth("otpauth://totp/a?secret=KRSXG5CTMVRXEZLU&period=4294967296").unwrap_err();
+        assert_eq!(large, UriError::PeriodOutOfRange(100_000));
+        assert_eq!(large.to_string(), "period must be between 15 and 300 seconds, got 100000 or more");
+    }
+
+    /// Compiles only while the payloads of [`UriError`] are types that
+    /// cannot hold a piece of the input: text written in this file, a fault
+    /// made of such text and a position, or a number. A variant given a
+    /// `String` again does not get past the `match` below.
+    #[test]
+    fn the_error_type_has_nowhere_to_put_a_piece_of_the_input() {
+        fn fixed_text(_: &'static str) {}
+        fn number(_: u64) {}
+
+        for error in [
+            UriError::Malformed("x"),
+            UriError::RepeatedParameter("secret"),
+            UriError::InvalidSecret(Base32Fault { what: "x", position: 0 }),
+            UriError::DigitsOutOfRange(9),
+            UriError::PeriodOutOfRange(9),
+            UriError::WrongScheme,
+        ] {
+            match error {
+                UriError::Malformed(why) => fixed_text(why),
+                UriError::RepeatedParameter(name) => {
+                    fixed_text(name);
+                    assert!(SINGLE_USE_PARAMS.contains(&name));
+                }
+                UriError::InvalidSecret(Base32Fault { what, position }) => {
+                    fixed_text(what);
+                    number(position as u64);
+                }
+                UriError::DigitsOutOfRange(digits) => number(u64::from(digits)),
+                UriError::PeriodOutOfRange(period) => number(period),
+                UriError::WrongScheme
+                | UriError::UnsupportedType
+                | UriError::MissingLabel
+                | UriError::MissingSecret
+                | UriError::EmptySecret
+                | UriError::InvalidAlgorithm
+                | UriError::InvalidDigitsValue
+                | UriError::InvalidPeriodValue
+                | UriError::MissingCounter
+                | UriError::InvalidCounterValue => {}
+            }
+        }
     }
 
     // ---- Round-trip: parse -> serialize -> parse, semantic equivalence -
@@ -1293,6 +1532,26 @@ mod tests {
             if let Ok(draft) = parse_otpauth(&uri) {
                 let rewritten = to_otpauth_uri(&draft).release();
                 proptest::prop_assert_eq!(parse_otpauth(&rewritten), Ok(draft), "{} -> {}", uri, rewritten);
+            }
+        }
+
+        /// Whatever text a seed-shaped marker is embedded in, and wherever
+        /// in it, an error for that text does not contain the marker.
+        #[test]
+        fn an_error_never_repeats_a_marker_from_the_text_it_is_about(
+            before in "(otpauth://(totp|hotp)/|otpauth://|otpauth:|[a-z]{0,6}://)?[ -~]{0,24}",
+            joiner in proptest::sample::select(vec!["", "?secret=", "&secret=", "&digits=", "&period=", "&counter=", "&algorithm=", "&issuer=", ":", "/", "%"]),
+            marker in "[A-Z2-7]{16}",
+            after in "[ -~]{0,24}",
+        ) {
+            let input = format!("{before}{joiner}{marker}{after}");
+            if let Err(error) = parse_otpauth(&input) {
+                let shown = format!("{error} | {error:?}").to_lowercase();
+                proptest::prop_assert!(!shown.contains(&marker.to_lowercase()), "{} -> {}", input, shown);
+            }
+            if let Err(error) = decode_base32_secret(&input) {
+                let shown = format!("{error} | {error:?}").to_lowercase();
+                proptest::prop_assert!(!shown.contains(&marker.to_lowercase()), "{} -> {}", input, shown);
             }
         }
 

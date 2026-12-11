@@ -31,7 +31,7 @@ pub struct FfiCode {
 /// an [`crate::entry::FfiEntryDraft`] before anything is saved, and it's
 /// also what `VaultHandle::current_code` builds internally from a stored
 /// entry.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiCodeParams {
     pub otp_type: FfiOtpType,
     pub secret_base32: String,
@@ -47,6 +47,20 @@ pub struct FfiCodeParams {
     pub counter: Option<u64>,
 }
 
+// `{:?}` shows everything but the secret — see `FfiEntryDraft`'s.
+impl std::fmt::Debug for FfiCodeParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FfiCodeParams")
+            .field("otp_type", &self.otp_type)
+            .field("secret_base32", &crate::Redacted)
+            .field("algorithm", &self.algorithm)
+            .field("digits", &self.digits)
+            .field("period_secs", &self.period_secs)
+            .field("counter", &self.counter)
+            .finish()
+    }
+}
+
 /// Everything that can go wrong generating a code: a 1:1 mapping of
 /// `otp::OtpError`'s variants, plus [`FfiOtpError::InvalidSecret`] for a
 /// `secret_base32` that isn't valid Base32 (a case `otp::OtpError` itself
@@ -58,18 +72,28 @@ pub enum FfiOtpError {
     EmptySecret,
     #[error("invalid Base32 secret: {0}")]
     InvalidSecret(String),
-    #[error("digits must be between 6 and 8, got {got}")]
+    #[error("digits must be between 6 and 8, got {}", uri::ReportedNumber(u64::from(*got)))]
     InvalidDigits { got: u32 },
-    #[error("period must be between 15 and 300 seconds, got {got}")]
+    #[error("period must be between 15 and 300 seconds, got {}", uri::ReportedNumber(*got))]
     InvalidPeriod { got: u64 },
 }
+
+// NOT IN THE DOC COMMENT ABOVE, which is part of the generated bindings:
+// nothing in an `FfiOtpError` is taken from a secret. `InvalidSecret` holds
+// `uri`'s description of what is wrong with the Base32 text and where —
+// never a character of it — and the two numbers are bounded by
+// `uri::reported_number`: they are the entry's own parameters, which for an
+// entry that came out of an imported file are whatever that file said.
 
 impl From<otp::OtpError> for FfiOtpError {
     fn from(err: otp::OtpError) -> Self {
         match err {
             otp::OtpError::EmptySecret => FfiOtpError::EmptySecret,
-            otp::OtpError::InvalidDigits { got } => FfiOtpError::InvalidDigits { got },
-            otp::OtpError::InvalidPeriod { got } => FfiOtpError::InvalidPeriod { got },
+            // At most `REPORTED_NUMBER_CAP`, so it fits.
+            otp::OtpError::InvalidDigits { got } => {
+                FfiOtpError::InvalidDigits { got: uri::reported_number(u64::from(got)) as u32 }
+            }
+            otp::OtpError::InvalidPeriod { got } => FfiOtpError::InvalidPeriod { got: uri::reported_number(got) },
         }
     }
 }
@@ -81,7 +105,8 @@ impl From<uri::UriError> for FfiOtpError {
         // keeps this exhaustive without assuming that forever.
         match err {
             uri::UriError::EmptySecret => FfiOtpError::EmptySecret,
-            uri::UriError::InvalidSecret(msg) => FfiOtpError::InvalidSecret(msg),
+            uri::UriError::InvalidSecret(fault) => FfiOtpError::InvalidSecret(fault.to_string()),
+            // Fixed text whichever it is: `UriError` cannot hold input.
             other => FfiOtpError::InvalidSecret(other.to_string()),
         }
     }
@@ -284,5 +309,56 @@ mod tests {
         let b = generate(params, 1_700_000_000).unwrap();
         assert_eq!(a, b);
         assert_eq!(a.code.len(), 7);
+    }
+    // ---- The record does not print its secret; the error does not repeat it
+
+    #[test]
+    fn code_parameters_do_not_print_their_secret() {
+        let params = FfiCodeParams {
+            otp_type: FfiOtpType::Hotp,
+            secret_base32: "JBSWY3DPEHPK3PXP".to_string(),
+            algorithm: FfiAlgorithm::Sha256,
+            digits: 8,
+            period_secs: None,
+            counter: Some(42),
+        };
+
+        for printed in [format!("{params:?}"), format!("{params:#?}"), format!("{:?}", (1, &params))] {
+            assert!(printed.contains("secret_base32: <redacted>"), "{printed}");
+            assert!(!printed.to_uppercase().contains("JBSWY3") && !printed.contains("PEHPK3PXP"), "{printed}");
+            for kept in ["FfiCodeParams", "Hotp", "Sha256", "digits: 8", "period_secs: None", "counter: Some("] {
+                assert!(printed.contains(kept), "{kept:?} is missing from {printed}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_error_generating_a_code_repeats_nothing_of_the_secret_and_no_long_number() {
+        let params = |secret: &str, digits: u32, period: u64| FfiCodeParams {
+            otp_type: FfiOtpType::Totp,
+            secret_base32: secret.to_string(),
+            algorithm: FfiAlgorithm::Sha1,
+            digits,
+            period_secs: Some(period),
+            counter: None,
+        };
+        let shown = |error: &FfiOtpError| format!("{error} | {error:?}");
+
+        // A secret that is a character off: what is wrong and where, and
+        // not one character of it.
+        let error = generate(params("JBSWY3DPEHPK3PX!", 6, 30), 0).unwrap_err();
+        assert_eq!(error, FfiOtpError::InvalidSecret("a character that is not Base32 at position 15".to_string()));
+        assert!(!shown(&error).contains("JBSWY3") && !shown(&error).contains("PEHPK3PX"), "{}", shown(&error));
+
+        // A parameter that is out of range is said back while it is small…
+        assert_eq!(generate(params("JBSWY3DPEHPK3PXP", 9, 30), 0).unwrap_err().to_string(), "digits must be between 6 and 8, got 9");
+        // …and not when it is a long run of digits (which, for an entry
+        // that came out of an imported file, is whatever the file said).
+        let error = generate(params("JBSWY3DPEHPK3PXP", 234_567_234, 30), 0).unwrap_err();
+        assert_eq!(error, FfiOtpError::InvalidDigits { got: 100_000 });
+        assert_eq!(error.to_string(), "digits must be between 6 and 8, got 100000 or more");
+        let error = generate(params("JBSWY3DPEHPK3PXP", 6, 2_345_672_345_672_345), 0).unwrap_err();
+        assert_eq!(error, FfiOtpError::InvalidPeriod { got: 100_000 });
+        assert!(!shown(&error).contains("234567"), "{}", shown(&error));
     }
 }

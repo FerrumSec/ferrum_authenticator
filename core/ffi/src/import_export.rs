@@ -118,11 +118,23 @@ pub struct FfiGoogleMigrationImportResult {
 /// [`crate::VaultHandle::export_cxf`] and warning the user the resulting
 /// file is unprotected are the *shell's* job (FR-EX-3); this type and the
 /// method that produces it do not enforce either.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiCxfExportResult {
     pub data: Vec<u8>,
     pub exported: u32,
     pub skipped_hotp: u32,
+}
+
+// `{:?}` says how long the file is and not what is in it: `data` is every
+// exported account's seed, in the clear.
+impl std::fmt::Debug for FfiCxfExportResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FfiCxfExportResult")
+            .field("data", &format_args!("<{} bytes redacted>", self.data.len()))
+            .field("exported", &self.exported)
+            .field("skipped_hotp", &self.skipped_hotp)
+            .finish()
+    }
 }
 
 /// A coarse, non-cryptographic passphrase-strength bucket for the export
@@ -273,5 +285,23 @@ mod tests {
         let shorter = passphrase_strength("aaaaaaaaaaaa".to_string()); // 12
         let longer = passphrase_strength("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()); // 32
         assert!(longer >= shorter);
+    }
+    #[test]
+    fn a_plain_text_export_result_does_not_print_the_export() {
+        let result = FfiCxfExportResult {
+            data: br#"{"accounts":[{"items":[{"credentials":[{"secret":"JBSWY3DPEHPK3PXP"}]}]}]}"#.to_vec(),
+            exported: 1,
+            skipped_hotp: 2,
+        };
+
+        for printed in [format!("{result:?}"), format!("{result:#?}")] {
+            assert_eq!(result.data.len(), 74);
+            assert!(printed.contains("data: <74 bytes redacted>"), "{printed}");
+            assert!(!printed.contains("JBSWY3") && !printed.contains("accounts"), "{printed}");
+            // Not as the list of byte values a derived `Debug` prints either
+            // (`J`, `B`, `S` are 74, 66, 83).
+            assert!(!printed.contains("74, 66, 83"), "{printed}");
+            assert!(printed.contains("exported: 1") && printed.contains("skipped_hotp: 2"), "{printed}");
+        }
     }
 }

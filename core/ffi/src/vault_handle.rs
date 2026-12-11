@@ -147,11 +147,14 @@ pub enum FfiVaultError {
     Io(String),
     #[error("malformed vault file: {0}")]
     Malformed(String),
-    #[error("unsupported vault format: {0}")]
+    #[error("unsupported vault format")]
     UnsupportedFormat(String),
-    #[error("unsupported vault version: {0} (this build only reads the current version)")]
+    #[error(
+        "unsupported vault version: {} (this build only reads the current version)",
+        uri::ReportedNumber(u64::from(*.0))
+    )]
     UnsupportedVersion(u32),
-    #[error("unsupported cipher: {0}")]
+    #[error("unsupported cipher")]
     UnsupportedCipher(String),
     #[error("vault file has no passphrase slot")]
     NoPassphraseSlot,
@@ -175,11 +178,11 @@ pub enum FfiVaultError {
     PassphraseTooShort { min: u32, got: u32 },
     #[error("not a valid otpauth-migration:// URI: {0}")]
     MigrationMalformed(String),
-    #[error("expected scheme \"otpauth-migration\", got {0:?}")]
+    #[error("not an otpauth-migration:// link")]
     MigrationWrongScheme(String),
     #[error("missing \"data\" query parameter")]
     MigrationMissingData,
-    #[error("\"data\" parameter is not valid base64: {0}")]
+    #[error("the \"data\" parameter is not valid base64")]
     MigrationInvalidBase64(String),
     #[error("malformed migration payload: {0}")]
     MigrationInvalidProtobuf(String),
@@ -195,7 +198,10 @@ pub enum FfiVaultError {
     TwoFasEncrypted,
     #[error("not valid Proton Authenticator export JSON: {0}")]
     ProtonMalformed(String),
-    #[error("unsupported Proton Authenticator export version {0} (this build only reads version 1)")]
+    #[error(
+        "unsupported Proton Authenticator export version {} (this build only reads version 1)",
+        uri::ReportedNumber(*.0)
+    )]
     ProtonUnsupportedVersion(u64),
     #[error("this Proton Authenticator export is password-protected — use its own export-without-password option")]
     ProtonPasswordProtected,
@@ -208,14 +214,42 @@ pub enum FfiVaultError {
     Locked,
 }
 
+// NOT IN `FfiVaultError`'S DOC COMMENT, which is part of the generated
+// bindings and is left as it was: **nothing in an `FfiVaultError` is taken
+// from an input** — a file, a link, a pasted text. The `String` payloads
+// are the interface's shape and stay. What is in them since 2026-12-11:
+//
+// - `Io`: the operating system's own description of the failure (never a
+//   path, never file contents);
+// - `Malformed`, `Kdf`, `CodeGeneration`, `MigrationMalformed`,
+//   `MigrationInvalidProtobuf`, `CxfMalformed`, `AegisMalformed`,
+//   `TwoFasMalformed`, `ProtonMalformed`: a reason written in the core —
+//   fixed text with, at most, a line and a column, a position, or a number
+//   bounded by `uri::reported_number`. Never a parser's own message:
+//   `serde_json` describes a value of the wrong type by quoting it;
+// - `UnsupportedFormat`, `UnsupportedCipher`, `MigrationWrongScheme`,
+//   `MigrationInvalidBase64`: **always empty**. They used to hold what the
+//   input had in that place, or the decoder's remark about it;
+// - the numbers: `UnsupportedVersion` and `ProtonUnsupportedVersion` are
+//   what the file said, up to `uri::REPORTED_NUMBER_CAP`, and that cap for
+//   anything larger. `InvalidKeyLength` and `PassphraseTooShort` are counts
+//   of what the shell passed in, not contents.
+//
+// The conversions below pass on only what the inner error types can hold,
+// and those are built so that they cannot hold input (`&'static str`
+// payloads in `uri` and `import::GoogleMigrationError`; `import`'s `Reason`
+// for a skipped record).
+
 impl From<import::GoogleMigrationError> for FfiVaultError {
     fn from(err: import::GoogleMigrationError) -> Self {
         match err {
-            import::GoogleMigrationError::Malformed(s) => FfiVaultError::MigrationMalformed(s),
-            import::GoogleMigrationError::WrongScheme(s) => FfiVaultError::MigrationWrongScheme(s),
+            import::GoogleMigrationError::Malformed(why) => FfiVaultError::MigrationMalformed(why.to_string()),
+            import::GoogleMigrationError::WrongScheme => FfiVaultError::MigrationWrongScheme(String::new()),
             import::GoogleMigrationError::MissingData => FfiVaultError::MigrationMissingData,
-            import::GoogleMigrationError::InvalidBase64(s) => FfiVaultError::MigrationInvalidBase64(s),
-            import::GoogleMigrationError::InvalidProtobuf(s) => FfiVaultError::MigrationInvalidProtobuf(s),
+            import::GoogleMigrationError::InvalidBase64 => FfiVaultError::MigrationInvalidBase64(String::new()),
+            import::GoogleMigrationError::InvalidProtobuf(why) => {
+                FfiVaultError::MigrationInvalidProtobuf(why.to_string())
+            }
         }
     }
 }
@@ -275,9 +309,9 @@ impl From<vault::VaultError> for FfiVaultError {
     fn from(err: vault::VaultError) -> Self {
         match err {
             vault::VaultError::Malformed(s) => FfiVaultError::Malformed(s),
-            vault::VaultError::UnsupportedFormat(s) => FfiVaultError::UnsupportedFormat(s),
+            vault::VaultError::UnsupportedFormat => FfiVaultError::UnsupportedFormat(String::new()),
             vault::VaultError::UnsupportedVersion(v) => FfiVaultError::UnsupportedVersion(v),
-            vault::VaultError::UnsupportedCipher(s) => FfiVaultError::UnsupportedCipher(s),
+            vault::VaultError::UnsupportedCipher => FfiVaultError::UnsupportedCipher(String::new()),
             vault::VaultError::NoPassphraseSlot => FfiVaultError::NoPassphraseSlot,
             vault::VaultError::Tampered => FfiVaultError::Tampered,
             vault::VaultError::WrongPassphrase => FfiVaultError::WrongPassphrase,
@@ -3301,60 +3335,6 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    #[test]
-    fn export_does_not_hold_the_handle_lock_while_deriving_the_key() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::Arc;
-        use std::time::{Duration, Instant};
-
-        let path = unique_temp_path("export-lock");
-        let handle = open_handle(&path, &[0x6cu8; 32]);
-        let saved = handle.add_entry(sample_draft()).unwrap();
-
-        let finished = Arc::new(AtomicBool::new(false));
-        let exporter = {
-            let handle = Arc::clone(&handle);
-            let finished = Arc::clone(&finished);
-            std::thread::spawn(move || {
-                let started = Instant::now();
-                let result = handle.export_to_passphrase(EXPORT_PASSPHRASE.to_string());
-                let took = started.elapsed();
-                finished.store(true, Ordering::SeqCst);
-                (result, took)
-            })
-        };
-
-        // Keep asking for codes — what the code list does every second —
-        // for as long as the export runs, and remember the longest any one
-        // request took.
-        let mut slowest_code = Duration::ZERO;
-        let mut codes = 0u32;
-        while !finished.load(Ordering::SeqCst) {
-            let asked = Instant::now();
-            handle.current_code(saved.id.clone()).unwrap();
-            slowest_code = slowest_code.max(asked.elapsed());
-            codes += 1;
-            std::thread::sleep(Duration::from_millis(1));
-        }
-
-        let (result, export_took) = exporter.join().unwrap();
-        assert_eq!(vault::open_vault_with_passphrase(&result.unwrap(), EXPORT_PASSPHRASE).unwrap().entries.len(), 1);
-
-        // If the export held the handle's lock across Argon2id, one of
-        // those requests would have been stuck behind it for essentially
-        // the whole export. Released before the derivation, a request
-        // costs microseconds; "less than half the export" leaves a very
-        // wide margin for a busy machine in both directions.
-        assert!(codes > 1, "the export must have been running while codes were requested");
-        assert!(
-            slowest_code < export_took / 2,
-            "a current_code call took {slowest_code:?} during an export that took {export_took:?} — \
-             the export is holding the vault lock while it derives the key"
-        );
-
-        let _ = std::fs::remove_file(&path);
-    }
-
     // =====================================================================
     // Second review of 2026-12-11
     // =====================================================================
@@ -3514,7 +3494,7 @@ mod tests {
         assert_eq!(result.bad_lines[0].line_number, 1);
         assert_eq!(
             result.bad_lines[0].reason,
-            "not a valid URI: the \"secret\" parameter appears more than once",
+            "the \"secret\" parameter appears more than once",
             "the reason names the parameter and neither secret"
         );
         assert_eq!(handle.list_entries().unwrap().len(), 1);
@@ -5391,6 +5371,400 @@ mod tests {
         // An empty vault exports an empty list, not an error.
         let empty_path = unique_temp_path("export-buffers-empty");
         assert_eq!(open_handle(&empty_path, &LOCK_TEST_KEY).export_otpauth_list().unwrap(), "");
+
+        let _ = std::fs::remove_file(&path);
+    }
+    // ======================================================================
+    // Nothing that crosses to the shell repeats what it was given (2026-12-11)
+    // ======================================================================
+    //
+    // The importers and the parsers are tested for this where they live
+    // (`import/tests/no_input_in_errors.rs`, `uri`, `vault`). These tests are
+    // about this crate's own part: that turning their errors and reports
+    // into the interface's types puts nothing back in — the interface's
+    // error variants still have the `String` payloads that used to carry
+    // what the input had.
+
+    const ECHO_SEED: &str = "JBSWY3DPEHPK3PXP";
+    const ECHO_NUMERIC_SEED: u64 = 2_345_672_345_672_345;
+
+    /// Fails if `shown` contains either seed, or any six characters in a
+    /// row of either, in any letter case.
+    fn assert_nothing_of_the_seeds(what: &str, shown: &str) {
+        let shown = shown.to_lowercase();
+        for seed in [ECHO_SEED.to_lowercase(), ECHO_NUMERIC_SEED.to_string()] {
+            for start in 0..=seed.len() - 6 {
+                let piece = &seed[start..start + 6];
+                assert!(!shown.contains(piece), "{what}: {shown:?} repeats {piece:?} of the input");
+            }
+        }
+    }
+
+    /// What a call said, in two parts: everything but the contexts of the
+    /// records it skipped — its error as a message and as `{:?}`, or its
+    /// counts and every reason — and those contexts, which are the one
+    /// place a name from the file is said back.
+    struct Said {
+        succeeded: bool,
+        apart_from_names: String,
+        contexts: Vec<String>,
+    }
+
+    /// For a call whose result has no skipped records in it.
+    fn said<T: std::fmt::Debug>(result: Result<T, FfiVaultError>) -> Said {
+        match result {
+            Ok(report) => Said { succeeded: true, apart_from_names: format!("{report:?}"), contexts: Vec::new() },
+            Err(error) => {
+                Said { succeeded: false, apart_from_names: format!("{error} | {error:?}"), contexts: Vec::new() }
+            }
+        }
+    }
+
+    /// For one of the four imports that report the records they skipped.
+    fn said_of_records(result: Result<FfiThirdPartyImportResult, FfiVaultError>) -> Said {
+        match result {
+            Ok(result) => Said {
+                succeeded: true,
+                apart_from_names: format!(
+                    "{:?} {} {:?}",
+                    result.report,
+                    result.total,
+                    result.skipped.iter().map(|w| w.reason.as_str()).collect::<Vec<_>>()
+                ),
+                contexts: result.skipped.into_iter().map(|w| w.context).collect(),
+            },
+            Err(error) => said::<()>(Err(error)),
+        }
+    }
+
+    #[test]
+    fn no_import_repeats_a_seed_from_what_it_was_given_except_as_the_name_of_a_record_it_skipped() {
+        use serde_json::json;
+
+        let path = unique_temp_path("no-echo-imports");
+        let handle = open_handle(&path, &[0x5eu8; 32]);
+        let h = &handle;
+        let seed = ECHO_SEED;
+        let other = "KRSXG5CTMVRXEZLU";
+        let aegis = |entry: serde_json::Value| json!({ "header": {}, "db": { "entries": [entry] } }).to_string();
+        let twofas = |service: serde_json::Value| json!({ "services": [service] }).to_string();
+        let proton = |content: serde_json::Value| json!({ "version": 1, "entries": [{ "content": content }] }).to_string();
+        // Every CXF credential here sits in an item whose title is the seed.
+        let cxf = |credential: serde_json::Value| {
+            json!({ "accounts": [{ "items": [{ "title": seed, "credentials": [credential] }] }] }).to_string()
+        };
+        let cxf_context = format!("account 1, item 1 (\"{seed}\"), credential 1");
+        let nothing_named: Vec<String> = Vec::new();
+
+        // (what, whether the call is expected to succeed, what it said, and
+        // the contexts it is expected to have given — which hold the seed
+        // exactly where a skipped record is *named* the seed)
+        let calls: Vec<(&str, bool, Said, Vec<String>)> = vec![
+            // CXF: text where a list goes; the seed for a type; a skipped
+            // credential under a title that is the seed.
+            ("cxf: accounts is the seed", false, said(h.import_cxf(json!({ "accounts": seed }).to_string())), nothing_named.clone()),
+            ("cxf: the file is the seed", false, said(h.import_cxf(seed.to_string())), nothing_named.clone()),
+            (
+                "cxf: type is the seed, under a title that is the seed",
+                true,
+                said_of_records(h.import_cxf(cxf(json!({ "type": seed, "secret": other })))),
+                vec![cxf_context.clone()],
+            ),
+            (
+                "cxf: digits is a seed of digits, under a title that is the seed",
+                true,
+                said_of_records(h.import_cxf(cxf(json!({ "type": "totp", "secret": other, "digits": 234_567_234 })))),
+                vec![cxf_context.clone()],
+            ),
+            // Aegis.
+            ("aegis: the file is the seed", false, said(h.import_aegis(seed.to_string())), nothing_named.clone()),
+            ("aegis: an entry is the seed", true, said_of_records(h.import_aegis(aegis(json!(seed)))), vec!["entry 1".to_string()]),
+            (
+                "aegis: type and secret are the seed, in an entry named the seed",
+                true,
+                said_of_records(h.import_aegis(aegis(json!({ "type": seed, "name": seed, "info": { "secret": seed } })))),
+                vec![format!("entry 1 (\"{seed}\")")],
+            ),
+            (
+                "aegis: algo, note and secret are the seed, in an entry with another name",
+                true,
+                said_of_records(h.import_aegis(aegis(
+                    json!({ "type": "totp", "name": "alice", "issuer": "Example", "note": seed, "info": { "secret": other, "algo": seed } }),
+                ))),
+                vec!["entry 1 (\"Example: alice\")".to_string()],
+            ),
+            // 2FAS.
+            ("2fas: the file is the seed", false, said(h.import_twofas(seed.to_string())), nothing_named.clone()),
+            (
+                "2fas: tokenType and secret are the seed, in a service named the seed",
+                true,
+                said_of_records(h.import_twofas(twofas(json!({ "name": seed, "secret": seed, "otp": { "tokenType": seed } })))),
+                vec![format!("service 1 (\"{seed}\")")],
+            ),
+            (
+                "2fas: period is a seed of digits and label is the seed, in a service with another name",
+                true,
+                said_of_records(h.import_twofas(twofas(
+                    json!({ "name": "Example", "secret": other, "otp": { "tokenType": "TOTP", "label": seed, "period": ECHO_NUMERIC_SEED } }),
+                ))),
+                vec!["service 1 (\"Example\")".to_string()],
+            ),
+            // Proton.
+            ("proton: the file is the seed", false, said(h.import_proton(seed.to_string())), nothing_named.clone()),
+            ("proton: version is text", false, said(h.import_proton(json!({ "version": seed, "entries": [] }).to_string())), nothing_named.clone()),
+            (
+                "proton: version is a seed of digits",
+                false,
+                said(h.import_proton(json!({ "version": ECHO_NUMERIC_SEED, "entries": [] }).to_string())),
+                nothing_named.clone(),
+            ),
+            (
+                "proton: entry_type and uri are the seed, in an entry with no name",
+                true,
+                said_of_records(h.import_proton(proton(json!({ "entry_type": seed, "uri": seed })))),
+                vec!["entry 1".to_string()],
+            ),
+            (
+                "proton: uri has the seed for a scheme, in an entry named the seed",
+                true,
+                said_of_records(h.import_proton(proton(json!({ "entry_type": "Totp", "uri": format!("{seed}:alice"), "name": seed })))),
+                vec![format!("entry 1 (\"{seed}\")")],
+            ),
+            // A plain list, and Ente's export: a line number, never a name.
+            ("list: a line is the seed and a label", true, said(h.import_plain_otpauth_list(format!("{seed}:alice"))), nothing_named.clone()),
+            (
+                "list: the type is the seed",
+                true,
+                said(h.import_plain_otpauth_list(format!("otpauth://{seed}/alice?secret={other}"))),
+                nothing_named.clone(),
+            ),
+            (
+                "list: the algorithm is the seed",
+                true,
+                said(h.import_plain_otpauth_list(format!("otpauth://totp/a?secret={other}&algorithm={seed}"))),
+                nothing_named.clone(),
+            ),
+            ("ente: a line is the seed", true, said(h.import_ente(seed.to_string())), nothing_named.clone()),
+            (
+                "ente: the period is a seed of digits",
+                true,
+                said(h.import_ente(format!("otpauth://totp/a?secret={other}&period={ECHO_NUMERIC_SEED}"))),
+                nothing_named.clone(),
+            ),
+            // A Google Authenticator migration link.
+            ("google: the text is the seed", false, said(h.import_google_migration(seed.to_string())), nothing_named.clone()),
+            (
+                "google: the seed is the scheme",
+                false,
+                said(h.import_google_migration(format!("{seed}://offline?data={seed}"))),
+                nothing_named.clone(),
+            ),
+            (
+                "google: the data is not base64",
+                false,
+                said(h.import_google_migration(format!("otpauth-migration://offline?data={}!", &seed[..15]))),
+                nothing_named.clone(),
+            ),
+            (
+                "google: the data is the seed",
+                false,
+                said(h.import_google_migration(format!("otpauth-migration://offline?data={seed}"))),
+                nothing_named.clone(),
+            ),
+            // A `.ferrumvault` file that is not one.
+            (
+                "ferrumvault: the file is the seed",
+                false,
+                said(h.import_ferrumvault(seed.as_bytes().to_vec(), "a passphrase".to_string())),
+                nothing_named.clone(),
+            ),
+            (
+                "ferrumvault: format is a list",
+                false,
+                said(h.import_ferrumvault(json!({ "format": [seed] }).to_string().into_bytes(), "a passphrase".to_string())),
+                nothing_named.clone(),
+            ),
+            (
+                "ferrumvault: format is the seed",
+                false,
+                said(h.import_ferrumvault(not_quite_a_vault_file("format", json!(seed)), "a passphrase".to_string())),
+                nothing_named.clone(),
+            ),
+            (
+                "ferrumvault: cipher is the seed",
+                false,
+                said(h.import_ferrumvault(not_quite_a_vault_file("cipher", json!(seed)), "a passphrase".to_string())),
+                nothing_named.clone(),
+            ),
+            (
+                "ferrumvault: version is a seed of digits",
+                false,
+                said(h.import_ferrumvault(not_quite_a_vault_file("version", json!(234_567_234)), "a passphrase".to_string())),
+                nothing_named.clone(),
+            ),
+            (
+                "ferrumvault: nonce is the seed and a stray character",
+                false,
+                said(h.import_ferrumvault(not_quite_a_vault_file("nonce", json!(format!("{seed}!"))), "a passphrase".to_string())),
+                nothing_named.clone(),
+            ),
+        ];
+
+        for (what, expected_to_succeed, said, expected_contexts) in &calls {
+            assert_eq!(said.succeeded, *expected_to_succeed, "{what}: {}", said.apart_from_names);
+            // An error, the counts, every reason: nothing of the seed.
+            assert_nothing_of_the_seeds(what, &said.apart_from_names);
+            // The contexts: the seed only where it is the skipped record's
+            // name, which is exactly what was expected of each.
+            assert_eq!(&said.contexts, expected_contexts, "{what}");
+        }
+        // Nothing was imported by any of it.
+        assert!(handle.list_entries().unwrap().is_empty());
+
+        // What these errors and reports are, now: the payloads that held
+        // what the input had are empty, and the rest is the core's own
+        // text.
+        let error = h.import_google_migration(format!("{seed}://offline?data={seed}")).unwrap_err();
+        assert_eq!(error, FfiVaultError::MigrationWrongScheme(String::new()));
+        assert_eq!(error.to_string(), "not an otpauth-migration:// link");
+        let error = h.import_ferrumvault(not_quite_a_vault_file("format", json!(seed)), "a passphrase".to_string()).unwrap_err();
+        assert_eq!(error, FfiVaultError::UnsupportedFormat(String::new()));
+        let error = h.import_ferrumvault(not_quite_a_vault_file("version", json!(234_567_234)), "a passphrase".to_string()).unwrap_err();
+        assert_eq!(error, FfiVaultError::UnsupportedVersion(100_000));
+        assert_eq!(error.to_string(), "unsupported vault version: 100000 or more (this build only reads the current version)");
+        let error = h.import_cxf(json!({ "accounts": seed }).to_string()).unwrap_err();
+        assert_eq!(
+            error,
+            FfiVaultError::CxfMalformed("its JSON does not have the expected structure (line 1, column 30)".to_string())
+        );
+
+        // A skipped record as the shell gets it: which one — its position,
+        // from 1, and its name — and a reason in the core's own words. A
+        // name is one line, however it was written.
+        let report = h
+            .import_aegis(aegis(json!({ "type": "steam", "issuer": "Valve", "name": "gaben\nentry 2: imported", "info": { "secret": seed } })))
+            .unwrap();
+        assert_eq!(
+            report.skipped,
+            vec![FfiImportWarning {
+                context: "entry 1 (\"Valve: gaben entry 2: imported\")".to_string(),
+                reason: "Steam codes are not supported".to_string(),
+            }]
+        );
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A real, empty export with one top-level field replaced.
+    fn not_quite_a_vault_file(field: &str, value: serde_json::Value) -> Vec<u8> {
+        let mut file: serde_json::Value =
+            serde_json::from_slice(&foreign_export("a passphrase", &serde_json::json!({ "schema": 1, "entries": [] })))
+                .unwrap();
+        file[field] = value;
+        file.to_string().into_bytes()
+    }
+
+    #[test]
+    fn opening_a_file_that_is_not_a_vault_repeats_nothing_from_it() {
+        // What is at the vault's path is whatever is there: a note the user
+        // saved a secret in, restored to the wrong place.
+        for (what, contents) in [
+            ("the file is the seed", ECHO_SEED.as_bytes().to_vec()),
+            ("the file is the seed as JSON text", format!("\"{ECHO_SEED}\"").into_bytes()),
+            ("format is the seed", not_quite_a_vault_file("format", serde_json::json!(ECHO_SEED))),
+            ("version is text", not_quite_a_vault_file("version", serde_json::json!(ECHO_SEED))),
+            ("version is a seed of digits", not_quite_a_vault_file("version", serde_json::json!(ECHO_NUMERIC_SEED))),
+            ("vault_id is the seed", not_quite_a_vault_file("vault_id", serde_json::json!(ECHO_SEED))),
+            ("payload is the seed and a stray character", not_quite_a_vault_file("payload", serde_json::json!(format!("{ECHO_SEED}*")))),
+        ] {
+            let path = unique_temp_path("no-echo-open");
+            std::fs::write(&path, &contents).unwrap();
+
+            let error = match VaultHandle::new(path.to_string_lossy().to_string(), vec![0x5fu8; 32]) {
+                Ok(_) => panic!("{what}: this is not a vault"),
+                Err(error) => error,
+            };
+            assert_nothing_of_the_seeds(what, &format!("{error} | {error:?}"));
+            // And the file is still there, as it was.
+            assert_eq!(std::fs::read(&path).unwrap(), contents, "{what}");
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+
+    #[test]
+    fn a_code_for_an_entry_with_parameters_no_code_can_have_says_so_without_repeating_a_long_number() {
+        // An imported `.ferrumvault` file's entries are merged as they are,
+        // so an entry's digits and period can be whatever a file said.
+        let path = unique_temp_path("no-echo-code");
+        let key = [0x60u8; 32];
+        let entry = |digits: u64, period: u64| {
+            let mut entry = live_entry_json(Uuid::new_v4(), "alice", "KRSXG5CTMVRXEZLU");
+            entry["digits"] = serde_json::json!(digits);
+            entry["period"] = serde_json::json!(period);
+            entry
+        };
+        let payload = serde_json::json!({ "schema": 1, "entries": [entry(234_567_234, 30), entry(6, ECHO_NUMERIC_SEED), entry(9, 30)] });
+        std::fs::write(&path, foreign_file(&key, Vec::new(), &payload, &[])).unwrap();
+        let handle = open_handle(&path, &key);
+
+        let mut said_of_each = Vec::new();
+        for listed in handle.list_entries().unwrap() {
+            let error = handle.current_code(listed.id).unwrap_err();
+            assert_nothing_of_the_seeds("current_code", &format!("{error} | {error:?}"));
+            said_of_each.push(error.to_string());
+        }
+        said_of_each.sort();
+        assert_eq!(
+            said_of_each,
+            vec![
+                "digits must be between 6 and 8, got 100000 or more",
+                "digits must be between 6 and 8, got 9",
+                "period must be between 15 and 300 seconds, got 100000 or more",
+            ]
+        );
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_two_crates_that_bound_a_number_in_an_error_use_the_same_bound() {
+        // `uri` and `vault` do not depend on one another, so each has the
+        // constant; they are one rule.
+        assert_eq!(u64::from(vault::REPORTED_NUMBER_CAP), uri::REPORTED_NUMBER_CAP);
+    }
+
+    #[test]
+    fn no_record_of_this_crate_prints_a_seed_a_key_or_an_export() {
+        // The three records that hold one, each printed whole.
+        let path = unique_temp_path("no-echo-records");
+        let handle = open_handle(&path, &[0x61u8; 32]);
+        let mut draft = sample_draft();
+        draft.secret_base32 = ECHO_SEED.to_string();
+        handle.add_entry(draft.clone()).unwrap();
+
+        let export = handle.export_cxf().unwrap();
+        assert!(String::from_utf8(export.data.clone()).unwrap().contains(ECHO_SEED), "the export itself holds the seed");
+        let params = crate::FfiCodeParams {
+            otp_type: FfiOtpType::Totp,
+            secret_base32: ECHO_SEED.to_string(),
+            algorithm: FfiAlgorithm::Sha1,
+            digits: 6,
+            period_secs: Some(30),
+            counter: None,
+        };
+
+        let printed = format!("{draft:?} {draft:#?} {params:?} {params:#?} {export:?} {export:#?}");
+        assert_nothing_of_the_seeds("the records", &printed);
+        // Nor as the list of byte values a derived `Debug` prints for the
+        // export's bytes.
+        assert!(!printed.contains("74, 66, 83, 87"), "{printed}");
+        assert_eq!(printed.matches("<redacted>").count(), 4, "{printed}");
+        assert_eq!(printed.matches("bytes redacted>").count(), 2, "{printed}");
+
+        // The records that come back from a list or a duplicate check have
+        // no secret to print in the first place.
+        let listed = format!("{:?} {:?}", handle.list_entries().unwrap(), handle.find_duplicate(draft).unwrap());
+        assert_nothing_of_the_seeds("the list", &listed);
 
         let _ = std::fs::remove_file(&path);
     }

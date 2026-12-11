@@ -32,7 +32,7 @@ use serde::Deserialize;
 use serde_json::Value as JsonValue;
 use uuid::Uuid;
 
-use crate::{ImportLimit, ImportWarning};
+use crate::{ImportLimit, ImportWarning, Reason};
 
 /// Everything that can go wrong turning a CXF export file into accounts.
 /// Every variant is a clean rejection of the *whole file* — malformed
@@ -87,14 +87,14 @@ struct CxfItem {
     credentials: Vec<vault::SecretJson>,
 }
 
-fn build_totp_entry(cred: &JsonValue, item_title: &str, unix_time: i64) -> Result<vault::Entry, String> {
-    let obj = cred.as_object().ok_or_else(|| "credential is not a JSON object".to_string())?;
+fn build_totp_entry(cred: &JsonValue, item_title: &str, unix_time: i64) -> Result<vault::Entry, Reason> {
+    let obj = cred.as_object().ok_or("credential is not a JSON object")?;
 
     let secret_text = obj
         .get("secret")
         .and_then(JsonValue::as_str)
-        .ok_or_else(|| "missing \"secret\" field".to_string())?;
-    let secret_bytes = uri::decode_base32_secret(secret_text).map_err(|e| format!("invalid secret: {e}"))?;
+        .ok_or("missing \"secret\" field")?;
+    let secret_bytes = uri::decode_base32_secret(secret_text).map_err(|e| Reason::from_uri("invalid secret", &e))?;
     let secret = uri::encode_base32_secret(secret_bytes.expose());
 
     let algorithm = match obj.get("algorithm").and_then(JsonValue::as_str) {
@@ -102,16 +102,16 @@ fn build_totp_entry(cred: &JsonValue, item_title: &str, unix_time: i64) -> Resul
         Some("sha1") => uri::OtpAlgorithm::Sha1,
         Some("sha256") => uri::OtpAlgorithm::Sha256,
         Some("sha512") => uri::OtpAlgorithm::Sha512,
-        Some(other) => return Err(format!("unsupported algorithm {other:?}")),
+        Some(other) => return Err(Reason::unsupported_algorithm(other)),
     };
 
     let digits: u32 = match obj.get("digits") {
         None => uri::DEFAULT_DIGITS,
         Some(v) => {
-            let n = v.as_u64().ok_or_else(|| "invalid \"digits\" value".to_string())?;
-            let n: u32 = n.try_into().map_err(|_| "\"digits\" value out of range".to_string())?;
+            let n = v.as_u64().ok_or("invalid \"digits\" value")?;
+            let n: u32 = n.try_into().map_err(|_| "\"digits\" value out of range")?;
             if !(otp::MIN_DIGITS..=otp::MAX_DIGITS).contains(&n) {
-                return Err(format!("digits must be between {} and {}, got {n}", otp::MIN_DIGITS, otp::MAX_DIGITS));
+                return Err(Reason::out_of_range("digits", otp::MIN_DIGITS.into(), otp::MAX_DIGITS.into(), "", n.into()));
             }
             n
         }
@@ -120,13 +120,9 @@ fn build_totp_entry(cred: &JsonValue, item_title: &str, unix_time: i64) -> Resul
     let period: u64 = match obj.get("period") {
         None => uri::DEFAULT_PERIOD_SECS,
         Some(v) => {
-            let n = v.as_u64().ok_or_else(|| "invalid \"period\" value".to_string())?;
+            let n = v.as_u64().ok_or("invalid \"period\" value")?;
             if !(otp::MIN_PERIOD_SECS..=otp::MAX_PERIOD_SECS).contains(&n) {
-                return Err(format!(
-                    "period must be between {} and {} seconds, got {n}",
-                    otp::MIN_PERIOD_SECS,
-                    otp::MAX_PERIOD_SECS
-                ));
+                return Err(Reason::out_of_range("period", otp::MIN_PERIOD_SECS, otp::MAX_PERIOD_SECS, " seconds", n));
             }
             n
         }
@@ -180,7 +176,9 @@ fn build_totp_entry(cred: &JsonValue, item_title: &str, unix_time: i64) -> Resul
 pub fn parse_cxf(text: &str, unix_time: i64) -> Result<CxfBatch, CxfError> {
     ImportLimit::check_size(text.len())?;
 
-    let header: CxfHeader = serde_json::from_str(text).map_err(|e| CxfError::Malformed(e.to_string()))?;
+    // Not the parser's message, which for a value of the wrong type quotes
+    // the value: see `vault::json_fault`.
+    let header: CxfHeader = serde_json::from_str(text).map_err(|e| CxfError::Malformed(vault::json_fault(&e)))?;
 
     let mut entries = Vec::new();
     let mut skipped = Vec::new();
@@ -191,20 +189,25 @@ pub fn parse_cxf(text: &str, unix_time: i64) -> Result<CxfBatch, CxfError> {
             for (cred_idx, cred) in item.credentials.iter().enumerate() {
                 let cred = cred.expose();
                 total += 1;
-                let context = if item.title.is_empty() {
-                    format!("account {account_idx}, item {item_idx}, credential {cred_idx}")
-                } else {
-                    format!("account {account_idx}, item {item_idx:?} ({:?}), credential {cred_idx}", item.title)
-                };
+                // Its position, counted from 1 at each level, and the item's
+                // title as the file gives it — see `ImportWarning::context`.
+                // Only that field, and only here.
+                let context = format!(
+                    "account {}, item {}{}, credential {}",
+                    account_idx + 1,
+                    item_idx + 1,
+                    crate::named(&item.title),
+                    cred_idx + 1
+                );
 
                 let cred_type = cred.get("type").and_then(JsonValue::as_str);
                 let outcome = match cred_type {
                     Some("totp") => build_totp_entry(cred, &item.title, unix_time),
-                    Some("hotp") => {
-                        Err("CXF 1.0 has no HOTP credential type; this entry was skipped, not imported".to_string())
-                    }
-                    Some(other) => Err(format!("unsupported CXF credential type {other:?}")),
-                    None => Err("credential has no \"type\" field".to_string()),
+                    Some("hotp") => Err(Reason::from(
+                        "CXF 1.0 has no HOTP credential type; this entry was skipped, not imported",
+                    )),
+                    Some(other) => Err(Reason::unsupported_type(other)),
+                    None => Err(Reason::from("credential has no \"type\" field")),
                 };
                 match outcome {
                     Ok(entry) => {
@@ -213,7 +216,7 @@ pub fn parse_cxf(text: &str, unix_time: i64) -> Result<CxfBatch, CxfError> {
                     }
                     Err(reason) => {
                         ImportLimit::room_for_unusable(skipped.len())?;
-                        skipped.push(ImportWarning { context, reason });
+                        skipped.push(ImportWarning { context, reason: reason.into_text() });
                     }
                 }
             }

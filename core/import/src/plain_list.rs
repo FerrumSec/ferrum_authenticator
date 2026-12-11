@@ -3,8 +3,9 @@
 //! Each line is parsed independently through `uri::parse_otpauth` — the
 //! one and only `otpauth://` parser in the codebase (invariant I3) — so a
 //! bad line never fails the whole batch; it's collected separately, with
-//! enough detail (line number, the offending text, and *why* it failed)
-//! for a result screen to show something more useful than "line 3 failed".
+//! enough detail (its line number and *why* it failed — never the line's
+//! own text, or any part of it) for a result screen to show something more
+//! useful than "line 3 failed".
 
 use uuid::Uuid;
 
@@ -25,7 +26,9 @@ pub struct BadLine {
     /// 1-based line number in the original text, matching how a shell's
     /// text view would count lines for display.
     pub line_number: usize,
-    /// `uri::UriError`'s message for why this line didn't parse.
+    /// `uri::UriError`'s message for why this line didn't parse. Text
+    /// written in `uri`, with at most a position or a small number in it:
+    /// that error type has nowhere to hold a piece of the line.
     pub reason: String,
 }
 

@@ -58,6 +58,18 @@ pub use vault_handle::{FfiVaultError, VaultHandle};
 
 uniffi::setup_scaffolding!();
 
+/// What `{:?}` shows in the place of a seed, a key or a plain-text export
+/// in one of this crate's records. Those records hold such values as plain
+/// `String`s and byte vectors — that is how they cross to the shell — so
+/// each has a hand-written `Debug` that prints this instead.
+pub(crate) struct Redacted;
+
+impl std::fmt::Debug for Redacted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
 /// Returns this crate's version string (`CARGO_PKG_VERSION`).
 ///
 /// This is not a product feature — it exists solely to prove that a Rust

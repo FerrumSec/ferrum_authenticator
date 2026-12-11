@@ -53,7 +53,7 @@
 use serde_json::Value as JsonValue;
 use uuid::Uuid;
 
-use crate::{ImportLimit, ImportWarning};
+use crate::{ImportLimit, ImportWarning, Reason};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TwoFasError {
@@ -78,12 +78,18 @@ pub struct TwoFasBatch {
     pub skipped: Vec<ImportWarning>,
 }
 
-fn algorithm_from_2fas(algo: &str) -> Result<vault::Algorithm, String> {
-    match algo.to_ascii_uppercase().as_str() {
-        "SHA1" => Ok(vault::Algorithm::Sha1),
-        "SHA256" => Ok(vault::Algorithm::Sha256),
-        "SHA512" => Ok(vault::Algorithm::Sha512),
-        other => Err(format!("unsupported algorithm {other:?}")),
+fn algorithm_from_2fas(algo: &str) -> Result<vault::Algorithm, Reason> {
+    // Compared where it is, in any letter case: no upper-cased copy of
+    // what the file has in this place is made, and the reason does not say
+    // what it was (unless it is one this crate knows by name).
+    if algo.eq_ignore_ascii_case("SHA1") {
+        Ok(vault::Algorithm::Sha1)
+    } else if algo.eq_ignore_ascii_case("SHA256") {
+        Ok(vault::Algorithm::Sha256)
+    } else if algo.eq_ignore_ascii_case("SHA512") {
+        Ok(vault::Algorithm::Sha512)
+    } else {
+        Err(Reason::unsupported_algorithm(algo))
     }
 }
 
@@ -158,12 +164,12 @@ fn build_manual(
     service_name: &str,
     is_hotp: bool,
     unix_time: i64,
-) -> Result<vault::Entry, String> {
+) -> Result<vault::Entry, Reason> {
     let secret_text = service_obj
         .get("secret")
         .and_then(JsonValue::as_str)
-        .ok_or_else(|| "missing \"secret\" field".to_string())?;
-    let secret_bytes = uri::decode_base32_secret(secret_text).map_err(|e| format!("invalid secret: {e}"))?;
+        .ok_or("missing \"secret\" field")?;
+    let secret_bytes = uri::decode_base32_secret(secret_text).map_err(|e| Reason::from_uri("invalid secret", &e))?;
     let secret = uri::encode_base32_secret(secret_bytes.expose());
 
     let algorithm = match otp.get("algorithm").and_then(JsonValue::as_str) {
@@ -174,9 +180,9 @@ fn build_manual(
     let digits: u32 = match otp.get("digits").and_then(JsonValue::as_u64) {
         None => 6,
         Some(n) => {
-            let n: u32 = n.try_into().map_err(|_| "\"digits\" value out of range".to_string())?;
+            let n: u32 = n.try_into().map_err(|_| "\"digits\" value out of range")?;
             if !(otp::MIN_DIGITS..=otp::MAX_DIGITS).contains(&n) {
-                return Err(format!("digits must be between {} and {}, got {n}", otp::MIN_DIGITS, otp::MAX_DIGITS));
+                return Err(Reason::out_of_range("digits", otp::MIN_DIGITS.into(), otp::MAX_DIGITS.into(), "", n.into()));
             }
             n
         }
@@ -192,11 +198,7 @@ fn build_manual(
             None => 30,
             Some(n) => {
                 if !(otp::MIN_PERIOD_SECS..=otp::MAX_PERIOD_SECS).contains(&n) {
-                    return Err(format!(
-                        "period must be between {} and {} seconds, got {n}",
-                        otp::MIN_PERIOD_SECS,
-                        otp::MAX_PERIOD_SECS
-                    ));
+                    return Err(Reason::out_of_range("period", otp::MIN_PERIOD_SECS, otp::MAX_PERIOD_SECS, " seconds", n));
                 }
                 n
             }
@@ -226,33 +228,33 @@ fn build_manual(
     })
 }
 
-fn build_entry(service_val: &JsonValue, unix_time: i64) -> Result<vault::Entry, String> {
-    let service_obj = service_val.as_object().ok_or_else(|| "service is not a JSON object".to_string())?;
+fn build_entry(service_val: &JsonValue, unix_time: i64) -> Result<vault::Entry, Reason> {
+    let service_obj = service_val.as_object().ok_or("service is not a JSON object")?;
     let service_name = service_obj.get("name").and_then(JsonValue::as_str).unwrap_or("");
     let otp = service_obj
         .get("otp")
         .and_then(JsonValue::as_object)
-        .ok_or_else(|| "missing \"otp\" object".to_string())?;
+        .ok_or("missing \"otp\" object")?;
     let token_type = otp
         .get("tokenType")
         .and_then(JsonValue::as_str)
-        .ok_or_else(|| "missing \"otp.tokenType\" field".to_string())?;
+        .ok_or("missing \"otp.tokenType\" field")?;
 
-    match token_type.to_ascii_uppercase().as_str() {
-        "TOTP" => {
-            if let Some(entry) = try_from_link(otp, service_name, unix_time) {
-                return Ok(entry);
-            }
-            build_manual(service_obj, otp, service_name, false, unix_time)
-        }
-        "HOTP" => {
-            if let Some(entry) = try_from_link(otp, service_name, unix_time) {
-                return Ok(entry);
-            }
-            build_manual(service_obj, otp, service_name, true, unix_time)
-        }
-        other => Err(format!("unsupported 2FAS token type {other:?}")),
+    // Compared where it is, in any letter case; what it was, if it is
+    // neither, is not repeated in the reason (unless it is a kind this
+    // crate knows by name).
+    let is_hotp = if token_type.eq_ignore_ascii_case("TOTP") {
+        false
+    } else if token_type.eq_ignore_ascii_case("HOTP") {
+        true
+    } else {
+        return Err(Reason::unsupported_type(token_type));
+    };
+
+    if let Some(entry) = try_from_link(otp, service_name, unix_time) {
+        return Ok(entry);
     }
+    build_manual(service_obj, otp, service_name, is_hotp, unix_time)
 }
 
 /// Parses `text` as a 2FAS plaintext backup file. Never panics. A file over
@@ -280,8 +282,11 @@ pub fn parse_twofas_export(text: &str, unix_time: i64) -> Result<TwoFasBatch, Tw
     let mut entries = Vec::new();
     let mut skipped = Vec::new();
     for (idx, service_val) in services.iter().enumerate() {
+        // Its position, counted from 1, and the service's name as the file
+        // gives it — see `ImportWarning::context`. Only that field, and
+        // only here.
         let name = service_val.get("name").and_then(JsonValue::as_str).unwrap_or("");
-        let context = format!("service {idx} ({name:?})");
+        let context = format!("service {}{}", idx + 1, crate::named(name));
         match build_entry(service_val, unix_time) {
             Ok(entry) => {
                 ImportLimit::room_for_account(entries.len())?;
@@ -289,7 +294,7 @@ pub fn parse_twofas_export(text: &str, unix_time: i64) -> Result<TwoFasBatch, Tw
             }
             Err(reason) => {
                 ImportLimit::room_for_unusable(skipped.len())?;
-                skipped.push(ImportWarning { context, reason });
+                skipped.push(ImportWarning { context, reason: reason.into_text() });
             }
         }
     }

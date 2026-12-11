@@ -54,7 +54,7 @@
 use serde_json::Value as JsonValue;
 use uuid::Uuid;
 
-use crate::{ImportLimit, ImportWarning};
+use crate::{ImportLimit, ImportWarning, Reason};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AegisError {
@@ -80,14 +80,20 @@ pub struct AegisBatch {
     pub skipped: Vec<ImportWarning>,
 }
 
-fn algorithm_from_aegis(algo: &str) -> Result<vault::Algorithm, String> {
-    match algo.to_ascii_uppercase().as_str() {
-        "SHA1" => Ok(vault::Algorithm::Sha1),
-        "SHA256" => Ok(vault::Algorithm::Sha256),
-        "SHA512" => Ok(vault::Algorithm::Sha512),
+fn algorithm_from_aegis(algo: &str) -> Result<vault::Algorithm, Reason> {
+    // Compared where it is, in any letter case: no upper-cased copy of
+    // what the file has in this place is made.
+    if algo.eq_ignore_ascii_case("SHA1") {
+        Ok(vault::Algorithm::Sha1)
+    } else if algo.eq_ignore_ascii_case("SHA256") {
+        Ok(vault::Algorithm::Sha256)
+    } else if algo.eq_ignore_ascii_case("SHA512") {
+        Ok(vault::Algorithm::Sha512)
+    } else {
         // MD5 is a real Aegis `OtpInfo.isAlgorithmValid` value (for its
-        // non-RFC mOTP entries); never supported here.
-        other => Err(format!("unsupported algorithm {other:?}")),
+        // non-RFC mOTP entries); never supported here. The reason names it
+        // if that is what it is, and otherwise does not say what it was.
+        Err(Reason::unsupported_algorithm(algo))
     }
 }
 
@@ -113,30 +119,30 @@ fn common_fields(
 fn build_entry(
     entry_val: &JsonValue,
     unix_time: i64,
-) -> Result<vault::Entry, String> {
-    let entry_obj = entry_val.as_object().ok_or_else(|| "entry is not a JSON object".to_string())?;
+) -> Result<vault::Entry, Reason> {
+    let entry_obj = entry_val.as_object().ok_or("entry is not a JSON object")?;
     let entry_type = entry_obj
         .get("type")
         .and_then(JsonValue::as_str)
-        .ok_or_else(|| "missing \"type\" field".to_string())?;
+        .ok_or("missing \"type\" field")?;
     // Reject any type this version doesn't support *before* parsing
     // `secret`/`digits`/etc. — a non-RFC Aegis entry (steam, motp, ...)
     // should be skipped for being that type, not for incidentally having a
     // digit count or algorithm this importer doesn't accept.
     if entry_type != "totp" && entry_type != "hotp" {
-        return Err(format!("unsupported Aegis entry type {entry_type:?}"));
+        return Err(Reason::unsupported_type(entry_type));
     }
 
     let info = entry_obj
         .get("info")
         .and_then(JsonValue::as_object)
-        .ok_or_else(|| "missing \"info\" object".to_string())?;
+        .ok_or("missing \"info\" object")?;
 
     let secret_text = info
         .get("secret")
         .and_then(JsonValue::as_str)
-        .ok_or_else(|| "missing \"info.secret\" field".to_string())?;
-    let secret_bytes = uri::decode_base32_secret(secret_text).map_err(|e| format!("invalid secret: {e}"))?;
+        .ok_or("missing \"info.secret\" field")?;
+    let secret_bytes = uri::decode_base32_secret(secret_text).map_err(|e| Reason::from_uri("invalid secret", &e))?;
     let secret = uri::encode_base32_secret(secret_bytes.expose());
 
     let algorithm = match info.get("algo").and_then(JsonValue::as_str) {
@@ -147,10 +153,10 @@ fn build_entry(
     let digits: u32 = match info.get("digits") {
         None => 6,
         Some(v) => {
-            let n = v.as_u64().ok_or_else(|| "invalid \"info.digits\" value".to_string())?;
-            let n: u32 = n.try_into().map_err(|_| "\"info.digits\" value out of range".to_string())?;
+            let n = v.as_u64().ok_or("invalid \"info.digits\" value")?;
+            let n: u32 = n.try_into().map_err(|_| "\"info.digits\" value out of range")?;
             if !(otp::MIN_DIGITS..=otp::MAX_DIGITS).contains(&n) {
-                return Err(format!("digits must be between {} and {}, got {n}", otp::MIN_DIGITS, otp::MAX_DIGITS));
+                return Err(Reason::out_of_range("digits", otp::MIN_DIGITS.into(), otp::MAX_DIGITS.into(), "", n.into()));
             }
             n
         }
@@ -163,13 +169,9 @@ fn build_entry(
             let period: u64 = match info.get("period") {
                 None => 30,
                 Some(v) => {
-                    let n = v.as_u64().ok_or_else(|| "invalid \"info.period\" value".to_string())?;
+                    let n = v.as_u64().ok_or("invalid \"info.period\" value")?;
                     if !(otp::MIN_PERIOD_SECS..=otp::MAX_PERIOD_SECS).contains(&n) {
-                        return Err(format!(
-                            "period must be between {} and {} seconds, got {n}",
-                            otp::MIN_PERIOD_SECS,
-                            otp::MAX_PERIOD_SECS
-                        ));
+                        return Err(Reason::out_of_range("period", otp::MIN_PERIOD_SECS, otp::MAX_PERIOD_SECS, " seconds", n));
                     }
                     n
                 }
@@ -245,13 +247,14 @@ pub fn parse_aegis_export(text: &str, unix_time: i64) -> Result<AegisBatch, Aegi
     let mut out_entries = Vec::new();
     let mut skipped = Vec::new();
     for (idx, entry_val) in entries.iter().enumerate() {
-        let name = entry_val
-            .get("name")
-            .and_then(JsonValue::as_str)
-            .filter(|s| !s.is_empty());
-        let context = match name {
-            Some(n) => format!("entry {idx} ({n:?})"),
-            None => format!("entry {idx}"),
+        // Its position, counted from 1, and its name as the file gives it:
+        // the issuer and the name, or whichever of the two there is — see
+        // `ImportWarning::context`. Only these two fields, and only here.
+        let field = |key: &str| entry_val.get(key).and_then(JsonValue::as_str).map(str::trim).unwrap_or("");
+        let context = match (field("issuer"), field("name")) {
+            ("", name) => format!("entry {}{}", idx + 1, crate::named(name)),
+            (issuer, "") => format!("entry {}{}", idx + 1, crate::named(issuer)),
+            (issuer, name) => format!("entry {}{}", idx + 1, crate::named(&format!("{issuer}: {name}"))),
         };
         match build_entry(entry_val, unix_time) {
             Ok(entry) => {
@@ -260,7 +263,7 @@ pub fn parse_aegis_export(text: &str, unix_time: i64) -> Result<AegisBatch, Aegi
             }
             Err(reason) => {
                 ImportLimit::room_for_unusable(skipped.len())?;
-                skipped.push(ImportWarning { context, reason });
+                skipped.push(ImportWarning { context, reason: reason.into_text() });
             }
         }
     }

@@ -271,7 +271,7 @@ fn importers() -> Vec<Importer> {
                     .map(|batch| (batch.entries.len(), batch.unsupported))
                     .map_err(Refused::Google)
             },
-            refusal: |limit| Refused::Google(GoogleMigrationError::Malformed(limit.to_string())),
+            refusal: |limit| Refused::Google(GoogleMigrationError::Malformed(limit.text())),
             build: build_google_migration,
             pad: pad_with_a_query_parameter,
         },

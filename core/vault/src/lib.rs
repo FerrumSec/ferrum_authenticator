@@ -147,19 +147,56 @@ pub const PAYLOAD_MALFORMED: &str = "the decrypted payload is not a valid entrie
 /// [`VaultContents::purge_expired_tombstones`].
 pub const TOMBSTONE_RETENTION_SECS: i64 = 90 * 24 * 60 * 60;
 
+/// The largest number read out of a file that an error repeats exactly;
+/// anything larger is reported as this. The same rule, and the same
+/// number, as `uri::REPORTED_NUMBER_CAP` (the two crates do not depend on
+/// one another; `ffi`'s tests check that they agree): a long enough run of
+/// digits in a file that is not a vault could be somebody's secret.
+pub const REPORTED_NUMBER_CAP: u32 = 100_000;
+
+/// What is said of text that is not the JSON it should be: the kind of
+/// problem and where it is — never the parser's own message. `serde_json`
+/// describes a value of the wrong type by quoting it (`invalid type: string
+/// "…", expected a sequence`), and the files this is used on — another
+/// app's export, whatever the user picked as a backup — are full of seeds.
+///
+/// A line and a column say where, not what; they are kept.
+pub fn json_fault(error: &serde_json::Error) -> String {
+    use serde_json::error::Category;
+
+    let kind = match error.classify() {
+        Category::Syntax => "it is not valid JSON",
+        Category::Eof => "it ends before its JSON does",
+        Category::Data => "its JSON does not have the expected structure",
+        Category::Io => "it could not be read",
+    };
+    format!("{kind} (line {}, column {})", error.line(), error.column())
+}
+
 /// Everything that can go wrong opening or sealing a vault file. Decryption
 /// failures are deliberately coarse (`Tampered`/`WrongPassphrase` never say
 /// *which* byte or field was wrong) — see `crypto::CryptoError` for why.
+///
+/// **No variant carries anything read from the file.** A file handed to
+/// this crate need not be a vault at all — it is whatever the user picked —
+/// so what it says its `format` or `cipher` is, and what a parser has to
+/// say about it, are not repeated. `Malformed` and `Kdf` hold text written
+/// in this crate (with, at most, a line and a column); the version is a
+/// number bounded by [`REPORTED_NUMBER_CAP`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum VaultError {
     #[error("malformed vault file: {0}")]
     Malformed(String),
-    #[error("unsupported vault format {0:?} (expected {FORMAT_NAME:?})")]
-    UnsupportedFormat(String),
-    #[error("unsupported vault version {0} (this build only reads version {CURRENT_VERSION})")]
+    #[error("unsupported vault format (expected {FORMAT_NAME:?})")]
+    UnsupportedFormat,
+    #[error(
+        "unsupported vault version {}{} (this build only reads version {CURRENT_VERSION})",
+        .0,
+        if *.0 >= REPORTED_NUMBER_CAP { " or more" } else { "" }
+    )]
     UnsupportedVersion(u32),
-    #[error("unsupported cipher {0:?} (expected {CIPHER_NAME:?})")]
-    UnsupportedCipher(String),
+    #[error("unsupported cipher (expected {CIPHER_NAME:?})")]
+    UnsupportedCipher,
     #[error("vault file has no passphrase slot")]
     NoPassphraseSlot,
     #[error("vault file failed to authenticate (corrupted, tampered, or wrong key)")]
@@ -827,21 +864,22 @@ fn without_reserved<'a>(
 /// used to open the payload: the format tag, the version, and the cipher.
 fn validate_header(file: &VaultFile) -> Result<(), VaultError> {
     if file.format != FORMAT_NAME {
-        return Err(VaultError::UnsupportedFormat(file.format.clone()));
+        return Err(VaultError::UnsupportedFormat);
     }
     if file.version != CURRENT_VERSION {
-        return Err(VaultError::UnsupportedVersion(file.version));
+        return Err(VaultError::UnsupportedVersion(file.version.min(REPORTED_NUMBER_CAP)));
     }
     if file.cipher != CIPHER_NAME {
-        return Err(VaultError::UnsupportedCipher(file.cipher.clone()));
+        return Err(VaultError::UnsupportedCipher);
     }
     Ok(())
 }
 
 /// Parses `bytes` as a vault file and checks its header.
 fn read_file(bytes: &[u8]) -> Result<VaultFile, VaultError> {
-    let file: VaultFile = serde_json::from_slice(bytes)
-        .map_err(|e| VaultError::Malformed(format!("not valid vault JSON: {e}")))?;
+    // Not the parser's message: see `json_fault`.
+    let file: VaultFile =
+        serde_json::from_slice(bytes).map_err(|e| VaultError::Malformed(format!("not a vault file: {}", json_fault(&e))))?;
     validate_header(&file)?;
     Ok(file)
 }
@@ -853,13 +891,13 @@ fn read_file(bytes: &[u8]) -> Result<VaultFile, VaultError> {
 fn decrypt_contents(file: VaultFile, vault_key: &crypto::VaultKey) -> Result<VaultContents, VaultError> {
     let nonce_bytes = BASE64
         .decode(&file.nonce)
-        .map_err(|e| VaultError::Malformed(format!("nonce is not valid base64: {e}")))?;
+        .map_err(|_| VaultError::Malformed("nonce is not valid base64".to_string()))?;
     let nonce: [u8; crypto::NONCE_LEN] = nonce_bytes
         .try_into()
         .map_err(|_| VaultError::Malformed("nonce has the wrong length".to_string()))?;
     let ciphertext = BASE64
         .decode(&file.payload)
-        .map_err(|e| VaultError::Malformed(format!("payload is not valid base64: {e}")))?;
+        .map_err(|_| VaultError::Malformed("payload is not valid base64".to_string()))?;
 
     let aad = header_aad(&file.format, file.version, file.vault_id, &file.slots, &file.cipher);
     let plaintext = crypto::open(vault_key.as_bytes(), &nonce, &aad, &ciphertext)
@@ -955,7 +993,7 @@ fn seal_file(parts: FileParts<'_>, vault_key: &crypto::VaultKey) -> Result<Vec<u
     // this function returns. (`payload` itself holds a copy of each entry,
     // whose secrets are wiped with it.)
     let payload_bytes = serialize_secret(&payload)
-        .map_err(|e| VaultError::Malformed(format!("failed to serialize payload: {e}")))?;
+        .map_err(|_| VaultError::Malformed("failed to serialize payload".to_string()))?;
 
     let mut slots = parts.slots;
     for slot in &mut slots {
@@ -965,7 +1003,7 @@ fn seal_file(parts: FileParts<'_>, vault_key: &crypto::VaultKey) -> Result<Vec<u
     let nonce = crypto::random_nonce();
     let aad = header_aad(FORMAT_NAME, CURRENT_VERSION, parts.vault_id, &slots, CIPHER_NAME);
     let ciphertext = crypto::seal(vault_key.as_bytes(), &nonce, &aad, payload_bytes.expose())
-        .map_err(|e| VaultError::Malformed(format!("failed to seal payload: {e}")))?;
+        .map_err(|_| VaultError::Malformed("failed to seal payload".to_string()))?;
 
     let file = VaultFile {
         format: FORMAT_NAME.to_string(),
@@ -981,7 +1019,7 @@ fn seal_file(parts: FileParts<'_>, vault_key: &crypto::VaultKey) -> Result<Vec<u
             .collect(),
     };
 
-    serde_json::to_vec(&file).map_err(|e| VaultError::Malformed(format!("failed to serialize file: {e}")))
+    serde_json::to_vec(&file).map_err(|_| VaultError::Malformed("failed to serialize file".to_string()))
 }
 
 /// Seals `contents` as the on-device, at-rest file, under the vault key
@@ -2156,10 +2194,113 @@ mod tests {
         let mut file: VaultFile = serde_json::from_slice(&sealed).unwrap();
         file.format = "some-other-vault-format".to_string();
         let tampered = serde_json::to_vec(&file).unwrap();
+        assert_eq!(open_entries(&tampered, &vault_key), Err(VaultError::UnsupportedFormat));
+    }
+
+    // ---- An error says nothing of what the file contained ----------------
+
+    #[test]
+    fn no_error_repeats_anything_from_a_file_that_is_not_a_vault() {
+        // The file is whatever the user picked. A seed in it — in the place
+        // of a field, as a field's value, as the whole file — must not come
+        // back in the error, as a message or as `{:?}`.
+        const SEED: &str = "JBSWY3DPEHPK3PXP";
+        const NUMERIC_SEED: u64 = 2_345_672_345_672_345;
+
+        let key = crypto::VaultKey::generate();
+        let sealed = seal_entries(Uuid::new_v4(), &[], &key).unwrap();
+        let good: JsonValue = serde_json::from_slice(&sealed).unwrap();
+        let with = |field: &str, value: JsonValue| {
+            let mut file = good.clone();
+            file[field] = value;
+            serde_json::to_vec(&file).unwrap()
+        };
+        type IsExpected = Box<dyn Fn(&VaultError) -> bool>;
+        let not_a_vault_file = |why: &str| -> IsExpected {
+            let prefix = format!("not a vault file: {why} (line 1, column ");
+            Box::new(move |error| matches!(error, VaultError::Malformed(text) if text.starts_with(&prefix)))
+        };
+        let exactly = |expected: VaultError| -> IsExpected { Box::new(move |error| *error == expected) };
+        let wrong_structure = "its JSON does not have the expected structure";
+
+        let cases: Vec<(&str, Vec<u8>, IsExpected)> = vec![
+            // Not JSON at all: a secret saved as a text file.
+            ("the file is a bare seed", SEED.as_bytes().to_vec(), not_a_vault_file("it is not valid JSON")),
+            (
+                "the file stops half-way",
+                format!("{{\"format\":\"{SEED}").into_bytes(),
+                not_a_vault_file("it ends before its JSON does"),
+            ),
+            // JSON of the wrong shape. `serde_json` describes each of these
+            // by quoting the value it found.
+            ("the file is a JSON string", format!("\"{SEED}\"").into_bytes(), not_a_vault_file(wrong_structure)),
+            ("format is a list", with("format", serde_json::json!([SEED])), not_a_vault_file(wrong_structure)),
+            ("version is text", with("version", serde_json::json!(SEED)), not_a_vault_file(wrong_structure)),
+            (
+                "version is too large for its type",
+                with("version", serde_json::json!(NUMERIC_SEED)),
+                not_a_vault_file(wrong_structure),
+            ),
+            ("vault_id is not an id", with("vault_id", serde_json::json!(SEED)), not_a_vault_file(wrong_structure)),
+            ("slots is text", with("slots", serde_json::json!(SEED)), not_a_vault_file(wrong_structure)),
+            // The right shape, with a seed where a known value should be.
+            ("format is a seed", with("format", serde_json::json!(SEED)), exactly(VaultError::UnsupportedFormat)),
+            ("cipher is a seed", with("cipher", serde_json::json!(SEED)), exactly(VaultError::UnsupportedCipher)),
+            (
+                "version is a number made of a seed's digits",
+                with("version", serde_json::json!(234_567_234)),
+                exactly(VaultError::UnsupportedVersion(100_000)),
+            ),
+            (
+                "nonce is a seed and a stray character",
+                with("nonce", serde_json::json!(format!("{SEED}!"))),
+                exactly(VaultError::Malformed("nonce is not valid base64".to_string())),
+            ),
+            (
+                "payload is a seed and a stray character",
+                with("payload", serde_json::json!(format!("{SEED}*"))),
+                exactly(VaultError::Malformed("payload is not valid base64".to_string())),
+            ),
+        ];
+
+        for (what, file, is_the_expected_error) in &cases {
+            let opened_with_the_key = open_vault(file, &key).expect_err(what);
+            let opened_as_an_export = open_vault_with_passphrase(file, "a passphrase").expect_err(what);
+
+            assert!(is_the_expected_error(&opened_with_the_key), "{what}: {opened_with_the_key:?}");
+            for error in [opened_with_the_key, opened_as_an_export] {
+                let shown = format!("{error} | {error:?}");
+                assert!(!shown.contains(SEED), "{what}: {shown}");
+                assert!(!shown.contains(&SEED[..8]) && !shown.contains(&SEED[8..]), "{what}: {shown}");
+                assert!(!shown.contains("2345672"), "{what}: {shown}");
+            }
+        }
+
+        // A version that could have been meant is still said back.
+        let version_two = with("version", serde_json::json!(2));
+        let error = open_vault(&version_two, &key).unwrap_err();
+        assert_eq!(error, VaultError::UnsupportedVersion(2));
+        assert_eq!(error.to_string(), "unsupported vault version 2 (this build only reads version 1)");
         assert_eq!(
-            open_entries(&tampered, &vault_key),
-            Err(VaultError::UnsupportedFormat("some-other-vault-format".to_string()))
+            VaultError::UnsupportedVersion(100_000).to_string(),
+            "unsupported vault version 100000 or more (this build only reads version 1)"
         );
+    }
+
+    #[test]
+    fn a_json_fault_gives_the_kind_and_the_place_and_none_of_the_text() {
+        let fault = |text: &str| json_fault(&serde_json::from_str::<Vec<u32>>(text).unwrap_err());
+
+        assert_eq!(fault("[1, 2"), "it ends before its JSON does (line 1, column 5)");
+        assert_eq!(fault("[1, }"), "it is not valid JSON (line 1, column 5)");
+        assert_eq!(
+            fault("[1,\n \"JBSWY3DPEHPK3PXP\"]"),
+            "its JSON does not have the expected structure (line 2, column 19)"
+        );
+        // What the parser itself says of that last one — which is why its
+        // message is not passed on.
+        let parsers_own = serde_json::from_str::<Vec<u32>>("[1,\n \"JBSWY3DPEHPK3PXP\"]").unwrap_err().to_string();
+        assert!(parsers_own.contains("JBSWY3DPEHPK3PXP"), "{parsers_own}");
     }
 
     #[test]
@@ -2497,7 +2638,10 @@ mod tests {
         // Not JSON at all. At the limit it gets as far as the parser, which
         // says so; one byte over, it is turned away on its size alone.
         let parsed = import_entries(&vec![b'x'; MAX_IMPORT_BYTES], PASSPHRASE).unwrap_err();
-        assert!(matches!(&parsed, VaultError::Malformed(text) if text.starts_with("not valid vault JSON")), "{parsed}");
+        assert_eq!(
+            parsed,
+            VaultError::Malformed("not a vault file: it is not valid JSON (line 1, column 1)".to_string())
+        );
 
         let refused = import_entries(&vec![b'x'; MAX_IMPORT_BYTES + 1], PASSPHRASE).unwrap_err();
         assert_eq!(refused, VaultError::Malformed(IMPORT_TOO_LARGE.to_string()));

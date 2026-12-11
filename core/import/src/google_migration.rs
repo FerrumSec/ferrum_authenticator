@@ -23,25 +23,30 @@ use crate::{protobuf, ImportLimit};
 /// Everything that can go wrong turning a scanned `otpauth-migration://`
 /// string into accounts. Every variant is a clean rejection — this
 /// function must never panic on attacker- or scanner-garbled input.
+///
+/// **No variant carries anything from the link**, which is every account's
+/// seed in base64. The two payloads are `&'static str`: text written in
+/// this crate. What the link had for a scheme, which character was not
+/// base64 and what the decoder made of it are not kept.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GoogleMigrationError {
-    #[error("not a valid URI: {0}")]
-    Malformed(String),
-    #[error("expected scheme \"otpauth-migration\", got {0:?}")]
-    WrongScheme(String),
+    #[error("not a valid migration link: {0}")]
+    Malformed(&'static str),
+    #[error("not an otpauth-migration:// link")]
+    WrongScheme,
     #[error("missing \"data\" query parameter")]
     MissingData,
-    #[error("\"data\" parameter is not valid base64: {0}")]
-    InvalidBase64(String),
+    #[error("the \"data\" parameter is not valid base64")]
+    InvalidBase64,
     #[error("malformed migration payload: {0}")]
-    InvalidProtobuf(String),
+    InvalidProtobuf(&'static str),
 }
 
 /// A code over one of the limits every import is held to is refused whole,
 /// with that limit's fixed message.
 impl From<ImportLimit> for GoogleMigrationError {
     fn from(limit: ImportLimit) -> Self {
-        GoogleMigrationError::Malformed(limit.to_string())
+        GoogleMigrationError::Malformed(limit.text())
     }
 }
 
@@ -83,7 +88,7 @@ struct RawOtpParameters {
     counter: u64,
 }
 
-fn decode_otp_parameters(buf: &[u8]) -> Result<RawOtpParameters, String> {
+fn decode_otp_parameters(buf: &[u8]) -> Result<RawOtpParameters, &'static str> {
     let fields = protobuf::read_fields(buf)?;
     let mut out = RawOtpParameters::default();
     for f in fields {
@@ -138,7 +143,7 @@ struct RawMigrationPayload {
     batch_index: Option<u32>,
 }
 
-fn decode_migration_payload(buf: &[u8]) -> Result<RawMigrationPayload, String> {
+fn decode_migration_payload(buf: &[u8]) -> Result<RawMigrationPayload, &'static str> {
     let fields = protobuf::read_fields(buf)?;
     let mut accounts = Vec::new();
     let mut batch_size = None;
@@ -230,7 +235,11 @@ fn try_into_entry(raw: &RawOtpParameters, unix_time: i64) -> Option<vault::Entry
 /// this function owns, so that an alphabet that fails part-way through
 /// leaves nothing behind: the buffer is reused for the next attempt, and
 /// wiped when the caller drops it (or here, if every attempt fails).
-fn decode_base64_flexible(data: &str) -> Result<vault::SecretBytes, String> {
+///
+/// A failure says only that it failed. The decoder's own message names the
+/// offending character (`Invalid symbol 45, offset 3`), which is a byte of
+/// the data.
+fn decode_base64_flexible(data: &str) -> Result<vault::SecretBytes, GoogleMigrationError> {
     use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
     use base64::Engine as _;
 
@@ -243,7 +252,7 @@ fn decode_base64_flexible(data: &str) -> Result<vault::SecretBytes, String> {
         .or_else(|_| URL_SAFE.decode_slice(data, decoded.expose_mut()))
         .or_else(|_| STANDARD_NO_PAD.decode_slice(data, decoded.expose_mut()))
         .or_else(|_| URL_SAFE_NO_PAD.decode_slice(data, decoded.expose_mut()))
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| GoogleMigrationError::InvalidBase64)?;
     decoded.expose_mut().truncate(length);
     Ok(decoded)
 }
@@ -251,7 +260,7 @@ fn decode_base64_flexible(data: &str) -> Result<vault::SecretBytes, String> {
 /// The `data` parameter of a migration link `url` has already taken apart.
 fn migration_data(url: &url::Url) -> Result<vault::SecretString, GoogleMigrationError> {
     if url.scheme() != "otpauth-migration" {
-        return Err(GoogleMigrationError::WrongScheme(url.scheme().to_string()));
+        return Err(GoogleMigrationError::WrongScheme);
     }
 
     url.query_pairs()
@@ -272,7 +281,7 @@ fn migration_data(url: &url::Url) -> Result<vault::SecretString, GoogleMigration
 pub fn parse_migration_uri(uri: &str, unix_time: i64) -> Result<GoogleMigrationBatch, GoogleMigrationError> {
     ImportLimit::check_size(uri.len())?;
 
-    let url = url::Url::parse(uri).map_err(|e| GoogleMigrationError::Malformed(e.to_string()))?;
+    let url = url::Url::parse(uri).map_err(|_| GoogleMigrationError::Malformed("it could not be read as a link"))?;
     let data = migration_data(&url);
     // `url` keeps the whole link — every account's seed, in base64 — in a
     // buffer of its own. Taken out of it and wiped, whatever was found.
@@ -282,8 +291,7 @@ pub fn parse_migration_uri(uri: &str, unix_time: i64) -> Result<GoogleMigrationB
 
     // The decoded payload, and each account's record read from it: both
     // wiped when this function returns.
-    let payload_bytes =
-        decode_base64_flexible(data.expose()).map_err(GoogleMigrationError::InvalidBase64)?;
+    let payload_bytes = decode_base64_flexible(data.expose())?;
 
     let raw_payload =
         decode_migration_payload(payload_bytes.expose()).map_err(GoogleMigrationError::InvalidProtobuf)?;
@@ -384,7 +392,7 @@ mod tests {
     #[test]
     fn rejects_wrong_scheme() {
         let err = parse_migration_uri("https://example.com/offline?data=abc", 0).unwrap_err();
-        assert!(matches!(err, GoogleMigrationError::WrongScheme(s) if s == "https"));
+        assert_eq!(err, GoogleMigrationError::WrongScheme);
     }
 
     #[test]
@@ -397,7 +405,7 @@ mod tests {
     fn rejects_invalid_base64() {
         let err =
             parse_migration_uri("otpauth-migration://offline?data=not-valid-base64-!!!", 0).unwrap_err();
-        assert!(matches!(err, GoogleMigrationError::InvalidBase64(_)));
+        assert_eq!(err, GoogleMigrationError::InvalidBase64);
     }
 
     #[test]
@@ -408,7 +416,7 @@ mod tests {
         let garbage = BASE64.encode([0b0000_0110u8]); // field 0, wire type 6
         let uri = format!("otpauth-migration://offline?data={garbage}");
         let err = parse_migration_uri(&uri, 0).unwrap_err();
-        assert!(matches!(err, GoogleMigrationError::InvalidProtobuf(_)));
+        assert_eq!(err, GoogleMigrationError::InvalidProtobuf("invalid field number 0"));
     }
 
     #[test]

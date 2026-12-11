@@ -51,7 +51,11 @@ fn read_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
 /// panic) on truncation or an unsupported wire type; unknown *field
 /// numbers* (as opposed to unknown wire types) are kept, not dropped — the
 /// caller decides which field numbers it cares about.
-pub fn read_fields(buf: &[u8]) -> Result<Vec<Field<'_>>, String> {
+///
+/// The error is one of a dozen texts written here and nothing else — not a
+/// byte, a length or a number from `buf`, which is every account's seed.
+/// Its type says so.
+pub fn read_fields(buf: &[u8]) -> Result<Vec<Field<'_>>, &'static str> {
     let mut fields = Vec::new();
     let mut pos = 0usize;
     while pos < buf.len() {
@@ -59,7 +63,7 @@ pub fn read_fields(buf: &[u8]) -> Result<Vec<Field<'_>>, String> {
         let field_number = (tag >> 3) as u32;
         let wire_type = (tag & 0x7) as u8;
         if field_number == 0 {
-            return Err("invalid field number 0".to_string());
+            return Err("invalid field number 0");
         }
         match wire_type {
             0 => {
@@ -70,12 +74,12 @@ pub fn read_fields(buf: &[u8]) -> Result<Vec<Field<'_>>, String> {
                 let len = read_varint(buf, &mut pos).ok_or("truncated length-delimited header")?;
                 let len: usize = len
                     .try_into()
-                    .map_err(|_| "length-delimited field too long".to_string())?;
+                    .map_err(|_| "length-delimited field too long")?;
                 let end = pos
                     .checked_add(len)
                     .ok_or("length-delimited field length overflow")?;
                 if end > buf.len() {
-                    return Err("truncated length-delimited field body".to_string());
+                    return Err("truncated length-delimited field body");
                 }
                 fields.push(Field { number: field_number, varint: None, bytes: Some(&buf[pos..end]) });
                 pos = end;
@@ -86,7 +90,7 @@ pub fn read_fields(buf: &[u8]) -> Result<Vec<Field<'_>>, String> {
                 // fail the whole payload.
                 let end = pos.checked_add(8).ok_or("fixed64 overflow")?;
                 if end > buf.len() {
-                    return Err("truncated fixed64 field".to_string());
+                    return Err("truncated fixed64 field");
                 }
                 pos = end;
             }
@@ -94,11 +98,11 @@ pub fn read_fields(buf: &[u8]) -> Result<Vec<Field<'_>>, String> {
                 // Fixed32 — same reasoning as fixed64 above.
                 let end = pos.checked_add(4).ok_or("fixed32 overflow")?;
                 if end > buf.len() {
-                    return Err("truncated fixed32 field".to_string());
+                    return Err("truncated fixed32 field");
                 }
                 pos = end;
             }
-            other => return Err(format!("unsupported wire type {other}")),
+            _ => return Err("unsupported wire type"),
         }
     }
     Ok(fields)
@@ -165,6 +169,46 @@ mod tests {
         let mut buf = Vec::new();
         write_varint(&mut buf, (1u64 << 3) | 6); // wire type 6 doesn't exist
         assert!(read_fields(&buf).is_err());
+    }
+
+    #[test]
+    fn an_error_is_one_of_this_modules_own_texts_and_holds_nothing_of_the_payload() {
+        // The payload is every account's seed. What is wrong with it is said
+        // in fixed words: not the wire type that was found (three bits of
+        // the payload), not a length, not a byte.
+        let record = |tag: u64, rest: &[u8]| {
+            let mut buf = Vec::new();
+            write_varint(&mut buf, tag);
+            buf.extend_from_slice(rest);
+            buf
+        };
+        let seed = b"JBSWY3DPEHPK3PXP";
+
+        let cases: Vec<(Vec<u8>, &'static str)> = vec![
+            (vec![0x80], "truncated field tag"),
+            (record(6, seed), "invalid field number 0"),
+            (record(1 << 3, &[0x80]), "truncated varint field"),
+            (record((1 << 3) | 2, &[0x80]), "truncated length-delimited header"),
+            (record((1 << 3) | 2, &[0x40, b'J', b'B', b'S', b'W']), "truncated length-delimited field body"),
+            (record((1 << 3) | 1, seed.get(..4).unwrap()), "truncated fixed64 field"),
+            (record((1 << 3) | 5, seed.get(..2).unwrap()), "truncated fixed32 field"),
+            // Each wire type that does not exist (or is not read): the same
+            // words for all of them.
+            (record((1 << 3) | 3, seed), "unsupported wire type"),
+            (record((1 << 3) | 4, seed), "unsupported wire type"),
+            (record((1 << 3) | 6, seed), "unsupported wire type"),
+            (record((1 << 3) | 7, seed), "unsupported wire type"),
+            // The seed's own bytes read as a payload: `J` is a tag for a
+            // length-delimited field, `B` says 66 bytes follow, and they
+            // do not.
+            (seed.to_vec(), "truncated length-delimited field body"),
+        ];
+        for (buf, expected) in cases {
+            // (A compile error here if the error stops being a `&'static
+            // str`.)
+            let error: &'static str = read_fields(&buf).unwrap_err();
+            assert_eq!(error, expected, "{buf:?}");
+        }
     }
 
     #[test]

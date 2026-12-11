@@ -131,7 +131,7 @@ impl From<vault::EntryType> for FfiOtpType {
 /// vault's own `Entry` shape — nothing in `FORMAT.md` has a place to put
 /// them, so carrying them across this boundary would just be dead weight a
 /// shell has no legitimate use for.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiEntryDraft {
     pub otp_type: FfiOtpType,
     pub issuer: Option<String>,
@@ -143,6 +143,25 @@ pub struct FfiEntryDraft {
     pub period_secs: Option<u64>,
     /// Set for [`FfiOtpType::Hotp`]; `None` for [`FfiOtpType::Totp`].
     pub counter: Option<u64>,
+}
+
+// `{:?}` of a draft shows everything but the secret. The record has to hold
+// the secret as a plain `String` — that is how it crosses to the shell — so
+// this is written by hand instead of derived: a draft printed in a test
+// failure, a panic message or a log line must not print the seed (I2).
+impl std::fmt::Debug for FfiEntryDraft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FfiEntryDraft")
+            .field("otp_type", &self.otp_type)
+            .field("issuer", &self.issuer)
+            .field("account", &self.account)
+            .field("secret_base32", &crate::Redacted)
+            .field("algorithm", &self.algorithm)
+            .field("digits", &self.digits)
+            .field("period_secs", &self.period_secs)
+            .field("counter", &self.counter)
+            .finish()
+    }
 }
 
 impl From<uri::EntryDraft> for FfiEntryDraft {
@@ -218,9 +237,9 @@ impl From<&vault::Entry> for FfiEntry {
 pub enum FfiParseError {
     #[error("not a valid URI: {0}")]
     Malformed(String),
-    #[error("expected scheme \"otpauth\", got {0:?}")]
+    #[error("not an otpauth:// link")]
     WrongScheme(String),
-    #[error("unsupported otpauth type {0:?} (expected \"totp\" or \"hotp\")")]
+    #[error("unsupported otpauth type (expected \"totp\" or \"hotp\")")]
     UnsupportedType(String),
     #[error("missing or empty label")]
     MissingLabel,
@@ -230,39 +249,63 @@ pub enum FfiParseError {
     InvalidSecret(String),
     #[error("empty secret")]
     EmptySecret,
-    #[error("invalid algorithm {0:?} (expected SHA1, SHA256, or SHA512)")]
+    #[error("unsupported algorithm (expected SHA1, SHA256, or SHA512)")]
     InvalidAlgorithm(String),
-    #[error("invalid digits value {0:?}")]
+    #[error("the digits value is not a number")]
     InvalidDigitsValue(String),
-    #[error("digits must be between 6 and 8, got {0}")]
+    #[error("digits must be between 6 and 8, got {}", uri::ReportedNumber(u64::from(*.0)))]
     DigitsOutOfRange(u32),
-    #[error("invalid period value {0:?}")]
+    #[error("the period value is not a number")]
     InvalidPeriodValue(String),
-    #[error("period must be between 15 and 300 seconds, got {0}")]
+    #[error("period must be between 15 and 300 seconds, got {}", uri::ReportedNumber(*.0))]
     PeriodOutOfRange(u64),
     #[error("hotp entries require a counter")]
     MissingCounter,
-    #[error("invalid counter value {0:?}")]
+    #[error("the counter value is not a number")]
     InvalidCounterValue(String),
 }
+
+// NOT IN THE DOC COMMENT ABOVE, which is part of the generated bindings and
+// is left as it was: nothing in an `FfiParseError` is taken from the input.
+//
+// The `String` payloads are the interface's shape and stay. What is in them
+// since 2026-12-11:
+//
+// - `Malformed`, `InvalidSecret`: a reason written in `uri` — fixed text,
+//   and for a secret the position of what is wrong with it;
+// - `WrongScheme`, `UnsupportedType`, `InvalidAlgorithm`,
+//   `InvalidDigitsValue`, `InvalidPeriodValue`, `InvalidCounterValue`:
+//   **always empty**. They used to hold what the link had in that place —
+//   and text shaped `SECRET:label` is a link whose scheme is the secret;
+// - the two numbers: what the link said, up to `uri::REPORTED_NUMBER_CAP`,
+//   and that cap for anything larger.
+//
+// `uri::UriError` itself cannot hold input (its payloads are `&'static str`,
+// positions and bounded numbers), so there is nothing here to pass on by
+// mistake.
 
 impl From<uri::UriError> for FfiParseError {
     fn from(err: uri::UriError) -> Self {
         match err {
-            uri::UriError::Malformed(s) => FfiParseError::Malformed(s),
-            uri::UriError::WrongScheme(s) => FfiParseError::WrongScheme(s),
-            uri::UriError::UnsupportedType(s) => FfiParseError::UnsupportedType(s),
+            uri::UriError::Malformed(why) => FfiParseError::Malformed(why.to_string()),
+            // There is no variant of its own for this at the interface; the
+            // text names the parameter, from `uri`'s fixed list.
+            uri::UriError::RepeatedParameter(name) => {
+                FfiParseError::Malformed(uri::UriError::RepeatedParameter(name).to_string())
+            }
+            uri::UriError::WrongScheme => FfiParseError::WrongScheme(String::new()),
+            uri::UriError::UnsupportedType => FfiParseError::UnsupportedType(String::new()),
             uri::UriError::MissingLabel => FfiParseError::MissingLabel,
             uri::UriError::MissingSecret => FfiParseError::MissingSecret,
-            uri::UriError::InvalidSecret(s) => FfiParseError::InvalidSecret(s),
+            uri::UriError::InvalidSecret(fault) => FfiParseError::InvalidSecret(fault.to_string()),
             uri::UriError::EmptySecret => FfiParseError::EmptySecret,
-            uri::UriError::InvalidAlgorithm(s) => FfiParseError::InvalidAlgorithm(s),
-            uri::UriError::InvalidDigitsValue(s) => FfiParseError::InvalidDigitsValue(s),
+            uri::UriError::InvalidAlgorithm => FfiParseError::InvalidAlgorithm(String::new()),
+            uri::UriError::InvalidDigitsValue => FfiParseError::InvalidDigitsValue(String::new()),
             uri::UriError::DigitsOutOfRange(n) => FfiParseError::DigitsOutOfRange(n),
-            uri::UriError::InvalidPeriodValue(s) => FfiParseError::InvalidPeriodValue(s),
+            uri::UriError::InvalidPeriodValue => FfiParseError::InvalidPeriodValue(String::new()),
             uri::UriError::PeriodOutOfRange(n) => FfiParseError::PeriodOutOfRange(n),
             uri::UriError::MissingCounter => FfiParseError::MissingCounter,
-            uri::UriError::InvalidCounterValue(s) => FfiParseError::InvalidCounterValue(s),
+            uri::UriError::InvalidCounterValue => FfiParseError::InvalidCounterValue(String::new()),
         }
     }
 }
@@ -470,7 +513,114 @@ mod tests {
     #[test]
     fn parse_otpauth_rejects_a_foreign_scheme() {
         let err = parse_otpauth("https://example.com/totp?secret=AAAA".to_string()).unwrap_err();
-        assert!(matches!(err, FfiParseError::WrongScheme(s) if s == "https"));
+        // What the link was instead is not said — the payload is empty.
+        assert_eq!(err, FfiParseError::WrongScheme(String::new()));
+    }
+
+    // ---- Nothing that crosses to the shell repeats the input, and no record
+    // ---- prints a secret
+
+    /// A seed, as it might be pasted or scanned into the wrong place.
+    const SEED: &str = "JBSWY3DPEHPK3PXP";
+    /// A seed that happens to be all digits, so that it is a number
+    /// wherever a number is expected.
+    const NUMERIC_SEED: u64 = 2_345_672_345_672_345;
+
+    /// Fails if `shown` contains either seed, or any six characters in a
+    /// row of either, in any letter case.
+    fn assert_nothing_of_the_seeds(case: &str, shown: &str) {
+        let shown = shown.to_lowercase();
+        for seed in [SEED.to_lowercase(), NUMERIC_SEED.to_string()] {
+            for start in 0..=seed.len() - 6 {
+                let piece = &seed[start..start + 6];
+                assert!(!shown.contains(piece), "{case}: {shown:?} repeats {piece:?} of the input");
+            }
+        }
+    }
+
+    #[test]
+    fn a_parse_error_repeats_nothing_of_a_link_with_a_seed_in_the_wrong_place() {
+        let good = "otpauth://totp/Example:alice?secret=KRSXG5CTMVRXEZLU";
+        let nothing = String::new;
+        let cases: Vec<(String, FfiParseError)> = vec![
+            // Not a link, or not this kind of link (the wrong type of thing
+            // where a link goes).
+            (SEED.to_string(), FfiParseError::Malformed("it could not be read as a link".to_string())),
+            (format!("{SEED}:alice"), FfiParseError::WrongScheme(nothing())),
+            (format!("{SEED}://totp/alice?secret={SEED}"), FfiParseError::WrongScheme(nothing())),
+            (format!("otpauth://{SEED}/alice?secret=KRSXG5CTMVRXEZLU"), FfiParseError::UnsupportedType(nothing())),
+            // A link with a malformed value.
+            (format!("{good}&algorithm={SEED}"), FfiParseError::InvalidAlgorithm(nothing())),
+            (format!("{good}&digits={SEED}"), FfiParseError::InvalidDigitsValue(nothing())),
+            (format!("{good}&digits=234567234"), FfiParseError::DigitsOutOfRange(100_000)),
+            (format!("{good}&period={SEED}"), FfiParseError::InvalidPeriodValue(nothing())),
+            (format!("{good}&period={NUMERIC_SEED}"), FfiParseError::PeriodOutOfRange(100_000)),
+            (
+                format!("otpauth://hotp/alice?secret=KRSXG5CTMVRXEZLU&counter={SEED}"),
+                FfiParseError::InvalidCounterValue(nothing()),
+            ),
+            (
+                format!("otpauth://totp/alice?secret={}!", &SEED[..15]),
+                FfiParseError::InvalidSecret("a character that is not Base32 at position 15".to_string()),
+            ),
+            (
+                format!("{good}&secret={SEED}"),
+                FfiParseError::Malformed("the \"secret\" parameter appears more than once".to_string()),
+            ),
+            (format!("otpauth://totp/{SEED}"), FfiParseError::MissingSecret),
+            (
+                format!("otpauth://totp/{SEED}%FF?secret={SEED}"),
+                FfiParseError::Malformed("its label is not valid UTF-8".to_string()),
+            ),
+        ];
+
+        for (link, expected) in cases {
+            let error = parse_otpauth(link.clone()).expect_err(&link);
+            assert_eq!(error, expected, "{link}");
+            assert_nothing_of_the_seeds(&link, &format!("{error} | {error:?}"));
+        }
+
+        // The same for what is typed into Add by hand: the secret field is
+        // where a seed is *meant* to go, and one that is a character off is
+        // still not said back.
+        let typed = |secret: &str, digits: u32, period: Option<u64>| {
+            validate_manual_entry(
+                FfiOtpType::Totp,
+                Some("Example".to_string()),
+                "alice".to_string(),
+                secret.to_string(),
+                FfiAlgorithm::Sha1,
+                digits,
+                period,
+                None,
+            )
+        };
+        for (what, result) in [
+            ("a stray character", typed(&format!("{}!", &SEED[..15]), 6, Some(30))),
+            ("one character too many", typed(&format!("{SEED}A"), 6, Some(30))),
+            ("a link pasted into the secret field", typed(&format!("otpauth://totp/a?secret={SEED}"), 6, Some(30))),
+            ("an ampersand and a second secret", typed(&format!("{SEED}&secret={SEED}"), 6, Some(30))),
+            ("digits out of range", typed(SEED, 234_567_234, Some(30))),
+            ("period out of range", typed(SEED, 6, Some(NUMERIC_SEED))),
+        ] {
+            let error = result.expect_err(what);
+            assert_nothing_of_the_seeds(what, &format!("{error} | {error:?}"));
+        }
+    }
+
+    #[test]
+    fn a_draft_does_not_print_its_secret() {
+        let draft = parse_otpauth(format!("otpauth://totp/Example:alice?secret={SEED}&issuer=Example")).unwrap();
+        assert_eq!(draft.secret_base32, SEED, "the record does carry it — to the shell, which asked");
+
+        for printed in [format!("{draft:?}"), format!("{draft:#?}"), format!("{:?}", Some(vec![draft.clone()]))] {
+            assert!(printed.contains("secret_base32: <redacted>"), "{printed}");
+            assert_nothing_of_the_seeds("a draft", &printed);
+            // Everything else about the draft is still there.
+            for kept in ["FfiEntryDraft", "Totp", "Example", "alice", "Sha1", "digits: 6", "period_secs: Some(", "counter: None"] {
+                assert!(printed.contains(kept), "{kept:?} is missing from {printed}");
+            }
+        }
     }
 
     #[test]

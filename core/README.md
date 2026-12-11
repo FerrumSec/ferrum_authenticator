@@ -216,6 +216,39 @@ a parsed payload element are each handed to the wipe, and that `lock` drops the 
 test reads freed memory, so none shows what the allocator hands out afterwards, and none can show
 that a copy never existed somewhere in the list above.
 
+## What an error or an import report can contain
+
+Nothing the core says is *wrong* with input it could not use repeats that input. A link that fails
+to parse may be a pasted secret; a file that fails to import is still a file full of them, and not
+always in the fields meant for them. So an error that crosses to a shell — and a skipped record's
+reason, and a bad line's reason, which the shells put on screen as they are — holds only:
+
+- text written in the core (in `uri` and `import` the payload types are `&'static str`, or a
+  `Reason` that can be made from nothing else, so a piece of the input cannot be put there);
+- where the problem is: a line number, a line and column in a JSON file, a record's position, a
+  character position in a secret;
+- a count, or a number the input gave (digits, a period, a version) up to 100,000 — anything
+  larger is reported as "100000 or more", since a long enough run of digits can be a secret;
+- the operating system's description of an I/O failure.
+
+Never a parser's own message (`serde_json` describes a value of the wrong type by quoting it), and
+never what a link had for a scheme, type or algorithm. The interface's error variants that used to
+carry such a value (`WrongScheme`, `UnsupportedType`, `InvalidAlgorithm`, `Invalid…Value`,
+`UnsupportedFormat`, `UnsupportedCipher`, `MigrationWrongScheme`, `MigrationInvalidBase64`) keep
+their `String` payload, which is now always empty. The records that carry a secret to the shell
+(`FfiEntryDraft`, `FfiCodeParams`, `FfiCxfExportResult`) print `<redacted>` for it under `{:?}`.
+
+**One thing from an imported file is said back on purpose: the name of a record that was skipped**,
+in that record's context, beside its position — `entry 3 ("GitHub: alice")`. The import report is
+how the user sees which accounts did not come over before retiring the other app, and a skipped
+record's name is the same kind of data as an imported one's, which the app shows anyway. It is the
+record's name field only (Aegis: issuer and name; 2FAS: the service name; CXF: the item title;
+Proton: `content.name`), and it appears nowhere but in that record's own context. Because it is put
+on screen in a list of rows, `import::name_for_context` makes it one line (every whitespace or
+control character is a gap, shown as a single space; the characters that override text direction
+are dropped) of at most 80 characters (a longer name is cut between characters and ends in `…`).
+Positions count from 1, like the line numbers of a plain list.
+
 ## Notes for later sprints
 
 - `ffi`'s `[lib]` section builds `crate-type = ["lib", "staticlib", "cdylib"]`: `lib` (rlib) for

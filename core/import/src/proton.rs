@@ -57,13 +57,17 @@
 use serde_json::Value as JsonValue;
 use uuid::Uuid;
 
-use crate::{ImportLimit, ImportWarning};
+use crate::{ImportLimit, ImportWarning, Reason};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ProtonError {
     #[error("not valid Proton Authenticator export JSON: {0}")]
     Malformed(String),
-    #[error("unsupported Proton Authenticator export version {0} (this build only reads version 1)")]
+    /// The version the file gives, bounded by `uri::reported_number`.
+    #[error(
+        "unsupported Proton Authenticator export version {} (this build only reads version 1)",
+        uri::ReportedNumber(*.0)
+    )]
     UnsupportedVersion(u64),
     #[error("this export is password-protected — use Proton Authenticator's own export-without-password option")]
     PasswordProtected,
@@ -84,26 +88,26 @@ pub struct ProtonBatch {
     pub skipped: Vec<ImportWarning>,
 }
 
-fn build_entry(entry_val: &JsonValue, unix_time: i64) -> Result<vault::Entry, String> {
-    let entry_obj = entry_val.as_object().ok_or_else(|| "entry is not a JSON object".to_string())?;
+fn build_entry(entry_val: &JsonValue, unix_time: i64) -> Result<vault::Entry, Reason> {
+    let entry_obj = entry_val.as_object().ok_or("entry is not a JSON object")?;
     let content = entry_obj
         .get("content")
         .and_then(JsonValue::as_object)
-        .ok_or_else(|| "missing \"content\" object".to_string())?;
+        .ok_or("missing \"content\" object")?;
     let entry_type = content
         .get("entry_type")
         .and_then(JsonValue::as_str)
-        .ok_or_else(|| "missing \"content.entry_type\" field".to_string())?;
+        .ok_or("missing \"content.entry_type\" field")?;
 
     if entry_type != "Totp" {
-        return Err(format!("unsupported Proton Authenticator entry type {entry_type:?}"));
+        return Err(Reason::unsupported_type(entry_type));
     }
 
     let uri_text = content
         .get("uri")
         .and_then(JsonValue::as_str)
-        .ok_or_else(|| "missing \"content.uri\" field".to_string())?;
-    let draft = uri::parse_otpauth(uri_text).map_err(|e| e.to_string())?;
+        .ok_or("missing \"content.uri\" field")?;
+    let draft = uri::parse_otpauth(uri_text).map_err(|e| Reason::from_uri("unusable link", &e))?;
 
     let note = entry_obj
         .get("note")
@@ -168,7 +172,8 @@ pub fn parse_proton_export(text: &str, unix_time: i64) -> Result<ProtonBatch, Pr
         .and_then(JsonValue::as_u64)
         .ok_or_else(|| ProtonError::Malformed("missing or invalid \"version\" field".to_string()))?;
     if version != 1 {
-        return Err(ProtonError::UnsupportedVersion(version));
+        // A number from the file: repeated only while it is small.
+        return Err(ProtonError::UnsupportedVersion(uri::reported_number(version)));
     }
 
     // Read where they are, in the tree: no second copy of the entries.
@@ -181,7 +186,15 @@ pub fn parse_proton_export(text: &str, unix_time: i64) -> Result<ProtonBatch, Pr
     let mut entries = Vec::new();
     let mut skipped = Vec::new();
     for (idx, entry_val) in entries_arr.iter().enumerate() {
-        let context = format!("entry {idx}");
+        // Its position, counted from 1, and the entry's name as the file
+        // gives it (`content.name`) — see `ImportWarning::context`. Only
+        // that field, and only here.
+        let name = entry_val
+            .get("content")
+            .and_then(|content| content.get("name"))
+            .and_then(JsonValue::as_str)
+            .unwrap_or("");
+        let context = format!("entry {}{}", idx + 1, crate::named(name));
         match build_entry(entry_val, unix_time) {
             Ok(entry) => {
                 ImportLimit::room_for_account(entries.len())?;
@@ -189,7 +202,7 @@ pub fn parse_proton_export(text: &str, unix_time: i64) -> Result<ProtonBatch, Pr
             }
             Err(reason) => {
                 ImportLimit::room_for_unusable(skipped.len())?;
-                skipped.push(ImportWarning { context, reason });
+                skipped.push(ImportWarning { context, reason: reason.into_text() });
             }
         }
     }
