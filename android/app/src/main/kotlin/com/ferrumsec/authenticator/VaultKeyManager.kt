@@ -38,7 +38,10 @@ import javax.crypto.Cipher
  * loads an unreadable file as an empty one — so neither "the map has it" nor "the map lacks it"
  * says what is on disk. Here, therefore:
  * - the file itself is `lstat`ed: no file (and no backup file) is the only thing that reads as
- *   [Presence.ABSENT];
+ *   [Presence.ABSENT] — and even that is believed only if the platform's own view, re-synced
+ *   with the disk, holds no wrapped key either. Where the platform keeps the file is not a
+ *   public API; if this class ever looked in the wrong place, "no file there" must come out
+ *   as unknown, not as a lost key;
  * - a file that is there but does not yield a well-formed wrapped key is [Presence.UNKNOWN] —
  *   it may be unreadable, unparseable or half-written, and none of those is "no key";
  * - [persist] counts as stored only once the two values have been read back out of the file,
@@ -54,6 +57,12 @@ class VaultKeyManager(
     private val vaultKeyStore: VaultKeyStore,
     private val vaultFile: File = VaultPaths.vaultFile(context),
     private val prefsName: String = PREFS_NAME,
+    /**
+     * Where the platform keeps a preferences file. `ContextImpl` has used exactly this path
+     * since API 1, but offers no public way to ask; a parameter so a test can make this class
+     * look in the wrong place and prove that the result is "unknown".
+     */
+    private val locatePrefsFile: (Context, String) -> File = { ctx, name -> File(ctx.dataDir, "shared_prefs/$name.xml") },
 ) {
 
     companion object {
@@ -97,8 +106,8 @@ class VaultKeyManager(
     @Suppress("DEPRECATION")
     private fun prefs() = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE or Context.MODE_MULTI_PROCESS)
 
-    /** Where the platform keeps a preferences file — the file [persist]'s read-back also proves. */
-    internal val prefsFile: File get() = File(context.dataDir, "shared_prefs/$prefsName.xml")
+    /** Where the platform keeps the preferences file — which [persist]'s read-back also proves. */
+    internal val prefsFile: File get() = locatePrefsFile(context, prefsName)
     private val prefsBackupFile: File get() = File(prefsFile.path + ".bak")
 
     /** See the class doc: absent means no file; a file without a well-formed key is unknown. */
@@ -106,7 +115,13 @@ class VaultKeyManager(
         val file = FilePresence.of(prefsFile)
         val backup = FilePresence.of(prefsBackupFile)
         if (file == Presence.UNKNOWN || backup == Presence.UNKNOWN) return WrappedKeyReading.Unknown
-        if (file == Presence.ABSENT && backup == Presence.ABSENT) return WrappedKeyReading.Absent
+        if (file == Presence.ABSENT && backup == Presence.ABSENT) {
+            // No file where the platform keeps it. Believed only if the platform, asked through
+            // its own door, has no wrapped key either: if it does, then either this class is
+            // looking in the wrong place or the platform has not caught up with the disk — and
+            // neither is "the key is gone".
+            return if (platformHoldsNoWrappedKey()) WrappedKeyReading.Absent else WrappedKeyReading.Unknown
+        }
 
         val ivText: String?
         val ciphertextText: String?
@@ -130,6 +145,14 @@ class VaultKeyManager(
             WrappedKeyReading.Unknown
         }
     }
+
+    private fun platformHoldsNoWrappedKey(): Boolean =
+        try {
+            val prefs = prefs()
+            !prefs.contains(KEY_IV) && !prefs.contains(KEY_CIPHERTEXT)
+        } catch (e: Exception) {
+            false
+        }
 
     /** Whether a well-formed wrapped key is, verifiably, on this phone. */
     fun hasWrappedKey(): Boolean = readWrappedKey() is WrappedKeyReading.Present

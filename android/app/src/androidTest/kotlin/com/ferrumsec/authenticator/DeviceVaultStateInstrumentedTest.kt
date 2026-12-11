@@ -227,6 +227,26 @@ class DeviceVaultStateInstrumentedTest {
         assertSame(VaultKeyManager.WrappedKeyReading.Absent, scratch.keyManager().readWrappedKey())
     }
 
+    @Test
+    fun aWrappedKeyThePlatformHolds_whereThisAppDoesNotFindItsFile_isUnknown_neverAbsent() {
+        // Where the platform keeps a preferences file is not a public API. If the path this
+        // app checks were ever wrong, "no file there" would read as "no wrapped key" — over a
+        // key that is in fact stored — and, with a vault file present, as a vault to erase.
+        scratch.plantWrappedKeyUnder(scratch.plantKeystoreKey())
+        scratch.writeVaultFile()
+        val lookingInTheWrongPlace = VaultKeyManager(
+            scratch.app,
+            scratch.keyStore(),
+            scratch.vaultFile,
+            scratch.wrapPrefsName,
+            locatePrefsFile = { _, name -> File(scratch.vaultDir, "not-where-it-is/$name.xml") },
+        )
+
+        assertSame(VaultKeyManager.WrappedKeyReading.Unknown, lookingInTheWrongPlace.readWrappedKey())
+        assertEquals(DeviceVaultAssessment.Undetermined, lookingInTheWrongPlace.readFacts().assessment)
+        assertFalse(EraseGuard.mayErase(lookingInTheWrongPlace.readFacts(), mismatchProofHolds = false))
+    }
+
     // --- 2c. The Keystore key --------------------------------------------------------------------------
 
     private val anyCipher: (SecretKey) -> Cipher = { Cipher.getInstance(VaultKeyStore.TRANSFORMATION) }
