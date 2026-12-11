@@ -15,12 +15,18 @@
 //! Field mapping follows `FORMAT.md` §8 / the `vault-format` skill's
 //! "Mapping to other formats" table: `secret` (Base32), `algorithm`
 //! (lower-case `sha1`/`sha256`/`sha512`), `digits`, `period`, `issuer`,
-//! and `username` (-> `account`). Any other key on a `totp` credential
-//! object is preserved verbatim into the produced [`vault::Entry::ext`]
-//! (I9's "unknown fields survive a round trip" rule, applied here to CXF's
-//! own documented extensibility model rather than a parallel mechanism).
-
-use std::collections::BTreeMap;
+//! and `username` (-> `account`).
+//!
+//! **Any other key on a `totp` credential object is ignored, not kept.**
+//! The produced [`vault::Entry::ext`] is always empty. `ext` is flattened
+//! into the same JSON object as the entry's own fields, so a third-party
+//! key copied into it that happened to be named like one of them (`id`,
+//! `account`, `note`, `deleted_at`, ... — or like a field a *later* Ferrum
+//! version adds) would be written next to, or in place of, the real field
+//! and leave the vault unopenable or silently altered. I9's "unknown
+//! fields survive a round trip" rule is about Ferrum's own vault format; it
+//! was never a reason to carry another app's fields into it, and FR-IM-4
+//! asks for no such thing.
 
 use serde::Deserialize;
 use serde_json::Value as JsonValue;
@@ -70,11 +76,6 @@ struct CxfItem {
     #[serde(default)]
     credentials: Vec<JsonValue>,
 }
-
-/// Field names this module recognizes on a `totp` credential object —
-/// everything else on that object is preserved into `Entry::ext` (I9).
-const KNOWN_TOTP_FIELDS: &[&str] =
-    &["type", "secret", "period", "digits", "username", "algorithm", "issuer"];
 
 fn build_totp_entry(cred: &JsonValue, item_title: &str, unix_time: i64) -> Result<vault::Entry, String> {
     let obj = cred.as_object().ok_or_else(|| "credential is not a JSON object".to_string())?;
@@ -135,13 +136,9 @@ fn build_totp_entry(cred: &JsonValue, item_title: &str, unix_time: i64) -> Resul
         .or_else(|| if item_title.is_empty() { None } else { Some(item_title.to_string()) })
         .unwrap_or_else(|| "imported".to_string());
 
-    let mut ext: BTreeMap<String, JsonValue> = BTreeMap::new();
-    for (key, value) in obj {
-        if !KNOWN_TOTP_FIELDS.contains(&key.as_str()) {
-            ext.insert(key.clone(), value.clone());
-        }
-    }
-
+    // Only the fields read above are used; every other key on the
+    // credential object is deliberately ignored (see the module docs for
+    // why nothing from a third-party record goes into `Entry::ext`).
     Ok(vault::Entry {
         id: Uuid::new_v4(),
         entry_type: vault::EntryType::Totp,
@@ -162,7 +159,7 @@ fn build_totp_entry(cred: &JsonValue, item_title: &str, unix_time: i64) -> Resul
         created_at: unix_time,
         updated_at: unix_time,
         deleted_at: None,
-        ext,
+        ext: Default::default(),
     })
 }
 
@@ -309,7 +306,7 @@ mod tests {
     }
 
     #[test]
-    fn fixture_imports_totp_skips_hotp_and_preserves_unknown_field() {
+    fn fixture_imports_totp_skips_hotp_and_ignores_unknown_field() {
         let batch = parse_cxf(&fixture_text(), 1_700_000_000).unwrap();
 
         assert_eq!(batch.total, 3, "one totp, one hotp-shaped, one totp-with-unknown-field");
@@ -339,11 +336,12 @@ mod tests {
             .expect("bob's totp credential (with an unknown field) must still import");
         assert_eq!(bob.algorithm, vault::Algorithm::Sha256);
         assert_eq!(bob.digits, 8);
-        assert_eq!(
-            bob.ext.get("futureVendorField"),
-            Some(&serde_json::json!("some value this version doesn't know about")),
-            "an unrecognized field on the credential object must be preserved, not dropped (I9)"
+        assert!(
+            bob.ext.is_empty(),
+            "an unrecognized field on the credential object (the fixture's `futureVendorField`) must \
+             not be carried into the entry"
         );
+        assert!(alice.ext.is_empty());
 
         // Every produced entry gets a fresh id (merge rule 4).
         let mut ids: Vec<_> = batch.entries.iter().map(|e| e.id).collect();

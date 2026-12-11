@@ -40,3 +40,12 @@ thiserror = "1"
 # Untrusted input, handled only in Rust per invariant I3.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[dev-dependencies]
+# Tests only (`tests/import_seal_roundtrip.rs`): a `crypto::VaultKey` to
+# take each importer's output through `vault::seal_vault` ->
+# `vault::open_vault`, the path an import takes after parsing. A workspace
+# crate that is already in this crate's dependency tree through `vault` —
+# nothing new is downloaded or linked into a shipped build (I1/I4), and no
+# importer performs any cryptography itself.
+crypto = { path = "../crypto" }

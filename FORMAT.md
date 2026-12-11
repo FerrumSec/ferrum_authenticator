@@ -13,24 +13,48 @@ change to this format after this sprint needs an explicit, deliberate
 decision — see the PRD's invariant I9 ("old files stay readable") and risk R8
 ("the vault format is frozen with a mistake in it").
 
+**Recorded decisions since the freeze.** One, dated 2026-12-11: an export's
+payload is encrypted under a random key generated for that export, and its
+`passphrase` slot wraps that key — no longer the on-device vault key. This is
+a writer-side change only: the file's shape, every field in it, and what a
+reader does are unchanged, and files written before it still open. §10 holds
+the full record; the format is still frozen.
+
 ## 1. Scope: one format, three jobs
 
 The same JSON shape serves:
 
 1. **The on-device vault** — the encrypted store the app reads and writes
-   while running. The vault key lives only in the platform key store
-   (Keychain/Secure Enclave on iOS, Keystore/StrongBox on Android); the file
-   itself carries **no key slots**.
+   while running. Its vault key is kept by the shell, outside this format,
+   wrapped under a hardware-bound key (Secure Enclave on iOS, Android
+   Keystore/StrongBox on Android); the file itself carries **no key slots**.
 2. **The `.ferrumvault` export file** — the same shape, with exactly one
    `passphrase` slot added so the file can be decrypted with a passphrase
-   instead of a hardware key.
+   instead of a hardware key. Its payload is encrypted under a random key
+   generated for that one export, and the slot wraps that key (§5).
 3. **The future sync blob (phase 3, not implemented yet)** — the same shape
    again, eventually with `recovery` and per-device slots. Nothing in phase 3
    changes the payload's shape; only the slot list grows.
 
-Only *how the vault key is protected* differs between these three. The
-payload — the actual list of entries — is encrypted identically in all three
-cases.
+The file's shape is the same in all three. What differs is *which key
+encrypts the payload and how that key is protected*:
+
+- The on-device file's payload is encrypted under the device's vault key.
+  That key never appears in a vault-format file; its only stored form is a
+  copy the shell keeps outside this format, wrapped under a hardware-bound
+  key in the platform key store.
+- An export's payload is encrypted under a random key generated for that
+  export alone. The export's `passphrase` slot wraps *that* key — never the
+  device's vault key — so no two exports share a payload key, and an export
+  carries nothing that opens the on-device file or any other export.
+
+The payload itself — the actual list of entries — has the same document
+shape and is sealed with the same cipher and the same header authentication
+in every case.
+
+This document calls the key a given file's payload is encrypted under that
+file's **payload key**. For the on-device file the payload key is the
+device's vault key; for an export it is that export's own key.
 
 ## 2. Top-level file shape
 
@@ -145,7 +169,7 @@ handled safely.
 | `t` | integer | Argon2id iteration count ("time cost"). This version writes `3`. |
 | `p` | integer | Argon2id parallelism ("lanes"). This version writes `4`. |
 | `salt` | string | Base64 encoding of 16 raw salt bytes, freshly generated for *every* export — never reused, never derived from anything predictable. |
-| `wrapped_key` | string | Base64 encoding of the wrapped vault key, computed as described below. |
+| `wrapped_key` | string | Base64 encoding of this file's wrapped payload key (§1, §5), computed as described below. For an export that is the key generated for that export, not the on-device vault key. |
 
 **`wrapped_key`'s internal layout.** Unlike the top-level file, a slot object
 has no separate `nonce` field of its own — `wrapped_key` is **self-contained**:
@@ -158,11 +182,11 @@ where ciphertext = XChaCha20-Poly1305-seal(
     nonce = the 24 bytes above (freshly random, independent of the
             top-level file's own nonce),
     aad = empty,
-    plaintext = the 32-byte vault key
+    plaintext = this file's 32-byte payload key
 )
 ```
 
-`ciphertext` is therefore `32 + 16 = 48` bytes (the 32-byte vault key plus
+`ciphertext` is therefore `32 + 16 = 48` bytes (the 32-byte payload key plus
 its 16-byte Poly1305 tag), making `wrapped_key` `24 + 48 = 72` raw bytes
 before base64 encoding. This design keeps the slot's on-disk shape exactly
 the fields in the table above — no extra `nonce` key needed — while still
@@ -173,7 +197,8 @@ To unwrap: base64-decode `salt` and `wrapped_key`; split `wrapped_key` into
 its first 24 bytes (the nonce) and the rest (the ciphertext); derive the
 32-byte unwrapping key via Argon2id with the passphrase and this slot's own
 `salt`/`m_kib`/`t`/`p`; XChaCha20-Poly1305-open the ciphertext with that key,
-that nonce, and an empty AAD; the 32-byte plaintext is the vault key.
+that nonce, and an empty AAD; the 32-byte plaintext is the payload key that
+opens this file's `payload` (§5).
 
 **Argon2 version.** The Argon2 algorithm itself has a "version" byte (`0x10`
 for the original, `0x13`/19 decimal for the current one) independent of
@@ -220,7 +245,8 @@ slot object generically (`type` plus a map of everything else) so that:
 | AEAD cipher | XChaCha20-Poly1305 (the extended-nonce variant of RFC 8439/ChaCha20-Poly1305; no authoritative RFC number exists for the "X" extension itself, but it has "rough consensus and running code" per libsodium, WireGuard, and multiple interoperable implementations — see the `chacha20poly1305` crate's own documentation). |
 | Nonce length | 24 bytes, generated fresh (OS CSPRNG) for every seal of the payload. Nonce reuse under the same key is never acceptable and this crate never does it — every write gets its own `rand_core::OsRng`-sourced nonce. |
 | Key derivation (passphrase slots only) | Argon2id, RFC 9106's memory-constrained profile: 64 MiB (`m_kib = 65536`), 3 passes (`t = 3`), 4 lanes (`p = 4`), 32-byte output. These are the only parameters this version's *writer* ever uses; a *reader* always uses whatever `m_kib`/`t`/`p` are recorded in the slot being unwrapped, so a future release can raise these parameters without invalidating files sealed under today's values. |
-| Vault key | 256 bits (32 bytes), generated once per vault from the OS CSPRNG (`crypto::VaultKey::generate`), never derived from anything else for the on-device case. For an export, the *same* vault key is wrapped under a passphrase-derived key (§4a) — the passphrase never becomes the vault key itself, so changing the export passphrase later does not require re-encrypting the payload, only re-wrapping the key (not yet exposed as a separate operation in this version, since nothing calls it yet). |
+| Vault key (the on-device file's payload key) | 256 bits (32 bytes) of OS CSPRNG output, generated once per vault **by the shell** (not by this crate) and never derived from anything else. The shell stores it only as a copy wrapped under a hardware-bound key (a Secure Enclave key on iOS, an Android Keystore key on Android) — that wrapped copy is a platform-specific blob outside this format — and hands the raw key to this crate for each on-device seal/open. It is never written into a vault-format file: not the on-device file (which has no slots) and, since 2026-12-11, not an export either (§10). |
+| Export key (an export's payload key) | 256 bits (32 bytes), generated from the OS CSPRNG (`crypto::VaultKey::generate`) **fresh for every export**, inside `vault::seal_vault_for_export`, and wiped as soon as that export is sealed. The export's payload is encrypted under it, and the export's one `passphrase` slot wraps it under a passphrase-derived key (§4a). It is unrelated to the on-device vault key and to every other export's key, so two exports of the same vault share no key, and recovering one export's key opens only that export. The passphrase never becomes the payload key itself. |
 | Salt (passphrase slots only) | 16 bytes, generated fresh (OS CSPRNG) for every export. Never reused across exports, even of the same vault. |
 
 ### 5a. Header authentication (associated data)
@@ -316,9 +342,11 @@ over two plain entry lists — it has no side effects and doesn't care where
 - **Golden files.** Starting from the first release that ships this format,
   a fixture vault file and a fixture export file from every released version
   should be kept in the test suite and opened by every later version's test
-  suite, per invariant I9. No golden files exist yet as of this sprint (S2)
-  since there has been no release yet; the first release is expected to add
-  one of each.
+  suite, per invariant I9. There has been no release yet. One golden export
+  fixture already exists (`core/vault/tests/fixtures/s5_export_sample.ferrumvault`,
+  written before the 2026-12-11 decision in §10); there is no golden
+  on-device vault fixture yet. The first release is expected to add one of
+  each, written by that release's own build.
 
 ## 8. Mapping to other formats
 
@@ -356,3 +384,35 @@ code, but the field correspondence is recorded here since it constrains both.)
   UX and security decisions (invariant I2) built on top of this crate's pure
   `seal_vault`/`seal_vault_for_export`/`open_vault`/`open_vault_with_passphrase`
   functions.
+
+## 10. Recorded decisions since the freeze
+
+This format is frozen (see the status note at the top). Each entry below is
+a deliberate decision by the project owner made after the freeze, written
+down here so that a change to this document is never a silent edit.
+
+### 2026-12-11 — an export is sealed under its own key
+
+- **Before.** An export's payload was encrypted under the on-device vault
+  key, and the export's `passphrase` slot wrapped that same key. Every
+  export of a vault therefore shared one payload key, and that key was the
+  hardware-protected device key: once a vault had been exported, its device
+  key was only as strong as the weakest export passphrase ever used, and
+  recovering the key from one export decrypted every other export of that
+  vault.
+- **Now.** Every export generates a fresh random 256-bit key
+  (`crypto::VaultKey::generate`), encrypts the payload under it, wraps *that*
+  key in the `passphrase` slot, and wipes it. The on-device vault key is
+  never written into an export. Two exports of the same vault share no
+  payload key (and, as before, no salt and no nonce).
+- **What did not change.** The file's shape; every field in §2–§4; the
+  cipher and key-derivation parameters in §5; the header authentication in
+  §5a; `version`, which stays `1`; and everything a reader does. This is a
+  writer-side change only: a reader cannot tell an export written before
+  this decision from one written after it, and opens both the same way
+  (`open_vault_with_passphrase`).
+- **Files written before this date still open**, and the golden export
+  fixture (`core/vault/tests/fixtures/s5_export_sample.ferrumvault`) is
+  unchanged. The decision is not retroactive: an export written by an
+  earlier build still holds the vault key of the device that wrote it,
+  wrapped under that export's passphrase.

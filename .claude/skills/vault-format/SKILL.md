@@ -6,7 +6,8 @@ description: The Ferrum vault entry model, on-disk file layout, merge rules on i
 # Vault format
 
 One format serves three jobs — the on-device vault, the `.ferrumvault` export file, and (later) the
-sync blob. Only how the vault key is protected differs between them. This is the current spec from
+sync blob. The file's shape is the same in all three; what differs is the key that encrypts the
+payload and how that key is protected. This is the current spec from
 the PRD; once sprint S2 freezes a `FORMAT.md` in the repo, treat that file as authoritative and this
 skill as a summary pointing to it.
 
@@ -45,9 +46,14 @@ skill as a summary pointing to it.
 ```
 
 - The payload decrypts to one JSON document: `{ "schema": 1, "entries": [...] }`.
-- At rest on-device, `slots` is empty — the vault key lives only in the platform key store.
-- An export adds exactly one `passphrase` slot wrapping the vault key. A later phase adds
-  `recovery` and per-device slots without touching the payload shape.
+- At rest on-device, `slots` is empty — the vault key's only stored form is the shell's own copy,
+  wrapped under a hardware-bound key in the platform key store (a platform blob, not part of this
+  format).
+- An export's payload is encrypted under a random key generated for that export alone, and the
+  export adds exactly one `passphrase` slot wrapping that key — never the device's vault key, which
+  never appears in a vault-format file (writer-side decision of 2026-12-11, recorded in `FORMAT.md` §10; the
+  file's shape and its readers are unchanged). A later phase adds `recovery` and per-device slots
+  without touching the payload shape.
 - Header fields are authenticated together with the payload (AEAD associated data) — slots and
   parameters must not be swappable without detection.
 - Argon2id: 64 MiB, 3 passes, 4 lanes (RFC 9106 memory-constrained profile). Store the parameters in

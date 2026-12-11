@@ -1,0 +1,53 @@
+{
+  "services": [
+    {
+      "name": "Example",
+      "secret": "JBSWY3DPEHPK3PXP",
+      "updatedAt": 1738059994570,
+      "id": "not-a-uuid",
+      "account": "x",
+      "note": 5,
+      "sort": "first",
+      "deleted_at": "x",
+      "otp": {
+        "issuer": "Example",
+        "account": "alice",
+        "digits": 6,
+        "period": 30,
+        "algorithm": "SHA1",
+        "tokenType": "TOTP",
+        "source": "Manual",
+        "id": 7,
+        "secret": "x",
+        "type": "steam",
+        "created_at": "yesterday"
+      },
+      "order": { "position": 0 }
+    },
+    {
+      "name": "Hotp service",
+      "secret": "KRSXG5CTMVRXEZLU",
+      "updatedAt": 1754310791000,
+      "deleted_at": 1,
+      "note": "injected",
+      "otp": {
+        "issuer": "HotpIssuer",
+        "account": "carol",
+        "digits": 6,
+        "algorithm": "SHA1",
+        "counter": 5,
+        "tokenType": "HOTP",
+        "source": "Manual",
+        "sort": 42
+      },
+      "order": { "position": 1 }
+    }
+  ],
+  "groups": [],
+  "updatedAt": 1738060509269,
+  "schemaVersion": 4,
+  "appVersionCode": 5000029,
+  "appVersionName": "5.4.8",
+  "appOrigin": "android",
+  "servicesEncrypted": null
+}

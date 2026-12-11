@@ -89,6 +89,45 @@ fn default_digits() -> u32 {
     6
 }
 
+/// Every JSON key [`Entry`] itself serializes: the names in `FORMAT.md`
+/// §3a's entry table, in the same order as the struct's fields below.
+///
+/// [`Entry::ext`] is flattened into the same JSON object as these fields,
+/// so an `ext` key with one of these names would be written *alongside* the
+/// real field (or, for an optional field that is `None` and therefore
+/// skipped, *instead of* it). Either way the vault is damaged the moment it
+/// is written: a duplicated key or a wrongly typed value makes the next
+/// [`open_vault`] fail outright, so the file can never be opened again, and
+/// a correctly typed value is worse still — it opens, with a field the
+/// entry never had (a `deleted_at` that turns a live entry into a
+/// tombstone, say).
+///
+/// These names are therefore reserved. The seal path
+/// ([`seal_vault`]/[`seal_vault_for_export`]) removes them from every
+/// entry's `ext` before serializing, so no caller can write such a payload
+/// whatever it put in `ext`; the entry's real fields always win.
+///
+/// `reserved_entry_fields_are_exactly_the_keys_entry_serializes` (in this
+/// module's tests) fails if a field is added to [`Entry`] without being
+/// added here.
+pub const RESERVED_ENTRY_FIELDS: &[&str] = &[
+    "id",
+    "type",
+    "issuer",
+    "account",
+    "secret",
+    "algorithm",
+    "digits",
+    "period",
+    "counter",
+    "note",
+    "favorite",
+    "sort",
+    "created_at",
+    "updated_at",
+    "deleted_at",
+];
+
 /// One vault entry — an account whose codes Ferrum can generate.
 ///
 /// Field types and defaults follow `FORMAT.md`'s entry table exactly.
@@ -97,6 +136,13 @@ fn default_digits() -> u32 {
 /// data a newer or older version wrote — this is what makes invariant I9
 /// possible for entries specifically (the file-level `version` check in
 /// [`open_vault`]/[`open_vault_with_passphrase`] is the other half).
+///
+/// `ext` exists for *Ferrum's own* format evolving, and nothing else:
+/// whatever [`open_vault`] read into it is written back unchanged. It is
+/// not a place to keep fields from some other app's export — the `import`
+/// crate's third-party importers leave it empty — and a key in it named
+/// like one of this struct's own fields ([`RESERVED_ENTRY_FIELDS`]) is
+/// never written.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
     pub id: Uuid,
@@ -134,9 +180,25 @@ pub struct Entry {
     /// for a live entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<i64>,
-    /// Unknown fields, preserved verbatim on a round trip (I9).
+    /// Unknown fields, preserved verbatim on a round trip (I9) — except a
+    /// key named in [`RESERVED_ENTRY_FIELDS`], which is never written.
     #[serde(flatten)]
     pub ext: BTreeMap<String, JsonValue>,
+}
+
+/// `entry` exactly as the seal path writes it: a copy with every `ext` key
+/// that collides with one of the entry's own serialized fields
+/// ([`RESERVED_ENTRY_FIELDS`]) removed. Every other `ext` key is kept, so
+/// the I9 round trip of genuinely unknown fields is unaffected — a payload
+/// [`open_vault`] produced never has a reserved key in `ext` to begin with
+/// (serde routes those to the real fields), so this only ever changes an
+/// entry some caller built by hand.
+fn without_reserved_ext_keys(entry: &Entry) -> Entry {
+    let mut entry = entry.clone();
+    entry
+        .ext
+        .retain(|key, _| !RESERVED_ENTRY_FIELDS.contains(&key.as_str()));
+    entry
 }
 
 // ---------------------------------------------------------------------
@@ -162,7 +224,9 @@ pub struct Slot {
 
 impl Slot {
     /// Builds the one slot type this version writes: a `passphrase` slot
-    /// wrapping the vault key, from [`crypto::PassphraseSlot`]'s raw bytes.
+    /// wrapping the file's payload key (for an export, the key generated
+    /// for that export — see [`seal_vault_for_export`]), from
+    /// [`crypto::PassphraseSlot`]'s raw bytes.
     fn from_passphrase(wrap: &crypto::PassphraseSlot) -> Self {
         let mut fields = BTreeMap::new();
         fields.insert("kdf".to_string(), JsonValue::String("argon2id".to_string()));
@@ -189,7 +253,12 @@ impl Slot {
     /// for a malformed one (a malformed slot and "no such slot" are
     /// handled the same way: keep looking, then report
     /// [`VaultError::NoPassphraseSlot`] if nothing usable was found).
-    fn as_passphrase(&self) -> Option<crypto::PassphraseSlot> {
+    ///
+    /// Public so that code outside this crate (in practice `ffi`'s tests,
+    /// which check that two exports share no key) can decode a slot it
+    /// read from a [`VaultFile`] without re-implementing this — it exposes
+    /// nothing the slot's own public `fields` don't already hold.
+    pub fn as_passphrase(&self) -> Option<crypto::PassphraseSlot> {
         if self.slot_type != "passphrase" {
             return None;
         }
@@ -325,22 +394,39 @@ pub fn seal_vault(
     seal_vault_with_slots(vault_id, entries, vault_key, Vec::new())
 }
 
-/// Seals `entries` for export: adds exactly one `passphrase` slot wrapping
-/// `vault_key` under `passphrase`, with a freshly generated salt and nonce
-/// (`FORMAT.md`: "every export a fresh salt"; "every write uses a fresh
-/// nonce"). Uses the standard Argon2id parameters
+/// Seals `entries` for export, under a key that exists only for this one
+/// export.
+///
+/// A fresh random 256-bit key is generated here
+/// ([`crypto::VaultKey::generate`]), the payload is encrypted under it, and
+/// the file's one `passphrase` slot wraps *that* key under `passphrase`,
+/// with a freshly generated salt and nonce (`FORMAT.md`: "every export a
+/// fresh salt"; "every write uses a fresh nonce"). The key is wiped when
+/// this function returns (`VaultKey` zeroizes on drop).
+///
+/// **There is deliberately no key parameter.** The on-device vault key must
+/// never be written into an export, not even wrapped: if it were, that
+/// hardware-protected key would be only as strong as the weakest export
+/// passphrase ever used, and every export of a vault would share one
+/// payload key, so cracking one would decrypt them all. A caller therefore
+/// has no way to supply a key here — neither the device's nor one reused
+/// from an earlier export (`FORMAT.md` §5 and §10, decision of 2026-12-11).
+/// The file's shape is unchanged; [`open_vault_with_passphrase`] reads an
+/// export sealed this way exactly as it reads one sealed before the change.
+///
+/// Uses the standard Argon2id parameters
 /// ([`crypto::Argon2Params::STANDARD`]) — there is no parameter override
 /// in this crate's public API, matching invariant I4.
 pub fn seal_vault_for_export(
     vault_id: Uuid,
     entries: &[Entry],
-    vault_key: &crypto::VaultKey,
     passphrase: &str,
 ) -> Result<Vec<u8>, VaultError> {
-    let wrapped = crypto::wrap_key_with_passphrase(vault_key, passphrase)
+    let export_key = crypto::VaultKey::generate();
+    let wrapped = crypto::wrap_key_with_passphrase(&export_key, passphrase)
         .map_err(|e| VaultError::Kdf(e.to_string()))?;
     let slot = Slot::from_passphrase(&wrapped);
-    seal_vault_with_slots(vault_id, entries, vault_key, vec![slot])
+    seal_vault_with_slots(vault_id, entries, &export_key, vec![slot])
 }
 
 fn seal_vault_with_slots(
@@ -351,7 +437,11 @@ fn seal_vault_with_slots(
 ) -> Result<Vec<u8>, VaultError> {
     let payload = VaultPayload {
         schema: PAYLOAD_SCHEMA,
-        entries: entries.to_vec(),
+        // The one place entries are serialized for writing: strip any
+        // `ext` key that would collide with a real entry field, so that
+        // nothing this crate seals can fail to open again (see
+        // `RESERVED_ENTRY_FIELDS`).
+        entries: entries.iter().map(without_reserved_ext_keys).collect(),
         ext: BTreeMap::new(),
     };
     let payload_bytes = serde_json::to_vec(&payload)
@@ -392,7 +482,8 @@ pub fn open_vault(bytes: &[u8], vault_key: &crypto::VaultKey) -> Result<Vec<Entr
 }
 
 /// Opens an export file using `passphrase`: finds the `passphrase` slot,
-/// unwraps the vault key from it, and decrypts the payload. Fails closed
+/// unwraps the file's payload key from it (the export's own key — see
+/// [`seal_vault_for_export`]), and decrypts the payload. Fails closed
 /// on a wrong passphrase or a tampered slot/payload — [`VaultError::WrongPassphrase`]
 /// covers both "wrong passphrase" and "export file is corrupted", since
 /// distinguishing them is itself information an attacker could use.
@@ -529,6 +620,7 @@ pub fn merge_entries(existing: &[Entry], incoming: &[Entry]) -> (Vec<Entry>, Mer
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     fn entry(id: Uuid, issuer: &str, account: &str, secret: &str, updated_at: i64) -> Entry {
         Entry {
@@ -618,6 +710,147 @@ mod tests {
         assert_eq!(twice["another_unknown"], json["another_unknown"]);
     }
 
+    // ---- Reserved entry field names: an `ext` key must never shadow one
+    // of the entry's own fields ---------------------------------------------
+
+    /// Every field set — every optional one `Some` — and an empty `ext`, so
+    /// the JSON object this serializes to has exactly the keys `Entry`
+    /// itself owns. **When adding a field to `Entry`, set it to a present
+    /// value here** (never `None`, which `skip_serializing_if` would hide
+    /// from the test below).
+    fn fully_populated_entry() -> Entry {
+        Entry {
+            id: Uuid::new_v4(),
+            entry_type: EntryType::Hotp,
+            issuer: Some("Example".to_string()),
+            account: "alice@example.com".to_string(),
+            secret: "JBSWY3DPEHPK3PXP".to_string(),
+            algorithm: Algorithm::Sha256,
+            digits: 8,
+            period: Some(30),
+            counter: Some(7),
+            note: Some("a note".to_string()),
+            favorite: true,
+            sort: 3,
+            created_at: 1_000,
+            updated_at: 2_000,
+            deleted_at: Some(3_000),
+            ext: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn reserved_entry_fields_are_exactly_the_keys_entry_serializes() {
+        let value = serde_json::to_value(fully_populated_entry()).unwrap();
+        let serialized: BTreeSet<&str> = value
+            .as_object()
+            .expect("an entry serializes to a JSON object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let reserved: BTreeSet<&str> = RESERVED_ENTRY_FIELDS.iter().copied().collect();
+
+        assert_eq!(
+            reserved.len(),
+            RESERVED_ENTRY_FIELDS.len(),
+            "RESERVED_ENTRY_FIELDS lists a name more than once"
+        );
+        assert_eq!(
+            serialized, reserved,
+            "RESERVED_ENTRY_FIELDS must list exactly the JSON keys `Entry` serializes — a field was \
+             added to (or removed from) `Entry` without updating the list, which would let an `ext` \
+             key shadow it and make a sealed vault unopenable"
+        );
+    }
+
+    /// An entry whose `ext` holds every reserved name (with a value of the
+    /// wrong type for most of them) plus two genuinely unknown keys.
+    fn entry_with_colliding_ext() -> Entry {
+        let mut e = entry(Uuid::new_v4(), "Example", "alice@example.com", "JBSWY3DPEHPK3PXP", 100);
+        for name in RESERVED_ENTRY_FIELDS {
+            e.ext.insert(name.to_string(), serde_json::json!("x"));
+        }
+        e.ext
+            .insert("from_the_future".to_string(), serde_json::json!({"nested": true, "n": 7}));
+        e.ext.insert("another_unknown".to_string(), serde_json::json!("value"));
+        e
+    }
+
+    /// What `entry_with_colliding_ext()` must read back as: every real
+    /// field as it was, the reserved names gone from `ext`, the two
+    /// unknown keys still there.
+    fn without_the_reserved_keys(mut e: Entry) -> Entry {
+        e.ext.retain(|key, _| !RESERVED_ENTRY_FIELDS.contains(&key.as_str()));
+        assert_eq!(e.ext.len(), 2, "only the two genuinely unknown keys are left");
+        e
+    }
+
+    #[test]
+    fn seal_drops_ext_keys_that_collide_with_entry_fields_and_keeps_unknown_ones() {
+        let colliding = entry_with_colliding_ext();
+        let untouched = entry(Uuid::new_v4(), "Другой", "bob@example.com", "KRSXG5CTMVRXEZLU", 200);
+
+        // The hazard is real, not hypothetical: written as it stands, this
+        // entry is a JSON object with duplicated keys that never reads back.
+        let as_is = serde_json::to_vec(&colliding).unwrap();
+        assert!(
+            serde_json::from_slice::<Entry>(&as_is).is_err(),
+            "precondition: an entry serialized with colliding `ext` keys must be unreadable, \
+             otherwise this test proves nothing"
+        );
+
+        let vault_key = crypto::VaultKey::generate();
+        let sealed = seal_vault(Uuid::new_v4(), &[colliding.clone(), untouched.clone()], &vault_key).unwrap();
+        let opened = open_vault(&sealed, &vault_key).expect("a vault this crate sealed must always open again");
+
+        assert_eq!(opened, vec![without_the_reserved_keys(colliding), untouched]);
+    }
+
+    #[test]
+    fn seal_never_lets_an_ext_key_fill_in_an_absent_optional_field() {
+        // The quiet variant of the same bug: `entry()` leaves `note`,
+        // `counter` and `deleted_at` as `None`, so they are skipped on
+        // serialization — and correctly typed `ext` values under those
+        // names would be read back *as* those fields, with no error at all.
+        let mut e = entry(Uuid::new_v4(), "Example", "alice@example.com", "JBSWY3DPEHPK3PXP", 100);
+        e.ext.insert("deleted_at".to_string(), serde_json::json!(1));
+        e.ext.insert("note".to_string(), serde_json::json!("injected"));
+        e.ext.insert("counter".to_string(), serde_json::json!(99));
+
+        let as_is: Entry = serde_json::from_slice(&serde_json::to_vec(&e).unwrap()).unwrap();
+        assert_eq!(
+            as_is.deleted_at,
+            Some(1),
+            "precondition: serialized as it stands, the `ext` key would turn a live entry into a tombstone"
+        );
+
+        let vault_key = crypto::VaultKey::generate();
+        let sealed = seal_vault(Uuid::new_v4(), std::slice::from_ref(&e), &vault_key).unwrap();
+        let opened = open_vault(&sealed, &vault_key).unwrap();
+
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0].deleted_at, None, "the entry must still be live");
+        assert_eq!(opened[0].note, None);
+        assert_eq!(opened[0].counter, None);
+        assert!(opened[0].ext.is_empty());
+        assert_eq!(opened[0].id, e.id);
+        assert_eq!(opened[0].secret, e.secret);
+    }
+
+    #[test]
+    fn export_seal_drops_colliding_ext_keys_too() {
+        // `seal_vault_for_export` shares the seal path with `seal_vault`;
+        // this pins that an export can't be made unopenable either.
+        let colliding = entry_with_colliding_ext();
+        let sealed =
+            seal_vault_for_export(Uuid::new_v4(), std::slice::from_ref(&colliding), "correct horse battery staple")
+                .unwrap();
+        let opened = open_vault_with_passphrase(&sealed, "correct horse battery staple")
+            .expect("an export this crate sealed must always open again");
+
+        assert_eq!(opened, vec![without_the_reserved_keys(colliding)]);
+    }
+
     // ---- Vault round trip (S2 exit criterion) ---------------------------
 
     #[test]
@@ -649,10 +882,9 @@ mod tests {
     #[test]
     fn vault_round_trip_for_export_with_passphrase() {
         let vault_id = Uuid::new_v4();
-        let vault_key = crypto::VaultKey::generate();
         let entries = vec![entry(Uuid::new_v4(), "Example", "alice@example.com", "JBSWY3DPEHPK3PXP", 100)];
 
-        let sealed = seal_vault_for_export(vault_id, &entries, &vault_key, "correct horse battery staple").unwrap();
+        let sealed = seal_vault_for_export(vault_id, &entries, "correct horse battery staple").unwrap();
 
         let file: VaultFile = serde_json::from_slice(&sealed).unwrap();
         assert_eq!(file.slots.len(), 1);
@@ -714,10 +946,68 @@ mod tests {
 
     #[test]
     fn export_wrong_passphrase_fails_cleanly() {
-        let vault_key = crypto::VaultKey::generate();
-        let sealed = seal_vault_for_export(Uuid::new_v4(), &[], &vault_key, "right passphrase").unwrap();
+        let sealed = seal_vault_for_export(Uuid::new_v4(), &[], "right passphrase").unwrap();
         let result = open_vault_with_passphrase(&sealed, "wrong passphrase");
         assert_eq!(result, Err(VaultError::WrongPassphrase));
+    }
+
+    // ---- An export is sealed under its own key (FORMAT.md §5/§10,
+    // decision of 2026-12-11) ---------------------------------------------
+
+    /// Recovers the key an export's payload is encrypted under, the same
+    /// way `open_vault_with_passphrase` does internally — tests only.
+    fn export_payload_key(sealed: &[u8], passphrase: &str) -> crypto::VaultKey {
+        let file: VaultFile = serde_json::from_slice(sealed).unwrap();
+        let slot = file
+            .slots
+            .iter()
+            .find_map(Slot::as_passphrase)
+            .expect("an export carries a passphrase slot");
+        crypto::unwrap_key_from_passphrase(&slot, passphrase).expect("the right passphrase unwraps the slot")
+    }
+
+    fn wrapped_key_text(sealed: &[u8]) -> String {
+        let file: VaultFile = serde_json::from_slice(sealed).unwrap();
+        assert_eq!(file.slots.len(), 1, "an export carries exactly one slot");
+        file.slots[0].fields["wrapped_key"]
+            .as_str()
+            .expect("wrapped_key is base64 text")
+            .to_string()
+    }
+
+    #[test]
+    fn every_export_is_sealed_under_its_own_fresh_key() {
+        let vault_id = Uuid::new_v4();
+        let entries = vec![entry(Uuid::new_v4(), "Example", "alice@example.com", "JBSWY3DPEHPK3PXP", 100)];
+        let passphrase = "correct horse battery staple";
+
+        // Same vault, same entries, same passphrase — everything a caller
+        // controls is identical, so any difference comes from the writer.
+        let first = seal_vault_for_export(vault_id, &entries, passphrase).unwrap();
+        let second = seal_vault_for_export(vault_id, &entries, passphrase).unwrap();
+
+        assert_ne!(
+            wrapped_key_text(&first),
+            wrapped_key_text(&second),
+            "two exports must not carry the same wrapped key"
+        );
+
+        // A different wrapped key is not proof by itself (a fresh salt and
+        // nonce would change it even if the same key were wrapped twice):
+        // unwrap both and compare the payload keys themselves.
+        let first_key = export_payload_key(&first, passphrase);
+        let second_key = export_payload_key(&second, passphrase);
+        assert!(
+            first_key != second_key,
+            "two exports of the same vault must not share a payload key"
+        );
+
+        // And each key opens only its own export: recovering one export's
+        // key (say, by cracking its passphrase) gives nothing on the other.
+        assert_eq!(open_vault(&first, &first_key).unwrap(), entries);
+        assert_eq!(open_vault(&second, &second_key).unwrap(), entries);
+        assert_eq!(open_vault(&first, &second_key), Err(VaultError::Tampered));
+        assert_eq!(open_vault(&second, &first_key), Err(VaultError::Tampered));
     }
 
     #[test]

@@ -24,6 +24,22 @@
 //! screen. Only a secret's *presence* (as an opaque, successfully-imported
 //! [`vault::Entry`]) is allowed to cross this boundary; its text never rides
 //! along inside a diagnostic.
+//!
+//! **A second shared discipline: every entry an importer produces has an
+//! empty [`vault::Entry::ext`].** An importer reads the fields it maps and
+//! ignores every other key on the source record; it never copies a key it
+//! doesn't recognise into `ext`. `ext` is flattened into the same JSON
+//! object as the entry's own fields and exists only so that *Ferrum's own*
+//! format can grow (I9) — a third-party key copied into it that is named
+//! like an entry field (today's, or one a later version adds) is written
+//! next to or in place of the real field, and the vault either can never be
+//! opened again or opens with a field the entry never had. Four importers
+//! here did exactly that until 2026-12-11. `vault`'s seal path now refuses
+//! to write such a key and `ffi` reads every vault back before writing it,
+//! but neither is a licence to put anything in `ext` here:
+//! `tests/import_seal_roundtrip.rs` and the `import_roundtrip` fuzz target
+//! hold every importer to "what you return must survive seal -> open,
+//! unchanged".
 
 pub mod aegis;
 pub mod cxf;

@@ -15,8 +15,29 @@
 //! (`FORMAT.md` is frozen) or add any new persistence behavior beyond
 //! "read it in, write it back out" that `vault`'s own round-trip tests
 //! already exercise.
+//!
+//! # How a write reaches disk
+//!
+//! The vault file is the only copy of the user's seeds (there are no OS
+//! backups, by design), so a write must never be able to destroy it. Every
+//! mutation goes through [`seal_and_write`], which:
+//!
+//! 1. seals the new entry list in memory;
+//! 2. **reads the sealed bytes back** with the same key
+//!    ([`verify_sealed`]) and refuses to continue unless they open with the
+//!    expected number of entries — a vault that could not be opened again
+//!    is never written;
+//! 3. **replaces the file atomically** ([`write_file_atomically`]): the
+//!    bytes go to a temporary file beside the vault, are flushed to stable
+//!    storage, and are then renamed over it. A crash, kill, power loss or
+//!    full disk at any point leaves either the complete previous file or
+//!    the complete new one, never an empty or partial one.
+//!
+//! If any step fails, nothing on disk has changed and the caller rolls its
+//! in-memory state back, so memory is never ahead of the file.
 
-use std::path::PathBuf;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -187,15 +208,137 @@ fn now_unix() -> i64 {
         .as_secs() as i64
 }
 
-/// Seals `entries` under `state`'s vault key/id and writes the file to
-/// `state`'s path. Shared by [`persist`] (which reseals whatever is
-/// currently in `state.entries`) and every import method below (which
-/// seal a freshly-merged list *before* committing it to `state.entries`,
-/// so a failed write never leaves the in-memory vault ahead of what's on
-/// disk, and a merge is never partially applied).
+/// Appended to the vault file's own name to form the temporary file a write
+/// goes to first (`vault.ferrumvault` -> `vault.ferrumvault.tmp`), in the
+/// same directory — so the rename that publishes it never crosses a file
+/// system, and the file inherits whatever the shell applied to that
+/// directory (iOS's backup exclusion is set on the directory; Android's
+/// file sits in the app's private, never-backed-up `files/`).
+const TEMP_FILE_SUFFIX: &str = ".tmp";
+
+/// What [`verify_sealed`] reports when freshly sealed bytes do not read
+/// back. A fixed text on purpose: the underlying parse error can quote
+/// field names and values from the decrypted payload, which must never
+/// reach an error string (I2).
+const SEAL_VERIFICATION_FAILED: &str =
+    "the newly sealed vault did not read back correctly; nothing was written and the existing vault file is unchanged";
+
+/// Serializes every vault-file replacement in this process. Each
+/// [`VaultHandle`] already serializes its own writes through its mutex;
+/// this covers two handles opened on the same path, which would otherwise
+/// share one temporary file name and could rename a half-written file into
+/// place — the very failure [`write_file_atomically`] exists to rule out.
+/// Held only for the duration of one small file write.
+static FILE_REPLACE_LOCK: Mutex<()> = Mutex::new(());
+
+fn temp_path_for(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(TEMP_FILE_SUFFIX);
+    PathBuf::from(name)
+}
+
+/// Read-back check on freshly sealed bytes, before they are allowed
+/// anywhere near the disk: they must open with the key they were sealed
+/// under and hold exactly `expected_entries` entries.
+///
+/// `vault::seal_vault` is not supposed to be able to produce anything else
+/// — this is the last line of defence against the class of bug where it
+/// does (an entry that serializes into a payload that cannot be parsed
+/// again), because writing such a file is unrecoverable: the next launch
+/// cannot open the vault and there is no other copy. The cost is one AEAD
+/// open and one JSON parse of a small payload; no key derivation.
+fn verify_sealed(
+    sealed: &[u8],
+    vault_key: &crypto::VaultKey,
+    expected_entries: usize,
+) -> Result<(), FfiVaultError> {
+    match vault::open_vault(sealed, vault_key) {
+        Ok(reopened) if reopened.len() == expected_entries => Ok(()),
+        // A failed open or a wrong count. The cause is deliberately
+        // dropped, not forwarded — see `SEAL_VERIFICATION_FAILED`.
+        _ => Err(FfiVaultError::Malformed(SEAL_VERIFICATION_FAILED.to_string())),
+    }
+}
+
+/// Creates (or truncates a stale) `path`, writes `bytes`, and flushes them
+/// and the file's metadata to stable storage before returning.
+fn write_and_sync(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// Best effort: asks the OS to make the rename itself durable by flushing
+/// the directory that holds `path`. A failure here is ignored — the new
+/// file is already complete and in place; the worst case is that a power
+/// loss in the next instant brings back the (equally complete) previous
+/// file. Not every platform lets a directory be opened and synced.
+fn sync_parent_dir(path: &Path) {
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    if let Ok(dir) = std::fs::File::open(parent) {
+        let _ = dir.sync_all();
+    }
+}
+
+/// Replaces the file at `path` with `bytes` such that a reader — including
+/// this app after a crash, a kill, a power loss or a full disk at any
+/// moment — sees either the complete previous contents or the complete new
+/// ones, never an empty or partial file.
+///
+/// The bytes are written to [`temp_path_for`]`(path)` in the same
+/// directory and synced; only then is that file renamed over `path` (an
+/// atomic replacement on every file system the app runs on), and the
+/// directory is synced on a best-effort basis. On any failure the
+/// temporary file is removed and `path` has not been touched.
+///
+/// The error carries only the OS's own description of the failure (never
+/// a path or any file contents).
+fn write_file_atomically(path: &Path, bytes: &[u8]) -> Result<(), FfiVaultError> {
+    let _guard = FILE_REPLACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    let temp_path = temp_path_for(path);
+    let replaced = write_and_sync(&temp_path, bytes).and_then(|()| std::fs::rename(&temp_path, path));
+    if let Err(e) = replaced {
+        // Best effort: there may be nothing to remove (the create itself
+        // failed), and nothing more useful to do if the removal fails.
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(FfiVaultError::Io(e.to_string()));
+    }
+
+    sync_parent_dir(path);
+    Ok(())
+}
+
+/// The second half of every write: `sealed` replaces the file at `path`
+/// only if it first reads back under `vault_key` with `expected_entries`
+/// entries. Verification comes strictly before the first byte is written,
+/// so a failed check leaves the disk exactly as it was.
+fn verify_then_replace(
+    path: &Path,
+    sealed: &[u8],
+    vault_key: &crypto::VaultKey,
+    expected_entries: usize,
+) -> Result<(), FfiVaultError> {
+    verify_sealed(sealed, vault_key, expected_entries)?;
+    write_file_atomically(path, sealed)
+}
+
+/// Seals `entries` under `state`'s vault key/id, checks that the sealed
+/// bytes read back ([`verify_sealed`]), and only then replaces the file at
+/// `state`'s path with them, atomically ([`write_file_atomically`]). On any
+/// error nothing on disk has changed.
+///
+/// Shared by [`persist`] (which reseals whatever is currently in
+/// `state.entries`) and every import method below (which seal a
+/// freshly-merged list *before* committing it to `state.entries`, so a
+/// failed write never leaves the in-memory vault ahead of what's on disk,
+/// and a merge is never partially applied).
 fn seal_and_write(state: &VaultState, entries: &[vault::Entry]) -> Result<(), FfiVaultError> {
-    let bytes = vault::seal_vault(state.vault_id, entries, &state.vault_key)?;
-    std::fs::write(&state.path, bytes).map_err(|e| FfiVaultError::Io(e.to_string()))
+    let sealed = vault::seal_vault(state.vault_id, entries, &state.vault_key)?;
+    verify_then_replace(&state.path, &sealed, &state.vault_key, entries.len())
 }
 
 fn persist(state: &VaultState) -> Result<(), FfiVaultError> {
@@ -683,9 +826,25 @@ impl VaultHandle {
                 got: got as u32,
             });
         }
-        let state = self.lock();
-        let bytes =
-            vault::seal_vault_for_export(state.vault_id, &state.entries, &state.vault_key, &passphrase)?;
+        // Take a snapshot of what is being exported and let go of the lock
+        // *before* the slow part: sealing an export runs Argon2id (64 MiB,
+        // several hundred milliseconds or more), and holding the handle's
+        // mutex across it would stall every `current_code` call — the whole
+        // code list — for that long.
+        let (vault_id, entries) = {
+            let state = self.lock();
+            (state.vault_id, state.entries.clone())
+        };
+
+        // Note what is *not* read from the state above: the vault key. An
+        // export is sealed under a fresh random key that
+        // `vault::seal_vault_for_export` generates for this one file and
+        // wipes afterwards; the export's passphrase slot wraps that key.
+        // The device's hardware-protected vault key never leaves
+        // `VaultState` — it is not written into an export in any form, so
+        // no export passphrase, however weak, can ever expose it, and no
+        // two exports share a key (`FORMAT.md` §5 and §10, 2026-12-11).
+        let bytes = vault::seal_vault_for_export(vault_id, &entries, &passphrase)?;
         Ok(bytes)
     }
 
@@ -2042,6 +2201,667 @@ mod tests {
         let path = unique_temp_path("find-duplicate-empty");
         let handle = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x30u8; 32]).unwrap();
         assert!(handle.find_duplicate(sample_draft()).is_none());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    // =====================================================================
+    // Review fixes of 2026-12-11
+    // =====================================================================
+
+    /// A fresh, empty directory that belongs to one test alone, so the test
+    /// can say exactly which files a write left behind (and can make the
+    /// directory itself unwritable without disturbing any other test).
+    fn unique_temp_dir(name: &str) -> PathBuf {
+        let mut dir = std::env::temp_dir();
+        dir.push(format!(
+            "ferrum-ffi-test-dir-{name}-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const VAULT_FILE_NAME: &str = "vault.ferrumvault";
+
+    fn file_names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn open_handle(path: &Path, key: &[u8]) -> std::sync::Arc<VaultHandle> {
+        VaultHandle::new(path.to_string_lossy().to_string(), key.to_vec())
+            .unwrap_or_else(|e| panic!("the vault must open: {e}"))
+    }
+
+    // ---- 1. An import can never leave the vault unopenable ---------------
+
+    const AEGIS_COLLIDING_FIXTURE: &str =
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../import/tests/fixtures/aegis_colliding_keys.json");
+    const TWOFAS_COLLIDING_FIXTURE: &str =
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../import/tests/fixtures/twofas_colliding_keys.json");
+    const CXF_COLLIDING_FIXTURE: &str =
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../import/tests/fixtures/cxf_colliding_keys.json");
+    const PROTON_COLLIDING_FIXTURE: &str =
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../import/tests/fixtures/proton_colliding_keys.json");
+
+    /// The whole user-visible sequence of the bug: import a third-party
+    /// file whose records carry extra keys named like Ferrum's own entry
+    /// fields, let the session end, and launch again. Before the fix the
+    /// import "succeeded" and the second `VaultHandle::new` failed with
+    /// `Malformed("payload is not valid JSON: duplicate field ...")` —
+    /// permanently, with no other copy of the vault anywhere.
+    fn assert_import_survives_a_relaunch(
+        name: &str,
+        fixture_path: &str,
+        import: impl Fn(&VaultHandle, String) -> Result<FfiThirdPartyImportResult, FfiVaultError>,
+        expected_accounts: [&str; 2],
+    ) {
+        let dir = unique_temp_dir(name);
+        let path = dir.join(VAULT_FILE_NAME);
+        let key = [0x5au8; 32];
+
+        let imported = {
+            let handle = open_handle(&path, &key);
+            let text = std::fs::read_to_string(fixture_path).unwrap();
+            let result = import(&handle, text).expect("the import itself must succeed");
+            assert_eq!(result.report, FfiMergeReport { added: 2, updated: 0, skipped: 0 });
+            assert!(result.skipped.is_empty());
+            handle.list_entries()
+            // `handle` is dropped here: the session ends.
+        };
+        assert_eq!(imported.len(), 2);
+
+        // The next launch: same path, same key. This is the line that
+        // failed before the fix.
+        let reopened = open_handle(&path, &key);
+        let listed = reopened.list_entries();
+
+        assert_eq!(listed, imported, "the reopened vault must hold exactly what was imported");
+        for account in expected_accounts {
+            let entry = listed
+                .iter()
+                .find(|e| e.account == account)
+                .unwrap_or_else(|| panic!("account {account:?} must still be there after a relaunch"));
+            assert_eq!(entry.note.as_deref().filter(|n| n.contains("injected")), None);
+            // And the secret came through intact: a code can be generated.
+            let code = reopened.current_code(entry.id.clone()).unwrap();
+            assert_eq!(code.code.len() as u32, entry.digits);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_aegis_with_colliding_keys_survives_dropping_the_handle_and_reopening() {
+        assert_import_survives_a_relaunch(
+            "collide-aegis",
+            AEGIS_COLLIDING_FIXTURE,
+            |handle, text| handle.import_aegis(text),
+            ["alice", "bob"],
+        );
+    }
+
+    #[test]
+    fn import_twofas_with_colliding_keys_survives_dropping_the_handle_and_reopening() {
+        assert_import_survives_a_relaunch(
+            "collide-twofas",
+            TWOFAS_COLLIDING_FIXTURE,
+            |handle, text| handle.import_twofas(text),
+            ["alice", "carol"],
+        );
+    }
+
+    #[test]
+    fn import_cxf_with_colliding_keys_survives_dropping_the_handle_and_reopening() {
+        assert_import_survives_a_relaunch(
+            "collide-cxf",
+            CXF_COLLIDING_FIXTURE,
+            |handle, text| handle.import_cxf(text),
+            ["alice@example.com", "bob@example.com"],
+        );
+    }
+
+    #[test]
+    fn import_proton_with_colliding_keys_survives_dropping_the_handle_and_reopening() {
+        assert_import_survives_a_relaunch(
+            "collide-proton",
+            PROTON_COLLIDING_FIXTURE,
+            |handle, text| handle.import_proton(text),
+            ["alice", "work"],
+        );
+    }
+
+    fn sample_vault_entry(account: &str) -> vault::Entry {
+        vault::Entry {
+            id: Uuid::new_v4(),
+            entry_type: vault::EntryType::Totp,
+            issuer: Some("Example".to_string()),
+            account: account.to_string(),
+            secret: "JBSWY3DPEHPK3PXP".to_string(),
+            algorithm: vault::Algorithm::Sha1,
+            digits: 6,
+            period: Some(30),
+            counter: None,
+            note: None,
+            favorite: false,
+            sort: 0,
+            created_at: 1,
+            updated_at: 1,
+            deleted_at: None,
+            ext: Default::default(),
+        }
+    }
+
+    #[test]
+    fn verify_sealed_accepts_only_bytes_that_read_back_with_the_expected_entry_count() {
+        let key = crypto::VaultKey::from_bytes([0x61; crypto::KEY_LEN]);
+        let other_key = crypto::VaultKey::from_bytes([0x62; crypto::KEY_LEN]);
+        let entries = vec![sample_vault_entry("alice@example.com"), sample_vault_entry("bob@example.com")];
+        let sealed = vault::seal_vault(Uuid::new_v4(), &entries, &key).unwrap();
+
+        assert_eq!(verify_sealed(&sealed, &key, 2), Ok(()));
+
+        let rejected = FfiVaultError::Malformed(SEAL_VERIFICATION_FAILED.to_string());
+        // Reads back, but not with the entries that were supposed to be in it.
+        assert_eq!(verify_sealed(&sealed, &key, 1), Err(rejected.clone()));
+        assert_eq!(verify_sealed(&sealed, &key, 3), Err(rejected.clone()));
+        // Does not read back at all.
+        assert_eq!(verify_sealed(&sealed, &other_key, 2), Err(rejected.clone()));
+        assert_eq!(verify_sealed(&sealed[..sealed.len() / 2], &key, 2), Err(rejected.clone()));
+        assert_eq!(verify_sealed(b"not a vault", &key, 0), Err(rejected));
+    }
+
+    #[test]
+    fn a_failed_read_back_reports_one_fixed_message_with_nothing_from_the_vault_in_it() {
+        // (I2) The underlying cause of a failed read-back can be a parse
+        // error on the *decrypted* payload, and serde's text for one can
+        // quote the payload's field names and values. `verify_sealed`
+        // therefore reports one constant message whatever the cause; this
+        // pins that the constant is what comes back, and what it says.
+        let key = crypto::VaultKey::from_bytes([0x63; crypto::KEY_LEN]);
+        let mut entry = sample_vault_entry("alice@example.com");
+        entry
+            .ext
+            .insert("some_future_field".to_string(), serde_json::json!("MARKER-VALUE-FROM-PAYLOAD"));
+        let sealed = vault::seal_vault(Uuid::new_v4(), &[entry], &key).unwrap();
+
+        let err = verify_sealed(&sealed, &key, 2).unwrap_err();
+        assert_eq!(err, FfiVaultError::Malformed(SEAL_VERIFICATION_FAILED.to_string()));
+
+        let text = err.to_string();
+        assert!(text.contains("nothing was written"), "the message must say the vault is safe: {text}");
+        for from_the_vault in ["MARKER-VALUE-FROM-PAYLOAD", "JBSWY3DPEHPK3PXP", "alice@example.com", "some_future_field"]
+        {
+            assert!(!text.contains(from_the_vault), "the error must not quote the vault's contents");
+        }
+    }
+
+    #[test]
+    fn a_failed_read_back_writes_nothing_at_all() {
+        let dir = unique_temp_dir("verify-then-replace");
+        let path = dir.join(VAULT_FILE_NAME);
+        let key_bytes = [0x64u8; 32];
+        let key = crypto::VaultKey::from_bytes(key_bytes);
+
+        // A real, healthy vault file on disk.
+        open_handle(&path, &key_bytes).add_entry(sample_draft()).unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        // Bytes that will not read back under this vault's key (sealed
+        // under another one), offered as the vault's next contents.
+        let unreadable = vault::seal_vault(
+            Uuid::new_v4(),
+            &[sample_vault_entry("mallory@example.com")],
+            &crypto::VaultKey::from_bytes([0x65; crypto::KEY_LEN]),
+        )
+        .unwrap();
+
+        let err = verify_then_replace(&path, &unreadable, &key, 1).unwrap_err();
+        assert_eq!(err, FfiVaultError::Malformed(SEAL_VERIFICATION_FAILED.to_string()));
+
+        assert_eq!(std::fs::read(&path).unwrap(), before, "the existing vault file must be untouched");
+        assert_eq!(file_names_in(&dir), vec![VAULT_FILE_NAME.to_string()], "no temporary file may be created");
+        // And it is still the vault it was.
+        assert_eq!(open_handle(&path, &key_bytes).list_entries().len(), 1);
+
+        // The same bytes, when they do read back, are written.
+        let readable = vault::seal_vault(Uuid::new_v4(), &[sample_vault_entry("carol@example.com")], &key).unwrap();
+        verify_then_replace(&path, &readable, &key, 1).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), readable);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- 2. Vault writes are atomic ---------------------------------------
+
+    #[test]
+    fn temp_path_is_the_vault_file_name_plus_a_suffix_in_the_same_directory() {
+        let path = Path::new("/some/app/files").join(VAULT_FILE_NAME);
+        let temp = temp_path_for(&path);
+        assert_eq!(temp.parent(), path.parent(), "the temporary file must sit beside the vault");
+        assert_eq!(temp.file_name().unwrap().to_string_lossy(), "vault.ferrumvault.tmp");
+    }
+
+    #[test]
+    fn every_successful_mutation_leaves_only_the_vault_file_and_a_fresh_handle_reads_the_new_state() {
+        let dir = unique_temp_dir("atomic-success");
+        let path = dir.join(VAULT_FILE_NAME);
+        let key = [0x66u8; 32];
+        let only_the_vault = vec![VAULT_FILE_NAME.to_string()];
+
+        let handle = open_handle(&path, &key);
+        assert!(file_names_in(&dir).is_empty(), "nothing is written before the first mutation");
+
+        let totp = handle.add_entry(sample_draft()).unwrap();
+        assert_eq!(file_names_in(&dir), only_the_vault);
+        let hotp = handle.add_entry(rfc4226_hotp_draft()).unwrap();
+        assert_eq!(file_names_in(&dir), only_the_vault);
+
+        handle
+            .update_entry(totp.id.clone(), Some("Renamed".to_string()), "renamed@example.com".to_string(), None)
+            .unwrap();
+        assert_eq!(file_names_in(&dir), only_the_vault);
+        handle.set_favorite(hotp.id.clone(), true).unwrap();
+        assert_eq!(file_names_in(&dir), only_the_vault);
+        handle.reorder(vec![hotp.id.clone(), totp.id.clone()]).unwrap();
+        assert_eq!(file_names_in(&dir), only_the_vault);
+        assert_eq!(handle.generate_hotp_code(hotp.id.clone()).unwrap().code, "755224");
+        assert_eq!(file_names_in(&dir), only_the_vault);
+        handle
+            .import_plain_otpauth_list(std::fs::read_to_string(PLAIN_LIST_FIXTURE).unwrap())
+            .unwrap();
+        assert_eq!(file_names_in(&dir), only_the_vault);
+        let imported_then_deleted = handle
+            .list_entries()
+            .into_iter()
+            .find(|e| e.account == "carol@example.com")
+            .expect("the plain list's HOTP line imported");
+        handle.delete_entry(imported_then_deleted.id.clone()).unwrap();
+        assert_eq!(file_names_in(&dir), only_the_vault);
+
+        let expected = handle.list_entries();
+        drop(handle);
+
+        // What is on disk is the complete latest state, not some earlier one.
+        let reopened = open_handle(&path, &key);
+        assert_eq!(reopened.list_entries(), expected);
+        let listed = reopened.list_entries();
+        assert_eq!(listed.len(), 4, "two added + three imported - one deleted");
+        assert_eq!(listed[0].id, hotp.id, "the favourite sorts first");
+        assert_eq!(listed[0].counter, Some(1), "the advanced HOTP counter is on disk");
+        let renamed = listed.iter().find(|e| e.id == totp.id).unwrap();
+        assert_eq!(renamed.account, "renamed@example.com");
+        assert!(listed.iter().all(|e| e.id != imported_then_deleted.id));
+        assert_eq!(reopened.generate_hotp_code(hotp.id).unwrap().code, "287082");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_temp_file_left_by_an_interrupted_write_is_ignored_on_open_and_replaced_by_the_next_write() {
+        let dir = unique_temp_dir("atomic-stale-temp");
+        let path = dir.join(VAULT_FILE_NAME);
+        let key = [0x67u8; 32];
+
+        let saved = open_handle(&path, &key).add_entry(sample_draft()).unwrap();
+
+        // The app was killed after starting a write and before the rename:
+        // a partial temporary file sits beside the intact vault.
+        std::fs::write(temp_path_for(&path), b"{\"format\":\"ferrum-vault\",\"versi").unwrap();
+
+        // The vault file is the authority; the leftover is not read.
+        let handle = open_handle(&path, &key);
+        assert_eq!(handle.list_entries().len(), 1);
+        assert_eq!(handle.list_entries()[0].id, saved.id);
+
+        // The next write goes through and takes the leftover with it.
+        handle.set_favorite(saved.id.clone(), true).unwrap();
+        assert_eq!(file_names_in(&dir), vec![VAULT_FILE_NAME.to_string()]);
+        assert!(open_handle(&path, &key).list_entries()[0].favorite);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Stands in for "the temporary file cannot be written" (a full disk, a
+    /// revoked permission): a directory squatting on the temporary file's
+    /// name makes creating that file fail, for any user including root,
+    /// until it is removed again.
+    struct BlockedWrites {
+        squatter: PathBuf,
+    }
+
+    impl BlockedWrites {
+        fn on(vault_path: &Path) -> Self {
+            let squatter = temp_path_for(vault_path);
+            std::fs::create_dir(&squatter).unwrap();
+            Self { squatter }
+        }
+    }
+
+    impl Drop for BlockedWrites {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir(&self.squatter);
+        }
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_previous_file_byte_identical_and_rolls_memory_back() {
+        let dir = unique_temp_dir("atomic-failure");
+        let path = dir.join(VAULT_FILE_NAME);
+        let key = [0x68u8; 32];
+
+        let handle = open_handle(&path, &key);
+        let totp = handle.add_entry(sample_draft()).unwrap();
+        let hotp = handle.add_entry(rfc4226_hotp_draft()).unwrap();
+        assert_eq!(handle.generate_hotp_code(hotp.id.clone()).unwrap().code, "755224");
+
+        let file_before = std::fs::read(&path).unwrap();
+        let entries_before = handle.list_entries();
+        assert_eq!(entries_before.len(), 2);
+
+        let assert_nothing_changed = |what: &str| {
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                file_before,
+                "{what}: the vault file must be byte-identical after a failed write"
+            );
+            assert_eq!(
+                handle.list_entries(),
+                entries_before,
+                "{what}: the in-memory vault must be rolled back after a failed write"
+            );
+        };
+        let assert_io_error = |what: &str, err: FfiVaultError| {
+            assert!(matches!(err, FfiVaultError::Io(_)), "{what}: expected an I/O error, got {err:?}");
+        };
+
+        {
+            let _blocked = BlockedWrites::on(&path);
+
+            let mut another = sample_draft();
+            another.account = "never-saved@example.com".to_string();
+            assert_io_error("add_entry", handle.add_entry(another).unwrap_err());
+            assert_nothing_changed("add_entry");
+
+            assert_io_error(
+                "update_entry",
+                handle
+                    .update_entry(totp.id.clone(), None, "changed@example.com".to_string(), Some("n".to_string()))
+                    .unwrap_err(),
+            );
+            assert_nothing_changed("update_entry");
+
+            assert_io_error("set_favorite", handle.set_favorite(totp.id.clone(), true).unwrap_err());
+            assert_nothing_changed("set_favorite");
+
+            assert_io_error("reorder", handle.reorder(vec![hotp.id.clone(), totp.id.clone()]).unwrap_err());
+            assert_nothing_changed("reorder");
+
+            assert_io_error("delete_entry", handle.delete_entry(totp.id.clone()).unwrap_err());
+            assert_nothing_changed("delete_entry");
+
+            assert_io_error("generate_hotp_code", handle.generate_hotp_code(hotp.id.clone()).unwrap_err());
+            assert_nothing_changed("generate_hotp_code");
+
+            assert_io_error(
+                "import_plain_otpauth_list",
+                handle
+                    .import_plain_otpauth_list(std::fs::read_to_string(PLAIN_LIST_FIXTURE).unwrap())
+                    .unwrap_err(),
+            );
+            assert_nothing_changed("import_plain_otpauth_list");
+
+            assert_io_error(
+                "import_aegis",
+                handle.import_aegis(std::fs::read_to_string(AEGIS_FIXTURE).unwrap()).unwrap_err(),
+            );
+            assert_nothing_changed("import_aegis");
+        }
+
+        // A fresh handle sees the same thing the file held before any of
+        // the failed attempts.
+        assert_eq!(open_handle(&path, &key).list_entries(), entries_before);
+
+        // Once writes work again, so does the handle — and from the state
+        // it was rolled back to: the HOTP counter is still 1, so the next
+        // code is counter 1's, not counter 2's.
+        assert_eq!(handle.generate_hotp_code(hotp.id).unwrap().code, "287082");
+        assert_eq!(file_names_in(&dir), vec![VAULT_FILE_NAME.to_string()]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_write_into_a_read_only_directory_fails_without_touching_the_vault_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        /// Puts the directory's permissions back even if an assertion
+        /// below fails, so the test never leaves an undeletable directory.
+        struct ReadOnlyDir<'a>(&'a Path);
+        impl Drop for ReadOnlyDir<'_> {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+
+        let dir = unique_temp_dir("atomic-read-only-dir");
+        let path = dir.join(VAULT_FILE_NAME);
+        let key = [0x69u8; 32];
+
+        let handle = open_handle(&path, &key);
+        let saved = handle.add_entry(sample_draft()).unwrap();
+        let file_before = std::fs::read(&path).unwrap();
+        let entries_before = handle.list_entries();
+
+        {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let _restore = ReadOnlyDir(&dir);
+
+            // Permission bits don't bind a privileged user; if a file can
+            // still be created here this test can't force the failure, and
+            // `a_failed_write_leaves_the_previous_file_byte_identical_...`
+            // above covers the same ground without relying on them.
+            let probe = dir.join("probe");
+            if std::fs::File::create(&probe).is_ok() {
+                let _ = std::fs::remove_file(&probe);
+            } else {
+                let err = handle.set_favorite(saved.id.clone(), true).unwrap_err();
+                assert!(matches!(err, FfiVaultError::Io(_)), "expected an I/O error, got {err:?}");
+
+                assert_eq!(std::fs::read(&path).unwrap(), file_before, "the vault file must be byte-identical");
+                assert_eq!(handle.list_entries(), entries_before, "the in-memory vault must be rolled back");
+                assert_eq!(file_names_in(&dir), vec![VAULT_FILE_NAME.to_string()]);
+            }
+        }
+
+        // With the directory writable again the same call goes through.
+        assert!(handle.set_favorite(saved.id, true).unwrap().favorite);
+        assert!(open_handle(&path, &key).list_entries()[0].favorite);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_rename_removes_the_temp_file_and_reports_an_io_error() {
+        let dir = unique_temp_dir("atomic-rename-fails");
+        // The target is a non-empty directory: the temporary file can be
+        // written and synced, but it cannot be renamed over this.
+        let target = dir.join(VAULT_FILE_NAME);
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("occupant"), b"x").unwrap();
+
+        let err = write_file_atomically(&target, b"new contents").unwrap_err();
+        assert!(matches!(err, FfiVaultError::Io(_)), "expected an I/O error, got {err:?}");
+
+        assert!(!temp_path_for(&target).exists(), "the temporary file must be removed after a failed rename");
+        assert_eq!(file_names_in(&dir), vec![VAULT_FILE_NAME.to_string()]);
+        assert_eq!(std::fs::read(target.join("occupant")).unwrap(), b"x", "the target must be untouched");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_file_atomically_replaces_the_whole_file_and_leaves_no_temp_file() {
+        let dir = unique_temp_dir("atomic-replace");
+        let target = dir.join(VAULT_FILE_NAME);
+
+        write_file_atomically(&target, b"first version, the longer of the two").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"first version, the longer of the two");
+
+        // A shorter replacement must not leave a tail of the old contents.
+        write_file_atomically(&target, b"second").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"second");
+        assert_eq!(file_names_in(&dir), vec![VAULT_FILE_NAME.to_string()]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- 3. An export never carries the device's vault key ---------------
+
+    const EXPORT_PASSPHRASE: &str = "correct horse battery staple";
+
+    fn wrapped_key_of(export: &[u8]) -> String {
+        let file: vault::VaultFile = serde_json::from_slice(export).unwrap();
+        assert_eq!(file.slots.len(), 1, "an export carries exactly one slot");
+        assert_eq!(file.slots[0].slot_type, "passphrase");
+        file.slots[0].fields["wrapped_key"].as_str().unwrap().to_string()
+    }
+
+    /// The key an export's payload is encrypted under, recovered the way
+    /// anyone holding the file and its passphrase would recover it.
+    fn payload_key_of(export: &[u8], passphrase: &str) -> crypto::VaultKey {
+        let file: vault::VaultFile = serde_json::from_slice(export).unwrap();
+        let slot = file.slots[0].as_passphrase().expect("a well-formed passphrase slot");
+        crypto::unwrap_key_from_passphrase(&slot, passphrase).expect("the right passphrase unwraps the slot")
+    }
+
+    #[test]
+    fn the_device_vault_key_cannot_open_an_export() {
+        let dir = unique_temp_dir("export-device-key");
+        let path = dir.join(VAULT_FILE_NAME);
+        let device_key_bytes = [0x6au8; 32];
+        let device_key = crypto::VaultKey::from_bytes(device_key_bytes);
+
+        let handle = open_handle(&path, &device_key_bytes);
+        handle.add_entry(sample_draft()).unwrap();
+
+        // Sanity: this really is the key the on-device file is sealed under.
+        let at_rest = std::fs::read(&path).unwrap();
+        assert_eq!(vault::open_vault(&at_rest, &device_key).unwrap().len(), 1);
+
+        let export = handle.export_to_passphrase(EXPORT_PASSPHRASE.to_string()).unwrap();
+
+        // Before the fix this returned `Ok`: the export's payload was
+        // encrypted under the device key, and its slot wrapped that key.
+        assert_eq!(
+            vault::open_vault(&export, &device_key),
+            Err(vault::VaultError::Tampered),
+            "an export must not be encrypted under the device's vault key"
+        );
+        // The passphrase is the only way in.
+        assert_eq!(vault::open_vault_with_passphrase(&export, EXPORT_PASSPHRASE).unwrap().len(), 1);
+
+        // Exporting changes nothing on the device: same file, same key.
+        assert_eq!(std::fs::read(&path).unwrap(), at_rest);
+        assert_eq!(open_handle(&path, &device_key_bytes).list_entries().len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_exports_of_the_same_vault_have_different_wrapped_keys_and_share_no_payload_key() {
+        let path = unique_temp_path("export-two-keys");
+        let device_key_bytes = [0x6bu8; 32];
+        let device_key = crypto::VaultKey::from_bytes(device_key_bytes);
+
+        let handle = open_handle(&path, &device_key_bytes);
+        handle.add_entry(sample_draft()).unwrap();
+
+        // Same vault, same entries, same passphrase, back to back.
+        let first = handle.export_to_passphrase(EXPORT_PASSPHRASE.to_string()).unwrap();
+        let second = handle.export_to_passphrase(EXPORT_PASSPHRASE.to_string()).unwrap();
+
+        assert_ne!(wrapped_key_of(&first), wrapped_key_of(&second));
+
+        // Different wrapped bytes alone would not prove different keys (a
+        // fresh salt and nonce change them anyway), so unwrap both.
+        let first_key = payload_key_of(&first, EXPORT_PASSPHRASE);
+        let second_key = payload_key_of(&second, EXPORT_PASSPHRASE);
+        assert!(first_key != second_key, "two exports must not share a payload key");
+        assert!(first_key != device_key, "an export's key must not be the device's vault key");
+        assert!(second_key != device_key, "an export's key must not be the device's vault key");
+
+        // Each key opens its own export and nothing else: cracking one
+        // export's passphrase yields neither the other export nor the
+        // on-device vault.
+        assert_eq!(vault::open_vault(&first, &first_key).unwrap().len(), 1);
+        assert_eq!(vault::open_vault(&second, &second_key).unwrap().len(), 1);
+        assert_eq!(vault::open_vault(&first, &second_key), Err(vault::VaultError::Tampered));
+        assert_eq!(vault::open_vault(&second, &first_key), Err(vault::VaultError::Tampered));
+        let at_rest = std::fs::read(&path).unwrap();
+        assert_eq!(vault::open_vault(&at_rest, &first_key), Err(vault::VaultError::Tampered));
+        assert_eq!(vault::open_vault(&at_rest, &second_key), Err(vault::VaultError::Tampered));
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn export_does_not_hold_the_handle_lock_while_deriving_the_key() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let path = unique_temp_path("export-lock");
+        let handle = open_handle(&path, &[0x6cu8; 32]);
+        let saved = handle.add_entry(sample_draft()).unwrap();
+
+        let finished = Arc::new(AtomicBool::new(false));
+        let exporter = {
+            let handle = Arc::clone(&handle);
+            let finished = Arc::clone(&finished);
+            std::thread::spawn(move || {
+                let started = Instant::now();
+                let result = handle.export_to_passphrase(EXPORT_PASSPHRASE.to_string());
+                let took = started.elapsed();
+                finished.store(true, Ordering::SeqCst);
+                (result, took)
+            })
+        };
+
+        // Keep asking for codes — what the code list does every second —
+        // for as long as the export runs, and remember the longest any one
+        // request took.
+        let mut slowest_code = Duration::ZERO;
+        let mut codes = 0u32;
+        while !finished.load(Ordering::SeqCst) {
+            let asked = Instant::now();
+            handle.current_code(saved.id.clone()).unwrap();
+            slowest_code = slowest_code.max(asked.elapsed());
+            codes += 1;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        let (result, export_took) = exporter.join().unwrap();
+        assert_eq!(vault::open_vault_with_passphrase(&result.unwrap(), EXPORT_PASSPHRASE).unwrap().len(), 1);
+
+        // If the export held the handle's lock across Argon2id, one of
+        // those requests would have been stuck behind it for essentially
+        // the whole export. Released before the derivation, a request
+        // costs microseconds; "less than half the export" leaves a very
+        // wide margin for a busy machine in both directions.
+        assert!(codes > 1, "the export must have been running while codes were requested");
+        assert!(
+            slowest_code < export_took / 2,
+            "a current_code call took {slowest_code:?} during an export that took {export_took:?} — \
+             the export is holding the vault lock while it derives the key"
+        );
+
         let _ = std::fs::remove_file(&path);
     }
 }

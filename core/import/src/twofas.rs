@@ -38,8 +38,17 @@
 //! has, invariant I3) over reassembling the fields by hand — this mirrors
 //! real-world 2FAS exports, where the `link` field is the authoritative
 //! source and the loose `otp.*` fields can be stale duplicates of it.
-
-use std::collections::BTreeMap;
+//!
+//! **Only the fields this module reads are used; every other key on a
+//! service or on its `otp` object is ignored, not kept.** The produced
+//! [`vault::Entry::ext`] is always empty. `ext` is flattened into the same
+//! JSON object as the entry's own fields, so a 2FAS key copied into it that
+//! happened to be named like one of them (`id`, `secret`, `note`,
+//! `deleted_at`, ... — or like a field a *later* Ferrum version adds) would
+//! be written next to, or in place of, the real field and leave the vault
+//! unopenable or silently altered. I9's "unknown fields survive a round
+//! trip" rule is about Ferrum's own vault format, not about carrying
+//! another app's fields into it, and FR-IM-5 asks for no such thing.
 
 use serde_json::Value as JsonValue;
 use uuid::Uuid;
@@ -60,11 +69,6 @@ pub struct TwoFasBatch {
     pub total: usize,
     pub skipped: Vec<ImportWarning>,
 }
-
-const KNOWN_SERVICE_FIELDS: &[&str] =
-    &["name", "secret", "updatedAt", "type", "serviceTypeID", "otp", "order", "badge", "icon", "groupId"];
-const KNOWN_OTP_FIELDS: &[&str] =
-    &["link", "label", "account", "issuer", "digits", "period", "algorithm", "counter", "tokenType", "source"];
 
 fn algorithm_from_2fas(algo: &str) -> Result<vault::Algorithm, String> {
     match algo.to_ascii_uppercase().as_str() {
@@ -193,15 +197,9 @@ fn build_manual(
         (Some(period), None)
     };
 
-    let mut ext: BTreeMap<String, JsonValue> = service_obj
-        .iter()
-        .filter(|(k, _)| !KNOWN_SERVICE_FIELDS.contains(&k.as_str()))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    for (k, v) in otp.iter().filter(|(k, _)| !KNOWN_OTP_FIELDS.contains(&k.as_str())) {
-        ext.insert(k.clone(), v.clone());
-    }
-
+    // Only the fields read above are used; every other key on the service
+    // and on `otp` is deliberately ignored (see the module docs for why
+    // nothing from a third-party record goes into `Entry::ext`).
     Ok(vault::Entry {
         id: Uuid::new_v4(),
         entry_type: if is_hotp { vault::EntryType::Hotp } else { vault::EntryType::Totp },
@@ -218,7 +216,7 @@ fn build_manual(
         created_at: unix_time,
         updated_at: unix_time,
         deleted_at: None,
-        ext,
+        ext: Default::default(),
     })
 }
 
@@ -290,7 +288,7 @@ mod tests {
     }
 
     #[test]
-    fn fixture_imports_totp_and_hotp_skips_steam_and_preserves_unknown_field() {
+    fn fixture_imports_totp_and_hotp_skips_steam_and_ignores_unknown_field() {
         let batch = parse_twofas_export(&fixture_text(), 1_700_000_000).unwrap();
 
         assert_eq!(batch.total, 4);
@@ -311,11 +309,12 @@ mod tests {
             .find(|e| e.entry_type == vault::EntryType::Hotp)
             .expect("the hotp service must import");
         assert_eq!(hotp.counter, Some(5));
-        assert_eq!(
-            hotp.ext.get("customTwoFasField"),
-            Some(&serde_json::json!("preserved")),
-            "an unrecognized field on the service object must be preserved (I9)"
+        assert!(
+            hotp.ext.is_empty(),
+            "an unrecognized field on the service object (the fixture's `customTwoFasField`) must not \
+             be carried into the entry"
         );
+        assert!(via_link.ext.is_empty());
 
         assert!(batch.skipped.iter().any(|w| w.reason.to_lowercase().contains("steam")));
     }

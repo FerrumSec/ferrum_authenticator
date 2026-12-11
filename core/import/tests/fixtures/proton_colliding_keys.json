@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "e1111111-1111-1111-1111-111111111111",
+      "content": {
+        "uri": "otpauth://totp/MYISSUER:alice?secret=JBSWY3DPEHPK3PXP&issuer=MYISSUER&algorithm=SHA256&digits=8&period=15",
+        "entry_type": "Totp",
+        "name": "alice",
+        "id": "not-a-uuid",
+        "secret": "x",
+        "account": "x",
+        "note": "note smuggled in through content",
+        "created_at": "yesterday"
+      },
+      "note": "A note",
+      "secret": "x",
+      "account": "y",
+      "sort": "first",
+      "type": "steam",
+      "deleted_at": "x"
+    },
+    {
+      "id": "e2222222-2222-2222-2222-222222222222",
+      "content": {
+        "uri": "otpauth://hotp/bob:work?secret=KRSXG5CTMVRXEZLU&issuer=bob&counter=7",
+        "entry_type": "Totp",
+        "name": "work",
+        "note": "injected",
+        "period": 30
+      },
+      "deleted_at": 1
+    }
+  ]
+}

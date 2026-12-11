@@ -38,8 +38,18 @@
 //! supports beyond RFC 4226/6238 TOTP/HOTP are out of this product's scope
 //! (non-RFC code schemes) and are counted as skipped, with a reason, same
 //! as an HOTP credential in a CXF file.
-
-use std::collections::BTreeMap;
+//!
+//! **Only `type`, `name`, `issuer`, `note`, `favorite` and `info`'s
+//! `secret`/`algo`/`digits`/`period`/`counter` are read; every other key on
+//! an entry or on its `info` object is ignored, not kept.** The produced
+//! [`vault::Entry::ext`] is always empty. `ext` is flattened into the same
+//! JSON object as the entry's own fields, so an Aegis key copied into it
+//! that happened to be named like one of them (`id`, `account`, `secret`,
+//! `deleted_at`, ... — or like a field a *later* Ferrum version adds) would
+//! be written next to, or in place of, the real field and leave the vault
+//! unopenable or silently altered. I9's "unknown fields survive a round
+//! trip" rule is about Ferrum's own vault format, not about carrying
+//! another app's fields into it, and FR-IM-5 asks for no such thing.
 
 use serde_json::Value as JsonValue;
 use uuid::Uuid;
@@ -62,11 +72,6 @@ pub struct AegisBatch {
     pub skipped: Vec<ImportWarning>,
 }
 
-const KNOWN_ENTRY_FIELDS: &[&str] =
-    &["type", "uuid", "name", "issuer", "note", "favorite", "icon", "info", "groups"];
-const KNOWN_TOTP_INFO_FIELDS: &[&str] = &["secret", "algo", "digits", "period"];
-const KNOWN_HOTP_INFO_FIELDS: &[&str] = &["secret", "algo", "digits", "counter"];
-
 fn algorithm_from_aegis(algo: &str) -> Result<vault::Algorithm, String> {
     match algo.to_ascii_uppercase().as_str() {
         "SHA1" => Ok(vault::Algorithm::Sha1),
@@ -76,13 +81,6 @@ fn algorithm_from_aegis(algo: &str) -> Result<vault::Algorithm, String> {
         // non-RFC mOTP entries); never supported here.
         other => Err(format!("unsupported algorithm {other:?}")),
     }
-}
-
-fn extra_fields(obj: &serde_json::Map<String, JsonValue>, known: &[&str]) -> BTreeMap<String, JsonValue> {
-    obj.iter()
-        .filter(|(k, _)| !known.contains(&k.as_str()))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect()
 }
 
 fn common_fields(
@@ -151,9 +149,8 @@ fn build_entry(
     };
 
     let (issuer, account, note, favorite) = common_fields(entry_obj);
-    let mut ext = extra_fields(entry_obj, KNOWN_ENTRY_FIELDS);
 
-    let (period, counter, info_known) = match entry_type {
+    let (period, counter) = match entry_type {
         "totp" => {
             let period: u64 = match info.get("period") {
                 None => 30,
@@ -169,19 +166,18 @@ fn build_entry(
                     n
                 }
             };
-            (Some(period), None, KNOWN_TOTP_INFO_FIELDS)
+            (Some(period), None)
         }
         // Any other value was already rejected above.
         _ => {
             let counter = info.get("counter").and_then(JsonValue::as_u64).unwrap_or(0);
-            (None, Some(counter), KNOWN_HOTP_INFO_FIELDS)
+            (None, Some(counter))
         }
     };
 
-    for (key, value) in info.iter().filter(|(k, _)| !info_known.contains(&k.as_str())) {
-        ext.insert(key.clone(), value.clone());
-    }
-
+    // Only the fields read above are used; every other key on the entry
+    // and on `info` is deliberately ignored (see the module docs for why
+    // nothing from a third-party record goes into `Entry::ext`).
     Ok(vault::Entry {
         id: Uuid::new_v4(),
         entry_type: if entry_type == "hotp" { vault::EntryType::Hotp } else { vault::EntryType::Totp },
@@ -198,7 +194,7 @@ fn build_entry(
         created_at: unix_time,
         updated_at: unix_time,
         deleted_at: None,
-        ext,
+        ext: Default::default(),
     })
 }
 
@@ -262,7 +258,7 @@ mod tests {
     }
 
     #[test]
-    fn fixture_imports_totp_and_hotp_skips_steam_and_preserves_unknown_fields() {
+    fn fixture_imports_totp_and_hotp_skips_steam_and_ignores_unknown_fields() {
         let batch = parse_aegis_export(&fixture_text(), 1_700_000_000).unwrap();
 
         assert_eq!(batch.total, 4);
@@ -276,16 +272,17 @@ mod tests {
         assert_eq!(alice.digits, 6);
         assert_eq!(alice.period, Some(30));
         assert!(alice.favorite);
-        assert_eq!(
-            alice.ext.get("customAegisField"),
-            Some(&serde_json::json!("preserved")),
-            "an unrecognized top-level field on the entry must be preserved (I9)"
+        assert!(
+            alice.ext.is_empty(),
+            "an unrecognized field on the entry (the fixture's `customAegisField`) must not be carried \
+             into the entry"
         );
 
         let bob = batch.entries.iter().find(|e| e.account == "bob").expect("hotp entry must import");
         assert_eq!(bob.entry_type, vault::EntryType::Hotp);
         assert_eq!(bob.algorithm, vault::Algorithm::Sha256);
         assert_eq!(bob.counter, Some(5));
+        assert!(bob.ext.is_empty());
 
         assert!(
             batch.skipped.iter().any(|w| w.reason.to_lowercase().contains("steam")),

@@ -1,0 +1,57 @@
+{
+  "version": { "major": 1, "minor": 0 },
+  "exporterRpId": "example-exporter.test",
+  "exporterDisplayName": "Example Password Manager",
+  "timestamp": 1700000000,
+  "accounts": [
+    {
+      "id": "YWNjb3VudC0x",
+      "username": "demo",
+      "email": "demo@example.com",
+      "collections": [],
+      "items": [
+        {
+          "id": "aXRlbS1hbGljZQ",
+          "title": "Alice's TOTP",
+          "credentials": [
+            {
+              "type": "totp",
+              "secret": "JBSWY3DPEHPK3PXP",
+              "period": 30,
+              "digits": 6,
+              "username": "alice@example.com",
+              "algorithm": "sha1",
+              "issuer": "Example",
+              "id": "not-a-uuid",
+              "account": "x",
+              "note": 5,
+              "sort": "first",
+              "favorite": "yes",
+              "created_at": "yesterday",
+              "updated_at": "today",
+              "deleted_at": "x"
+            }
+          ]
+        },
+        {
+          "id": "aXRlbS1ib2I",
+          "title": "Bob's TOTP",
+          "credentials": [
+            {
+              "type": "totp",
+              "secret": "KRSXG5CTMVRXEZLU",
+              "period": 30,
+              "digits": 8,
+              "username": "bob@example.com",
+              "algorithm": "sha256",
+              "issuer": "Example",
+              "deleted_at": 1,
+              "note": "injected",
+              "counter": 3
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -41,8 +41,18 @@
 //! module supports the plaintext export only, for the same reason as
 //! [`crate::aegis`]/[`crate::twofas`] (invariant I4) — a password-protected
 //! export is rejected with [`ProtonError::PasswordProtected`].
-
-use std::collections::BTreeMap;
+//!
+//! **Only `content.uri`, `content.entry_type` and `note` are read; every
+//! other key on an entry or on its `content` object is ignored, not kept.**
+//! The produced [`vault::Entry::ext`] is always empty. `ext` is flattened
+//! into the same JSON object as the entry's own fields, so a Proton key
+//! copied into it that happened to be named like one of them (`secret`,
+//! `account`, `sort`, `deleted_at`, ... — or like a field a *later* Ferrum
+//! version adds) would be written next to, or in place of, the real field
+//! and leave the vault unopenable or silently altered. I9's "unknown
+//! fields survive a round trip" rule is about Ferrum's own vault format,
+//! not about carrying another app's fields into it, and FR-IM-5 asks for
+//! no such thing.
 
 use serde_json::Value as JsonValue;
 use uuid::Uuid;
@@ -65,9 +75,6 @@ pub struct ProtonBatch {
     pub total: usize,
     pub skipped: Vec<ImportWarning>,
 }
-
-const KNOWN_ENTRY_FIELDS: &[&str] = &["id", "content", "note"];
-const KNOWN_CONTENT_FIELDS: &[&str] = &["uri", "entry_type", "name"];
 
 fn build_entry(entry_val: &JsonValue, unix_time: i64) -> Result<vault::Entry, String> {
     let entry_obj = entry_val.as_object().ok_or_else(|| "entry is not a JSON object".to_string())?;
@@ -96,15 +103,9 @@ fn build_entry(entry_val: &JsonValue, unix_time: i64) -> Result<vault::Entry, St
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    let mut ext: BTreeMap<String, JsonValue> = entry_obj
-        .iter()
-        .filter(|(k, _)| !KNOWN_ENTRY_FIELDS.contains(&k.as_str()))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    for (k, v) in content.iter().filter(|(k, _)| !KNOWN_CONTENT_FIELDS.contains(&k.as_str())) {
-        ext.insert(k.clone(), v.clone());
-    }
-
+    // Only the fields read above are used; every other key on the entry
+    // and on `content` is deliberately ignored (see the module docs for
+    // why nothing from a third-party record goes into `Entry::ext`).
     Ok(vault::Entry {
         id: Uuid::new_v4(),
         entry_type: match draft.otp_type {
@@ -128,7 +129,7 @@ fn build_entry(entry_val: &JsonValue, unix_time: i64) -> Result<vault::Entry, St
         created_at: unix_time,
         updated_at: unix_time,
         deleted_at: None,
-        ext,
+        ext: Default::default(),
     })
 }
 
@@ -186,7 +187,7 @@ mod tests {
     }
 
     #[test]
-    fn fixture_imports_totp_and_hotp_skips_steam_and_preserves_unknown_field() {
+    fn fixture_imports_totp_and_hotp_skips_steam_and_ignores_unknown_field() {
         let batch = parse_proton_export(&fixture_text(), 1_700_000_000).unwrap();
 
         assert_eq!(batch.total, 3);
@@ -198,14 +199,15 @@ mod tests {
         assert_eq!(totp.algorithm, vault::Algorithm::Sha256);
         assert_eq!(totp.digits, 8);
         assert_eq!(totp.note, Some("A note".to_string()));
-        assert_eq!(
-            totp.ext.get("futureProtonField"),
-            Some(&serde_json::json!("preserved")),
-            "an unrecognized field on the entry object must be preserved (I9)"
+        assert!(
+            totp.ext.is_empty(),
+            "an unrecognized field on the entry object (the fixture's `futureProtonField`) must not be \
+             carried into the entry"
         );
 
         let hotp = batch.entries.iter().find(|e| e.entry_type == vault::EntryType::Hotp).expect("hotp entry");
         assert_eq!(hotp.counter, Some(7));
+        assert!(hotp.ext.is_empty());
 
         assert!(batch.skipped[0].reason.to_lowercase().contains("steam"));
     }
