@@ -142,43 +142,23 @@ fun ScanQrScreen(onBack: () -> Unit, onParsed: (FfiEntryDraft) -> Unit) {
                     }
                 }
             } else {
-                Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    // Design-fidelity pass: Quar's `s4_view` ("Viewfinder") group has its own dark
-                    // card fill/border (`#0a0e13`/`#1f2833`) as the base layer behind the live
-                    // camera preview — missing here before, so the preview briefly started on a
-                    // plain background instead of this card while the camera was warming up.
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(FerrumColors.ViewfinderBackground)
-                            .border(1.dp, FerrumColors.Border, RoundedCornerShape(20.dp)),
-                    )
-                    CameraPreviewWithAnalysis(
-                        // Main thread (see CameraPreviewWithAnalysis): `onParsed` navigates, and
-                        // navigation is main-thread-only.
-                        onDecoded = { raw ->
-                            if (!navigatedAway) {
-                                try {
-                                    val draft = parseOtpauth(raw)
-                                    errorText = null
-                                    navigatedAway = true
-                                    onParsed(draft)
-                                } catch (e: FfiParseException) {
-                                    errorText = FfiErrorMessages.forParseError(e)
-                                }
+                ScannerViewfinder(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    // Main thread (see CameraPreviewWithAnalysis): `onParsed` navigates, and
+                    // navigation is main-thread-only.
+                    onDecoded = { raw ->
+                        if (!navigatedAway) {
+                            try {
+                                val draft = parseOtpauth(raw)
+                                errorText = null
+                                navigatedAway = true
+                                onParsed(draft)
+                            } catch (e: FfiParseException) {
+                                errorText = FfiErrorMessages.forParseError(e)
                             }
-                        },
-                    )
-                    Image(
-                        painter = painterResource(R.drawable.ic_viewfinder_corners),
-                        contentDescription = null,
-                        modifier = Modifier.size(260.dp),
-                        // Accent, as on iOS (`AddAccountView`'s `ViewfinderCorners`), though
-                        // this glyph sits over the live camera image rather than a themed fill.
-                        colorFilter = FerrumIconTint.onSurface,
-                    )
-                }
+                        }
+                    },
+                )
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -215,6 +195,37 @@ fun ScanQrScreen(onBack: () -> Unit, onParsed: (FfiEntryDraft) -> Unit) {
  * `otpauth://`) — duplicating this would mean two copies of the same camera-binding code to keep
  * in sync.
  */
+/**
+ * The scanner as every QR screen shows it: the design's viewfinder card (Quar `s4_view`,
+ * "Viewfinder") as the base layer, the live camera preview over it, and the corner marks over
+ * that. Add-by-QR and the Google Authenticator import both draw this one composable, as both iOS
+ * scanners draw the same card — the import screen used to show the bare preview, with no card
+ * and no corner marks.
+ *
+ * The card is there for the moment before the camera delivers its first frame; the corner marks
+ * are `Accent`, as on iOS (`ViewfinderCorners`), though they sit over the live camera image
+ * rather than a themed fill.
+ */
+@Composable
+internal fun ScannerViewfinder(modifier: Modifier = Modifier, onDecoded: (String) -> Unit) {
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(20.dp))
+                .background(FerrumColors.ViewfinderBackground)
+                .border(1.dp, FerrumColors.Border, RoundedCornerShape(20.dp)),
+        )
+        CameraPreviewWithAnalysis(onDecoded = onDecoded)
+        Image(
+            painter = painterResource(R.drawable.ic_viewfinder_corners),
+            contentDescription = null,
+            modifier = Modifier.size(260.dp),
+            colorFilter = FerrumIconTint.onSurface,
+        )
+    }
+}
+
 @Composable
 internal fun CameraPreviewWithAnalysis(onDecoded: (String) -> Unit) {
     val context = LocalContext.current

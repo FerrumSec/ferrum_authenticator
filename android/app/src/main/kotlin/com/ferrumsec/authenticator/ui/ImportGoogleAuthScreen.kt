@@ -177,9 +177,9 @@ fun ImportGoogleAuthScreen(
                     }
                 }
             } else {
-                Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                    CameraPreviewWithAnalysis(onDecoded = ::handleDecoded)
-                }
+                // The same viewfinder card and corner marks as Add-by-QR (and as iOS's
+                // `GoogleMigrationImportView`); this screen used to show the bare preview.
+                ScannerViewfinder(modifier = Modifier.fillMaxWidth().weight(1f), onDecoded = ::handleDecoded)
 
                 Column(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
                     if (progressLabel != null) {
