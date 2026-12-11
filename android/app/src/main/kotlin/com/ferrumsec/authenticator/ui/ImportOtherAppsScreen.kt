@@ -48,13 +48,13 @@ import androidx.compose.ui.unit.sp
 import com.ferrumsec.authenticator.FfiErrorMessages
 import com.ferrumsec.authenticator.ImportOutcome
 import com.ferrumsec.authenticator.ImportResultFormatting
+import com.ferrumsec.authenticator.ImportSizeLimit
 import com.ferrumsec.authenticator.OwnPickerAutoLock
 import com.ferrumsec.authenticator.R
 import com.ferrumsec.authenticator.ThirdPartySource
 import com.ferrumsec.authenticator.VaultRepository
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
 import com.ferrumsec.authenticator.ui.theme.FerrumIconTint
-import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -107,9 +107,8 @@ fun ImportOtherAppsScreen(
         scope.launch {
             try {
                 val outcome = withContext(Dispatchers.IO) {
-                    val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                        ?: throw IOException("could not open the picked file")
-                    importFn(text)
+                    // Bounded: never more than the import limit is read (see ImportSizeLimit).
+                    importFn(ImportSizeLimit.readText(context.contentResolver, uri))
                 }
                 result = outcome
             } catch (e: FfiVaultException) {
@@ -117,6 +116,8 @@ fun ImportOtherAppsScreen(
                 // fail with a specific reason, not a crash or a silent zero-import — the native
                 // parser already distinguishes "not valid Aegis JSON" from "encrypted", etc.
                 errorText = FfiErrorMessages.forVaultError(e)
+            } catch (e: ImportSizeLimit.TooLargeException) {
+                errorText = ImportSizeLimit.TOO_LARGE_MESSAGE
             } catch (e: Exception) {
                 errorText = "This file couldn't be read."
             } finally {

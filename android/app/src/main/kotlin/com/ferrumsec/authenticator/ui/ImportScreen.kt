@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ferrumsec.authenticator.FfiErrorMessages
 import com.ferrumsec.authenticator.ImportOutcome
+import com.ferrumsec.authenticator.ImportSizeLimit
 import com.ferrumsec.authenticator.OwnPickerAutoLock
 import com.ferrumsec.authenticator.R
 import com.ferrumsec.authenticator.VaultRepository
@@ -128,9 +129,9 @@ fun ImportScreen(
                 importing = true
                 scope.launch {
                     try {
+                        // Bounded: never more than the import limit is read (see ImportSizeLimit).
                         val text = withContext(Dispatchers.IO) {
-                            context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                                ?: throw java.io.IOException("could not open the picked file")
+                            ImportSizeLimit.readText(context.contentResolver, uri)
                         }
                         val result = withContext(Dispatchers.IO) { vaultRepository.requireHandle().importCxf(text) }
                         onImported(
@@ -143,6 +144,8 @@ fun ImportScreen(
                         )
                     } catch (e: FfiVaultException) {
                         cxfError = FfiErrorMessages.forVaultError(e)
+                    } catch (e: ImportSizeLimit.TooLargeException) {
+                        cxfError = ImportSizeLimit.TOO_LARGE_MESSAGE
                     } catch (e: Exception) {
                         cxfError = "This file couldn't be read."
                     } finally {
@@ -171,9 +174,9 @@ fun ImportScreen(
         importing = true
         scope.launch {
             try {
+                // Bounded: never more than the import limit is read (see ImportSizeLimit).
                 val bytes = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw java.io.IOException("could not open the picked file")
+                    ImportSizeLimit.readBytes(context.contentResolver, uri)
                 }
                 val report = withContext(Dispatchers.IO) {
                     vaultRepository.requireHandle().importFerrumvault(bytes, passphrase)
@@ -186,6 +189,8 @@ fun ImportScreen(
                 // file" — forVaultError already gives WrongPassphrase and Tampered/Malformed
                 // distinct sentences, so just surface whichever one this really was.
                 dialogError = FfiErrorMessages.forVaultError(e)
+            } catch (e: ImportSizeLimit.TooLargeException) {
+                dialogError = ImportSizeLimit.TOO_LARGE_MESSAGE
             } catch (e: Exception) {
                 dialogError = "This file couldn't be read."
             } finally {

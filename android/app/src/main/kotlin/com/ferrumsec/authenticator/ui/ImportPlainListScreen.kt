@@ -35,19 +35,25 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ferrumsec.authenticator.FfiErrorMessages
 import com.ferrumsec.authenticator.ImportOutcome
 import com.ferrumsec.authenticator.ImportResultFormatting
+import com.ferrumsec.authenticator.ImportSizeLimit
 import com.ferrumsec.authenticator.VaultRepository
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.ferrum_ffi.FfiVaultException
 
 /**
  * Import > Plain otpauth:// list (FR-IM-3): a paste area plus `core/ffi`'s
  * [uniffi.ferrum_ffi.VaultHandle.importPlainOtpauthList] — this file never parses the pasted text
  * itself (I3), it only displays the good/bad-line counts and each bad line's own reason that the
  * native call already worked out, never a single generic "some lines failed."
+ *
+ * Pasted text is held to the same size limit as a picked file ([ImportSizeLimit]): the field
+ * refuses to grow past it, and Import checks again before the core is called.
  */
 @Composable
 fun ImportPlainListScreen(
@@ -59,16 +65,29 @@ fun ImportPlainListScreen(
     var text by remember { mutableStateOf("") }
     var importing by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<ImportOutcome.PlainOtpauthList?>(null) }
+    var errorText by remember { mutableStateOf<String?>(null) }
 
     fun runImport() {
+        errorText = null
+        if (!ImportSizeLimit.allows(text)) {
+            errorText = ImportSizeLimit.TOO_LARGE_MESSAGE
+            return
+        }
         importing = true
         scope.launch {
-            val outcome = withContext(Dispatchers.IO) {
-                val r = vaultRepository.requireHandle().importPlainOtpauthList(text)
-                ImportOutcome.PlainOtpauthList(r.report, r.badLines)
+            try {
+                val outcome = withContext(Dispatchers.IO) {
+                    val r = vaultRepository.requireHandle().importPlainOtpauthList(text)
+                    ImportOutcome.PlainOtpauthList(r.report, r.badLines)
+                }
+                result = outcome
+            } catch (e: FfiVaultException) {
+                // This call can throw (a failed save, for one) and nothing caught it before: the
+                // app would have gone down with it. Fixed text only (I2).
+                errorText = FfiErrorMessages.forVaultError(e)
+            } finally {
+                importing = false
             }
-            result = outcome
-            importing = false
         }
     }
 
@@ -103,7 +122,16 @@ fun ImportPlainListScreen(
                 Spacer(modifier = Modifier.height(12.dp))
                 OutlinedTextField(
                     value = text,
-                    onValueChange = { text = it; result = null },
+                    onValueChange = { pasted ->
+                        // Never hold more than the import limit, however it arrived.
+                        if (ImportSizeLimit.allows(pasted)) {
+                            text = pasted
+                            result = null
+                            errorText = null
+                        } else {
+                            errorText = ImportSizeLimit.TOO_LARGE_MESSAGE
+                        }
+                    },
                     enabled = !importing,
                     modifier = Modifier.fillMaxWidth().height(220.dp),
                     textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
@@ -129,6 +157,11 @@ fun ImportPlainListScreen(
                     } else {
                         Text(text = "Import", fontWeight = FontWeight.SemiBold)
                     }
+                }
+
+                if (errorText != null) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(text = errorText ?: "", color = FerrumColors.Danger, fontSize = 13.sp)
                 }
 
                 val currentResult = result
