@@ -31,7 +31,6 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +48,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
+import com.ferrumsec.authenticator.ExportActions
 import com.ferrumsec.authenticator.ExportFileWriter
 import com.ferrumsec.authenticator.ExportValidation
 import com.ferrumsec.authenticator.FfiErrorMessages
@@ -63,9 +63,7 @@ import com.ferrumsec.authenticator.ui.theme.FerrumIconTint
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import uniffi.ferrum_ffi.FfiPassphraseStrength
 import uniffi.ferrum_ffi.FfiVaultException
 import uniffi.ferrum_ffi.passphraseStrength
@@ -78,10 +76,12 @@ import uniffi.ferrum_ffi.passphraseStrength
  * not a variant of this one, since it needs its own re-authentication, its own distinct
  * unprotected-file warning, and a format choice this screen's passphrase flow has no use for.
  *
- * FR-LK-5: this screen re-authenticates (a fresh [SensitiveActionAuth.authenticate] call,
- * [SensitiveActionAuth]'s first real caller) the instant it's entered, *before* showing the real
- * passphrase UI — matching the PRD's "Settings, then Export. The user re-authenticates" flow step.
- * A failed/cancelled re-auth bounces straight back rather than ever drawing a passphrase field.
+ * FR-LK-5: **every export re-authenticates** — a fresh [SensitiveActionAuth.authenticate] each
+ * time "Export encrypted file" is tapped, before anything is sealed
+ * ([ExportActions.sealEncrypted]). The screen used to ask once, when it opened, and the button
+ * could then be used repeatedly by whoever was holding the phone; asking on entry as well as per
+ * export would prompt twice for the ordinary single export, so the on-entry prompt is gone. The
+ * form itself shows nothing secret.
  */
 @Composable
 fun ExportScreen(
@@ -96,253 +96,229 @@ fun ExportScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
-    var authorized by remember { mutableStateOf(false) }
-    var authDenied by remember { mutableStateOf(false) }
-
-    LaunchedEffect(Unit) {
-        val ok = SensitiveActionAuth.authenticate(
-            activity,
-            title = "Confirm it's you",
-            subtitle = "Required to export your accounts",
-        )
-        if (ok) authorized = true else authDenied = true
-    }
-
     Surface(modifier = Modifier.fillMaxSize(), color = FerrumColors.Background) {
-        when {
-            authDenied -> {
-                // See ScreenExitGuard's doc comment: a BiometricPrompt showing on top of this
-                // screen gets cancelled by the system the instant the whole app backgrounds,
-                // reporting failure here just as FR-LK-2's auto-lock closes the vault — at which
-                // point the app is locked and `FerrumApp` replaces this screen, navigation host
-                // and all, with the Lock screen. Only pop locally when the vault is still open;
-                // otherwise leaving this screen is already taken care of.
-                if (com.ferrumsec.authenticator.ScreenExitGuard.shouldPopBackForVanishedState(vaultRepository.isOpen())) {
-                    LaunchedEffect(Unit) { onBack() }
+        val entryCount = remember {
+            if (vaultRepository.isOpen()) vaultRepository.requireHandle().listEntries().size else 0
+        }
+
+        var passphrase by remember { mutableStateOf("") }
+        var confirmation by remember { mutableStateOf("") }
+        var errorText by remember { mutableStateOf<String?>(null) }
+        var exporting by remember { mutableStateOf(false) }
+        // The sealed export, held only for the save picker's round trip and wiped on
+        // every path that doesn't write it — see [PendingExportBytes].
+        val pendingExport = remember { PendingExportBytes() }
+
+        // One of the app's own pickers — see [rememberOwnPickerLauncher]: auto-lock is
+        // held off while the user chooses where to save. If the vault locks before the
+        // picker's result arrives, the launcher drops the result and nothing is written.
+        val saveLauncher = rememberOwnPickerLauncher(
+            ActivityResultContracts.CreateDocument("application/octet-stream"),
+            ownPickerAutoLock,
+            onResultDropped = { pendingExport.wipe() },
+        ) { uri: Uri? ->
+            val bytes = pendingExport.take()
+            if (uri == null || bytes == null) {
+                bytes?.fill(0)
+                return@rememberOwnPickerLauncher
+            }
+            val written = ExportFileWriter.write(context.contentResolver, uri, bytes)
+            bytes.fill(0)
+            if (written) {
+                // FR-EX-2: "last backed up" is only ever moved by a file that was really
+                // written — it is what hides the backup reminder.
+                settingsRepository.setLastExportTimestamp(System.currentTimeMillis() / 1000L)
+                onExported()
+            } else {
+                errorText = ExportFileWriter.WRITE_FAILED_MESSAGE
+            }
+        }
+
+        val strength = remember(passphrase) { passphraseStrength(passphrase) }
+
+        fun startExport() {
+            errorText = null
+            val validationError = ExportValidation.validate(passphrase, confirmation)
+            if (validationError != null) {
+                errorText = ExportValidation.message(validationError)
+                return
+            }
+            exporting = true
+            scope.launch {
+                try {
+                    val bytes = ExportActions.sealEncrypted(vaultRepository.requireHandle(), passphrase) {
+                        SensitiveActionAuth.authenticate(
+                            activity,
+                            title = "Confirm it's you",
+                            subtitle = "Required to export your accounts",
+                        )
+                    }
+                    if (bytes == null) {
+                        errorText = ExportActions.NOT_CONFIRMED_MESSAGE
+                        return@launch
+                    }
+                    pendingExport.hold(bytes)
+                    val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+                    // The derivation above takes a while, and the user may have left the
+                    // app during it. The launcher then refuses to open a picker (and to
+                    // suspend auto-lock for one) — see [OwnPickerLauncher].
+                    val launch = saveLauncher.launch("ferrum-backup-$stamp.ferrumvault")
+                    if (launch != PickerLaunch.LAUNCHED) {
+                        pendingExport.wipe()
+                        errorText = launch.failureMessage
+                    }
+                } catch (e: FfiVaultException) {
+                    errorText = FfiErrorMessages.forVaultError(e)
+                } finally {
+                    exporting = false
                 }
             }
-            !authorized -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = FerrumColors.Accent)
+        }
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = FerrumColors.TextPrimary,
+                    )
                 }
+                Text(text = "Export backup", color = FerrumColors.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             }
-            else -> {
-                val entryCount = remember {
-                    if (vaultRepository.isOpen()) vaultRepository.requireHandle().listEntries().size else 0
-                }
 
-                var passphrase by remember { mutableStateOf("") }
-                var confirmation by remember { mutableStateOf("") }
-                var errorText by remember { mutableStateOf<String?>(null) }
-                var exporting by remember { mutableStateOf(false) }
-                // The sealed export, held only for the save picker's round trip and wiped on
-                // every path that doesn't write it — see [PendingExportBytes].
-                val pendingExport = remember { PendingExportBytes() }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .weight(1f)
+                    .padding(horizontal = 20.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    text = "One encrypted file with all $entryCount " +
+                        (if (entryCount == 1) "account" else "accounts") + ". " +
+                        "Only your passphrase can open it.",
+                    color = FerrumColors.TextSecondary,
+                    fontSize = 15.sp,
+                )
 
-                // One of the app's own pickers — see [rememberOwnPickerLauncher]: auto-lock is
-                // held off while the user chooses where to save. If the vault locks before the
-                // picker's result arrives, the launcher drops the result and nothing is written.
-                val saveLauncher = rememberOwnPickerLauncher(
-                    ActivityResultContracts.CreateDocument("application/octet-stream"),
-                    ownPickerAutoLock,
-                    onResultDropped = { pendingExport.wipe() },
-                ) { uri: Uri? ->
-                    val bytes = pendingExport.take()
-                    if (uri == null || bytes == null) {
-                        bytes?.fill(0)
-                        return@rememberOwnPickerLauncher
-                    }
-                    val written = ExportFileWriter.write(context.contentResolver, uri, bytes)
-                    bytes.fill(0)
-                    if (written) {
-                        // FR-EX-2: "last backed up" is only ever moved by a file that was really
-                        // written — it is what hides the backup reminder.
-                        settingsRepository.setLastExportTimestamp(System.currentTimeMillis() / 1000L)
-                        onExported()
-                    } else {
-                        errorText = ExportFileWriter.WRITE_FAILED_MESSAGE
-                    }
-                }
+                Spacer(modifier = Modifier.height(20.dp))
+                SectionLabel("PASSPHRASE")
+                OutlinedTextField(
+                    value = passphrase,
+                    onValueChange = { passphrase = it; errorText = null },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = passphraseFieldColors(isValidLength = passphrase.length >= ExportValidation.MIN_PASSPHRASE_LENGTH),
+                )
 
-                val strength = remember(passphrase) { passphraseStrength(passphrase) }
+                Spacer(modifier = Modifier.height(10.dp))
+                StrengthMeter(strength = strength)
+                Text(
+                    text = ExportValidation.strengthLabel(strength, passphrase.length),
+                    color = strengthColor(strength),
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
 
-                fun startExport() {
-                    errorText = null
-                    val validationError = ExportValidation.validate(passphrase, confirmation)
-                    if (validationError != null) {
-                        errorText = ExportValidation.message(validationError)
-                        return
-                    }
-                    exporting = true
-                    scope.launch {
-                        try {
-                            val bytes = withContext(Dispatchers.IO) {
-                                vaultRepository.requireHandle().exportToPassphrase(passphrase)
-                            }
-                            pendingExport.hold(bytes)
-                            val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-                            // The derivation above takes a while, and the user may have left the
-                            // app during it. The launcher then refuses to open a picker (and to
-                            // suspend auto-lock for one) — see [OwnPickerLauncher].
-                            val launch = saveLauncher.launch("ferrum-backup-$stamp.ferrumvault")
-                            if (launch != PickerLaunch.LAUNCHED) {
-                                pendingExport.wipe()
-                                errorText = launch.failureMessage
-                            }
-                        } catch (e: FfiVaultException) {
-                            errorText = FfiErrorMessages.forVaultError(e)
-                        } finally {
-                            exporting = false
-                        }
-                    }
-                }
+                Spacer(modifier = Modifier.height(20.dp))
+                SectionLabel("REPEAT PASSPHRASE")
+                OutlinedTextField(
+                    value = confirmation,
+                    onValueChange = { confirmation = it; errorText = null },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = FerrumColors.Accent,
+                        unfocusedBorderColor = FerrumColors.Border,
+                        focusedTextColor = FerrumColors.TextPrimary,
+                        unfocusedTextColor = FerrumColors.TextPrimary,
+                    ),
+                )
 
-                Column(modifier = Modifier.fillMaxSize()) {
+                val passphrasesMatch = passphrase.isNotEmpty() && passphrase == confirmation
+                if (passphrasesMatch) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
+                        modifier = Modifier.padding(top = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        IconButton(onClick = onBack) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Back",
-                                tint = FerrumColors.TextPrimary,
-                            )
-                        }
-                        Text(text = "Export backup", color = FerrumColors.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .weight(1f)
-                            .padding(horizontal = 20.dp)
-                            .verticalScroll(rememberScrollState()),
-                    ) {
-                        Text(
-                            text = "One encrypted file with all $entryCount " +
-                                (if (entryCount == 1) "account" else "accounts") + ". " +
-                                "Only your passphrase can open it.",
-                            color = FerrumColors.TextSecondary,
-                            fontSize = 15.sp,
+                        androidx.compose.foundation.Image(
+                            painter = painterResource(R.drawable.ic_checkmark),
+                            contentDescription = null,
+                            colorFilter = FerrumIconTint.onSurface,
                         )
-
-                        Spacer(modifier = Modifier.height(20.dp))
-                        SectionLabel("PASSPHRASE")
-                        OutlinedTextField(
-                            value = passphrase,
-                            onValueChange = { passphrase = it; errorText = null },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = passphraseFieldColors(isValidLength = passphrase.length >= ExportValidation.MIN_PASSPHRASE_LENGTH),
-                        )
-
-                        Spacer(modifier = Modifier.height(10.dp))
-                        StrengthMeter(strength = strength)
-                        Text(
-                            text = ExportValidation.strengthLabel(strength, passphrase.length),
-                            color = strengthColor(strength),
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(top = 6.dp),
-                        )
-
-                        Spacer(modifier = Modifier.height(20.dp))
-                        SectionLabel("REPEAT PASSPHRASE")
-                        OutlinedTextField(
-                            value = confirmation,
-                            onValueChange = { confirmation = it; errorText = null },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = FerrumColors.Accent,
-                                unfocusedBorderColor = FerrumColors.Border,
-                                focusedTextColor = FerrumColors.TextPrimary,
-                                unfocusedTextColor = FerrumColors.TextPrimary,
-                            ),
-                        )
-
-                        val passphrasesMatch = passphrase.isNotEmpty() && passphrase == confirmation
-                        if (passphrasesMatch) {
-                            Row(
-                                modifier = Modifier.padding(top = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                androidx.compose.foundation.Image(
-                                    painter = painterResource(R.drawable.ic_checkmark),
-                                    contentDescription = null,
-                                    colorFilter = FerrumIconTint.onSurface,
-                                )
-                                Spacer(modifier = Modifier.size(6.dp))
-                                Text(text = "Passphrases match", color = FerrumColors.Accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-
-                        if (errorText != null) {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text(text = errorText ?: "", color = FerrumColors.Danger, fontSize = 13.sp)
-                        }
-
-                        Spacer(modifier = Modifier.height(20.dp))
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(FerrumColors.AmberSurface)
-                                .padding(16.dp),
-                        ) {
-                            Text(
-                                text = com.ferrumsec.authenticator.ExportWarnings.ENCRYPTED_EXPORT_WARNING,
-                                color = FerrumColors.AmberText,
-                                fontSize = 14.sp,
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(20.dp))
-                        MetadataRow(label = "Format", value = ".ferrumvault")
-                        MetadataRow(label = "Encryption", value = "Argon2id, XChaCha20-Poly1305")
-
-                        Spacer(modifier = Modifier.height(24.dp))
-                        Button(
-                            onClick = { startExport() },
-                            enabled = !exporting,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = FerrumColors.Accent,
-                                contentColor = FerrumColors.AccentOnDark,
-                            ),
-                        ) {
-                            if (exporting) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    color = FerrumColors.AccentOnDark,
-                                    strokeWidth = 2.dp,
-                                )
-                            } else {
-                                Text(text = "Export encrypted file", fontWeight = FontWeight.Bold)
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(20.dp))
-                        Text(
-                            text = "Plain-text export",
-                            color = FerrumColors.TextSecondary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(onClick = onPlaintextExport)
-                                .padding(vertical = 8.dp),
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text(text = "Passphrases match", color = FerrumColors.Accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
+
+                if (errorText != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(text = errorText ?: "", color = FerrumColors.Danger, fontSize = 13.sp)
+                }
+
+                Spacer(modifier = Modifier.height(20.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(FerrumColors.AmberSurface)
+                        .padding(16.dp),
+                ) {
+                    Text(
+                        text = com.ferrumsec.authenticator.ExportWarnings.ENCRYPTED_EXPORT_WARNING,
+                        color = FerrumColors.AmberText,
+                        fontSize = 14.sp,
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(20.dp))
+                MetadataRow(label = "Format", value = ".ferrumvault")
+                MetadataRow(label = "Encryption", value = "Argon2id, XChaCha20-Poly1305")
+
+                Spacer(modifier = Modifier.height(24.dp))
+                Button(
+                    onClick = { startExport() },
+                    enabled = !exporting,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = FerrumColors.Accent,
+                        contentColor = FerrumColors.AccentOnDark,
+                    ),
+                ) {
+                    if (exporting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            color = FerrumColors.AccentOnDark,
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Text(text = "Export encrypted file", fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(20.dp))
+                Text(
+                    text = "Plain-text export",
+                    color = FerrumColors.TextSecondary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onPlaintextExport)
+                        .padding(vertical = 8.dp),
+                )
+                Spacer(modifier = Modifier.height(16.dp))
             }
         }
     }
