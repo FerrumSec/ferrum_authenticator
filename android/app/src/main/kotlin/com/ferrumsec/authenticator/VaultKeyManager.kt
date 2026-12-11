@@ -3,6 +3,7 @@ package com.ferrumsec.authenticator
 import android.content.Context
 import android.util.Base64
 import androidx.fragment.app.FragmentActivity
+import java.io.File
 import java.security.SecureRandom
 
 /**
@@ -19,41 +20,84 @@ import java.security.SecureRandom
  *
  * This mirrors the iOS shell's ECIES vault-key-wrapping pattern (S2) — same idea
  * ("wrap a random symmetric key under a hardware key"), AES/GCM instead of ECIES.
+ *
+ * ## Creating a key is first-time setup, and only that
+ *
+ * Whether this is a first run is read off the device, not remembered: it is one when there is
+ * neither a wrapped key nor a vault file ([hasVaultOnDevice] is false). Only then does
+ * [getOrCreateVaultKey] create anything. In every other state it either unwraps what is there
+ * or reports, as a [VaultUnopenableException], that what is there can never be unwrapped — it
+ * does not paper over a missing piece by making a new one, because a new key cannot open an
+ * old vault and the only thing it would change is the error.
+ *
+ * [vaultFile] and [prefsName] are parameters so tests can use scratch ones.
  */
 class VaultKeyManager(
     context: Context,
     private val vaultKeyStore: VaultKeyStore,
+    private val vaultFile: File = VaultPaths.vaultFile(context),
+    prefsName: String = PREFS_NAME,
 ) {
 
     companion object {
-        private const val PREFS_NAME = "ferrum_vault_key_wrap"
+        internal const val PREFS_NAME = "ferrum_vault_key_wrap"
         private const val KEY_IV = "iv"
         private const val KEY_CIPHERTEXT = "ciphertext"
         private const val VAULT_KEY_BYTES = 32
     }
 
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
 
     /** Whether a vault key has already been wrapped and persisted (returning user vs. first run). */
     fun hasWrappedKey(): Boolean = prefs.contains(KEY_IV) && prefs.contains(KEY_CIPHERTEXT)
 
     /**
-     * Returns the 32-byte vault key for this session: generates + wraps a fresh one on the very
-     * first call (new vault, no file on disk yet), or unwraps the persisted one on every later
-     * call. Either path requires exactly one [VaultKeyStore] `BiometricPrompt` authentication.
+     * Whether there is a vault on this phone — anything that would have to be opened, or that
+     * can no longer be: a wrapped key, or a vault file. `false` is the definition of a first run.
+     */
+    fun hasVaultOnDevice(): Boolean = hasWrappedKey() || vaultFile.exists()
+
+    /**
+     * What can be said about this phone's vault without prompting: `null` if nothing is visibly
+     * wrong (including "there is no vault"), or why it can never be opened. See
+     * [UnlockFailures.diagnose] for the rule and [VaultKeyStore.vaultKeyFault] for the one check
+     * that needs the Keystore.
+     */
+    fun diagnose(): VaultUnopenable? {
+        val wrappedKeyExists = hasWrappedKey()
+        UnlockFailures.diagnose(
+            vaultFileExists = vaultFile.exists(),
+            wrappedKeyExists = wrappedKeyExists,
+            keystoreKeyExists = vaultKeyStore.hasVaultKey(),
+        )?.let { return it }
+        if (!wrappedKeyExists) return null
+        val iv = runCatching { Base64.decode(prefs.getString(KEY_IV, null), Base64.NO_WRAP) }.getOrNull() ?: return null
+        return vaultKeyStore.vaultKeyFault(iv)
+    }
+
+    /**
+     * Returns the 32-byte vault key for this session: generates + wraps a fresh one on a first
+     * run (nothing on this phone yet), or unwraps the persisted one on every later call. Either
+     * path requires exactly one [VaultKeyStore] `BiometricPrompt` authentication.
      *
      * The caller is responsible for handing the returned bytes to `VaultHandle`'s constructor and
      * then overwriting them (e.g. `ByteArray.fill(0)`) — this class never caches the plaintext key
      * itself beyond the single return value (I2/I5: nothing secret outlives the call that needs it).
+     *
+     * @throws VaultUnopenableException when there is a vault here that nothing can open — before
+     *   any prompt if that is already evident, or after a successful one if the unwrap itself
+     *   proves the Keystore key is not this vault's ([VaultUnopenable.KEY_MISMATCH]).
      */
     suspend fun getOrCreateVaultKey(
         activity: FragmentActivity,
         userRequestedPasscodeOnly: Boolean = false,
     ): ByteArray {
-        return if (hasWrappedKey()) {
-            unwrapExistingKey(activity, userRequestedPasscodeOnly)
-        } else {
-            wrapNewKey(activity)
+        return when {
+            hasWrappedKey() -> unwrapExistingKey(activity, userRequestedPasscodeOnly)
+            // A vault file with no wrapped key: there is nothing to unwrap, and a freshly made
+            // key would not open it.
+            vaultFile.exists() -> throw VaultUnopenableException(VaultUnopenable.KEY_MISSING)
+            else -> wrapNewKey(activity)
         }
     }
 
@@ -62,14 +106,24 @@ class VaultKeyManager(
         SecureRandom().nextBytes(keyBytes)
 
         val cipher = vaultKeyStore.unlockVaultKey(activity)
-        val wrapped = VaultKeyWrapping.wrap(cipher, keyBytes)
+        persist(VaultKeyWrapping.wrap(cipher, keyBytes))
 
+        return keyBytes
+    }
+
+    /**
+     * Stores the wrapped key — synchronously. The vault file is written with a key that exists
+     * nowhere else, so the wrapped copy has to be on disk *before* the vault can be: an
+     * asynchronous `apply()` here left a window in which a killed process kept the vault file
+     * and lost the only thing that opens it.
+     *
+     * `internal` so tests can put a vault "on the device" without a live `BiometricPrompt`.
+     */
+    internal fun persist(wrapped: VaultKeyWrapping.WrappedVaultKey) {
         prefs.edit()
             .putString(KEY_IV, Base64.encodeToString(wrapped.iv, Base64.NO_WRAP))
             .putString(KEY_CIPHERTEXT, Base64.encodeToString(wrapped.ciphertext, Base64.NO_WRAP))
-            .apply()
-
-        return keyBytes
+            .commit()
     }
 
     private suspend fun unwrapExistingKey(
@@ -80,7 +134,15 @@ class VaultKeyManager(
         val ciphertext = Base64.decode(prefs.getString(KEY_CIPHERTEXT, null), Base64.NO_WRAP)
 
         val cipher = vaultKeyStore.unwrapVaultKey(activity, iv, userRequestedPasscodeOnly)
-        return VaultKeyWrapping.unwrap(cipher, VaultKeyWrapping.WrappedVaultKey(iv, ciphertext))
+        return try {
+            VaultKeyWrapping.unwrap(cipher, VaultKeyWrapping.WrappedVaultKey(iv, ciphertext))
+        } catch (e: Exception) {
+            // The prompt succeeded; the unwrap did not. Only a failed authentication tag says
+            // "this is not the key that wrapped this blob" — everything else is rethrown as it
+            // came and stays an ordinary, retryable failure.
+            val permanent = UnlockFailures.afterAuthenticatedUnwrap(e) ?: throw e
+            throw VaultUnopenableException(permanent)
+        }
     }
 
     /**
@@ -92,8 +154,8 @@ class VaultKeyManager(
         vaultKeyStore.wipeVaultKey()
     }
 
-    /** Deletes the persisted wrapped key (e.g. a future "reset app" flow) — not used by S3's UI. */
+    /** Deletes the persisted wrapped key — part of erasing a vault that can no longer be opened. */
     fun deleteWrappedKey() {
-        prefs.edit().clear().apply()
+        prefs.edit().clear().commit()
     }
 }

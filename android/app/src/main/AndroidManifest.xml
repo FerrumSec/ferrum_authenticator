@@ -6,9 +6,15 @@
     manifest (android/app/build/intermediates/merged_manifests/.../AndroidManifest.xml) after any
     dependency change, not just this file.
 
-    I5/android-platform-security: allowBackup is false so a future vault file/keystore entry never
-    rides Auto Backup (D7/T-09). Nothing here yet stores a vault, but this is the right default to
-    start from rather than retrofit later.
+    I5/android-platform-security, D7/T-09: nothing of this app's ever leaves the phone in an OS
+    backup or a phone-to-phone transfer. Three attributes say so, because no one of them covers
+    every Android version this app runs on:
+      - allowBackup="false": no cloud backup; on Android 11 also no device transfer.
+      - dataExtractionRules (Android 12+): excludes every storage domain from both cloud backup
+        and device-to-device transfer. allowBackup="false" does not stop the transfer there.
+      - fullBackupContent (Android 11): the same exclusions in the older format.
+    A transferred vault file and wrapped key would be worse than useless on the new phone: the
+    Keystore key that unwraps them never leaves the old one, so they could never be opened.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
@@ -24,6 +30,8 @@
 
     <application
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:label="Ferrum Authenticator"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"

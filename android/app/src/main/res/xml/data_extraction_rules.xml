@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Android 12+ (API 31 and up): what may leave this app in a cloud backup or a phone-to-phone
+    transfer. Nothing may. (D7 / T-09: seeds never ride OS backups; export is the only way to
+    move a vault.)
+
+    `android:allowBackup="false"` alone is not enough here: for apps targeting API 31+ it turns
+    off cloud backup but NOT device-to-device transfer, which would copy the vault file and the
+    wrapped vault key to a phone that can never open them — the Keystore key they depend on
+    never leaves the phone it was created on. Every storage domain is excluded for both
+    mechanisms, so no file of this app's is ever a candidate.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+        <exclude domain="device_root" path="." />
+        <exclude domain="device_file" path="." />
+        <exclude domain="device_database" path="." />
+        <exclude domain="device_sharedpref" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+        <exclude domain="device_root" path="." />
+        <exclude domain="device_file" path="." />
+        <exclude domain="device_database" path="." />
+        <exclude domain="device_sharedpref" path="." />
+    </device-transfer>
+</data-extraction-rules>

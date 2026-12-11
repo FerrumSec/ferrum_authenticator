@@ -40,9 +40,9 @@ val ClipboardClearOptions = listOf(
  * explicitly-named `setX(value)` mutator functions below ("platform declaration clash", a compile
  * error, not a style choice).
  */
-class SettingsRepository(context: Context) {
+class SettingsRepository(context: Context, prefsName: String = PREFS_NAME) {
 
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
 
     private var _autoLockTiming: AutoLockTiming by mutableStateOf(
         runCatching { AutoLockTiming.valueOf(prefs.getString(KEY_AUTO_LOCK, null) ?: "") }
@@ -115,8 +115,20 @@ class SettingsRepository(context: Context) {
         prefs.edit().putLong(KEY_LAST_BANNER_DISMISSED, value).apply()
     }
 
+    /**
+     * Forgets when a backup was last exported and when its reminder was last dismissed. Both
+     * are facts about one particular vault; when that vault is erased, "backed up on …" would be
+     * a false statement about whatever replaces it (FR-EX-2). Preferences proper — lock timing,
+     * appearance, clipboard — are the user's, not the vault's, and stay.
+     */
+    fun clearBackupHistory() {
+        _lastExportTimestamp = null
+        _lastBannerDismissedTimestamp = null
+        prefs.edit().remove(KEY_LAST_EXPORT).remove(KEY_LAST_BANNER_DISMISSED).apply()
+    }
+
     companion object {
-        private const val PREFS_NAME = "ferrum_settings_prefs"
+        internal const val PREFS_NAME = "ferrum_settings_prefs"
         private const val KEY_AUTO_LOCK = "auto_lock_timing"
         private const val KEY_HIDE_CODES = "hide_codes_until_tapped"
         private const val KEY_CLIPBOARD_SECONDS = "clipboard_clear_seconds"

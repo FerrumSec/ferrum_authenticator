@@ -12,6 +12,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import uniffi.ferrum_ffi.FfiEntryDraft
+import uniffi.ferrum_ffi.FfiVaultException
 
 /**
  * What a screen is handed so it can open one of the app's own system pickers without the default
@@ -50,26 +51,33 @@ interface OwnPickerAutoLock {
  * screen the user was on when they left.
  *
  * The primary constructor takes its collaborators so tests can point a ViewModel at a scratch
- * vault file, a scratch preferences file and a fake clock; the app itself only ever uses the
- * `(Application)` one, which is also the one `by viewModels()` finds.
+ * vault file, scratch preferences files, scratch Keystore aliases and a fake clock; the app
+ * itself only ever uses the `(Application)` one, which is also the one `by viewModels()` finds.
  */
 class AppViewModel internal constructor(
     application: Application,
     val vaultRepository: VaultRepository,
     private val appPrefs: SharedPreferences,
     private val autoLockPolicy: AutoLockPolicy,
+    val vaultKeyStore: VaultKeyStore,
+    val vaultKeyManager: VaultKeyManager,
+    val settingsRepository: SettingsRepository,
 ) : AndroidViewModel(application), DefaultLifecycleObserver {
 
     constructor(application: Application) : this(
         application,
+        VaultKeyStore(application),
+    )
+
+    private constructor(application: Application, vaultKeyStore: VaultKeyStore) : this(
+        application,
         VaultRepository(application),
         application.getSharedPreferences(APP_PREFS_NAME, Context.MODE_PRIVATE),
         AutoLockPolicy(),
+        vaultKeyStore,
+        VaultKeyManager(application, vaultKeyStore),
+        SettingsRepository(application),
     )
-
-    val vaultKeyStore = VaultKeyStore(application)
-    val vaultKeyManager = VaultKeyManager(application, vaultKeyStore)
-    val settingsRepository = SettingsRepository(application)
 
     /**
      * The draft a Confirm-entry screen is showing. Holds `secretBase32`, so it is dropped on
@@ -144,13 +152,56 @@ class AppViewModel internal constructor(
     private var onboardingComplete by mutableStateOf(appPrefs.getBoolean(KEY_ONBOARDING_COMPLETE, false))
 
     /**
+     * Whether there is a vault on this phone — [VaultKeyManager.hasVaultOnDevice], observed.
+     * The files it is read from are not observable, so this is the reading as of the last
+     * moment it could have changed: construction, every unlock attempt, every lock and the
+     * erase, all of which go through this class. While the vault is open its value is moot.
+     */
+    private var vaultOnDevice by mutableStateOf(vaultKeyManager.hasVaultOnDevice())
+
+    private fun refreshVaultOnDevice() {
+        vaultOnDevice = vaultKeyManager.hasVaultOnDevice()
+    }
+
+    /**
      * I8/FR-LK-1/FR-LK-3: `true` whenever nothing unlocked may be visible. Derived, on every
      * read, from the two facts it depends on — see [LockState] — and both are Compose snapshot
      * state, so `FerrumApp` recomposes the moment either changes. There is deliberately no
      * setter and no stored flag: nothing can leave this `false` over a closed vault.
      */
     val isLocked: Boolean
-        get() = LockState.isLocked(onboardingComplete, vaultRepository.isOpen())
+        get() = LockState.isLocked(vaultOnDevice, vaultRepository.isOpen())
+
+    /** Where a newly built unlocked UI starts — see [LockState.entryScreen]. */
+    val entryScreen: LockState.EntryScreen
+        get() = LockState.entryScreen(onboardingComplete, vaultRepository.isOpen())
+
+    /**
+     * Non-null when the vault on this phone can never be opened on it — see [VaultUnopenable].
+     * The Lock screen then explains instead of prompting, and offers [eraseUnopenableVault].
+     * Set only from a fact: what [diagnoseVault] can see without asking, or what an unlock
+     * attempt proved after the user authenticated. A failed or cancelled authentication never
+     * sets it.
+     */
+    var vaultUnopenable by mutableStateOf<VaultUnopenable?>(null)
+        private set
+
+    /**
+     * Looks, without prompting, at whether the vault on this phone can still be opened, and
+     * records the answer in [vaultUnopenable]. Called when the ViewModel is created and by the
+     * Lock screen before every prompt — the answer can change while the app is in the
+     * background (the screen lock was removed in Settings).
+     *
+     * A [VaultUnopenable.KEY_MISMATCH] already proved by an authenticated attempt is kept: it
+     * cannot be seen from here, and forgetting it would only send the user through the same
+     * prompt to the same result.
+     */
+    fun diagnoseVault(): VaultUnopenable? {
+        refreshVaultOnDevice()
+        val visible = if (isLocked) vaultKeyManager.diagnose() else null
+        vaultUnopenable = visible ?: vaultUnopenable.takeIf { isLocked && it == VaultUnopenable.KEY_MISMATCH }
+        return vaultUnopenable
+    }
 
     /**
      * The current unlocked stretch of UI — see [UiSession]. Replaced each time the Lock screen is
@@ -169,6 +220,8 @@ class AppViewModel internal constructor(
 
     init {
         ProcessLifecycleOwner.get().lifecycle.addObserver(this)
+        // So that the very first frame of the Lock screen is the right one.
+        diagnoseVault()
     }
 
     // The policy is consulted on every background/foreground pair, open vault or not: it keeps
@@ -219,11 +272,38 @@ class AppViewModel internal constructor(
      * outlives this call (I2/I5).
      */
     suspend fun unlockVault(activity: FragmentActivity, userRequestedPasscodeOnly: Boolean = false) {
-        val keyBytes = vaultKeyManager.getOrCreateVaultKey(activity, userRequestedPasscodeOnly)
         try {
-            openVault(keyBytes)
+            val keyBytes = vaultKeyManager.getOrCreateVaultKey(activity, userRequestedPasscodeOnly)
+            try {
+                openAfterAuthentication(keyBytes)
+            } finally {
+                keyBytes.fill(0)
+            }
+        } catch (e: VaultUnopenableException) {
+            vaultUnopenable = e.reason
+            throw e
         } finally {
-            keyBytes.fill(0)
+            // First-time setup has just put a wrapped key on the device, or not; either way
+            // what is there now is what "locked" is derived from.
+            refreshVaultOnDevice()
+        }
+    }
+
+    /**
+     * Opens the vault with a key the user has just authenticated to release. If the core says
+     * that key will never open this file ([UnlockFailures.afterOpeningWith]) the failure is
+     * rethrown as a [VaultUnopenableException] and recorded in [vaultUnopenable]; any other
+     * failure is rethrown as it came and stays "try again".
+     *
+     * `internal` so the classification can be tested with real vault files and no prompt.
+     */
+    internal fun openAfterAuthentication(vaultKey: ByteArray) {
+        try {
+            openVault(vaultKey)
+        } catch (e: FfiVaultException) {
+            val permanent = UnlockFailures.afterOpeningWith(e) ?: throw e
+            vaultUnopenable = permanent
+            throw VaultUnopenableException(permanent)
         }
     }
 
@@ -239,6 +319,7 @@ class AppViewModel internal constructor(
     internal fun openVault(vaultKey: ByteArray) {
         val passingTheLockScreen = isLocked
         vaultRepository.open(vaultKey)
+        vaultUnopenable = null
         if (passingTheLockScreen) {
             uiSession.close()
             uiSession = UiSession()
@@ -253,19 +334,56 @@ class AppViewModel internal constructor(
      * - [lastImportOutcome] — its skipped-record and bad-line descriptions are text taken from
      *   the imported file, and have no business sitting in memory behind the Lock screen;
      * - the [UiSession]'s ViewModels, if this lock ends the session (i.e. the app is now locked,
-     *   and the Lock screen is replacing the session's UI). Not when the vault is closed
-     *   mid-onboarding: the app isn't locked then, the onboarding screens stay up, and their
-     *   navigation state lives in that store. A fresh session object is still only created by
-     *   the unlock that passes the Lock screen ([openVault]).
+     *   and the Lock screen is replacing the session's UI). Not when there is no vault on the
+     *   phone at all — the first steps of onboarding: the app isn't locked then, those screens
+     *   stay up, and their navigation state lives in that store. A fresh session object is
+     *   still only created by the unlock that passes the Lock screen ([openVault]).
      */
     fun lockVault() {
         vaultRepository.close()
         vaultKeyManager.wipeSession()
         pendingDraft = null
         lastImportOutcome = null
+        // The session that just ended may have written the vault file for the first time.
+        refreshVaultOnDevice()
         if (isLocked) {
             uiSession.close()
         }
+    }
+
+    /**
+     * The way out of a vault that can no longer be opened ([vaultUnopenable]): removes every
+     * trace of it from this phone and returns the app to a first run, from where a backup can
+     * be imported once the app is set up again.
+     *
+     * Removed: the vault file (and the core's temporary file beside it), the wrapped vault key,
+     * both Keystore keys and the enrolment detector's state, the record of when that vault was
+     * last backed up, and the "onboarding complete" flag. Kept: the user's settings (lock
+     * timing, appearance, clipboard), and of course anything outside the app — an exported
+     * backup file is not touched.
+     *
+     * Does nothing, and returns `false`, unless the vault has been found unopenable. That guard
+     * is the whole safety property: no other path in the app deletes a vault, and this one
+     * cannot be reached for a vault that an authentication could still open.
+     */
+    fun eraseUnopenableVault(): Boolean {
+        if (vaultUnopenable == null) return false
+
+        lockVault()
+        vaultRepository.deleteVaultFile()
+        vaultKeyManager.deleteWrappedKey()
+        vaultKeyStore.deleteVaultKey()
+        vaultKeyStore.deleteDetectionKey()
+        settingsRepository.clearBackupHistory()
+        onboardingComplete = false
+        appPrefs.edit().remove(KEY_ONBOARDING_COMPLETE).commit()
+
+        lastAddedEntryId = null
+        vaultUnopenable = null
+        uiSession.close()
+        uiSession = UiSession()
+        refreshVaultOnDevice()
+        return true
     }
 
     companion object {

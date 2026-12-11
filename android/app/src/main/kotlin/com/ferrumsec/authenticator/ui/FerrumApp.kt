@@ -22,6 +22,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.ferrumsec.authenticator.AppViewModel
 import com.ferrumsec.authenticator.FfiErrorMessages
+import com.ferrumsec.authenticator.LockState
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
 import com.ferrumsec.authenticator.ui.theme.FerrumTheme
 import kotlinx.coroutines.Dispatchers
@@ -131,9 +132,15 @@ private fun UnlockedApp(activity: FragmentActivity, viewModel: AppViewModel) {
 
     // Decided once per session, not re-read on every recomposition: the session that runs
     // onboarding goes on to show the code list, and changing a live NavHost's start destination
-    // makes it throw away its back stack and start over.
+    // makes it throw away its back stack and start over. Which screen that is — all of
+    // onboarding on a first run, its last step if it was left after the app lock was set up,
+    // the code list otherwise — is [LockState.entryScreen]'s rule.
     val startDestination = remember {
-        if (viewModel.isOnboardingComplete()) Routes.CODE_LIST else Routes.ONBOARDING_1
+        when (viewModel.entryScreen) {
+            LockState.EntryScreen.ONBOARDING -> Routes.ONBOARDING_1
+            LockState.EntryScreen.ONBOARDING_BACKUP_STEP -> Routes.ONBOARDING_3
+            LockState.EntryScreen.CODE_LIST -> Routes.CODE_LIST
+        }
     }
 
     // FR-AC-7: a link opened from another app is *held* by AppViewModel and handed over here —
@@ -181,11 +188,10 @@ private fun UnlockedApp(activity: FragmentActivity, viewModel: AppViewModel) {
             OnboardingStep3(
                 onContinue = {
                     viewModel.setOnboardingComplete()
-                    // Normally the vault is still open from step 2 and this goes straight
-                    // to the code list. If the app was backgrounded on this step, auto-lock
-                    // has closed it: completing onboarding then makes the app *locked*
-                    // (LockState), the Lock screen replaces this whole graph, and the
-                    // code list is where the next session starts once it is passed.
+                    // The vault is open here: step 2 opened it, and had the app been
+                    // backgrounded since, the Lock screen would have replaced this graph and
+                    // the unlock after it would have resumed onboarding on this very step
+                    // (LockState.entryScreen). The check stays as a guard, not a branch.
                     if (!viewModel.isLocked) {
                         navController.navigateToCodeList()
                     }

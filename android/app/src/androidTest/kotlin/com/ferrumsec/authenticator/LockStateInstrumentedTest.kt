@@ -1,18 +1,12 @@
 package com.ferrumsec.authenticator
 
-import android.app.Application
-import android.content.Context
 import android.os.Bundle
 import android.os.Parcel
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
-import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import com.ferrumsec.authenticator.ui.SessionSavedState
-import java.io.File
-import java.security.SecureRandom
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,7 +15,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.ferrum_ffi.FfiAlgorithm
@@ -30,15 +23,21 @@ import uniffi.ferrum_ffi.FfiOtpType
 import uniffi.ferrum_ffi.validateManualEntry
 
 /**
- * I8, FR-LK-1: "locked" is derived from two facts — onboarding complete, vault not open — and is
- * therefore true from the first moment of any new `AppViewModel`, with nothing having to set it.
+ * I8, FR-LK-1: "locked" is derived from two facts — there is a vault on this phone, and it is
+ * not open — and is therefore true from the first moment of any new `AppViewModel`, with nothing
+ * having to set it.
  *
  * The bug these guard against (confirmed on a Samsung A51): unlock, Home, the process is killed,
  * reopen from Recents — and the app showed an empty "No accounts yet" code list instead of the
  * Lock screen. A stored `isLocked = false` in a brand-new `AppViewModel` sat under a navigation
- * back stack the system had restored. The tests below drive real `AppViewModel`s (real native
- * vault handle, real `SharedPreferences`), pointed at a scratch vault file and a scratch
- * preferences file so they never touch the app's own vault or onboarding flag.
+ * back stack the system had restored.
+ *
+ * "A vault on this phone" is read off the device (a wrapped key or a vault file), not off the
+ * onboarding flag; the second group of tests pins the cases where those two disagree.
+ *
+ * Everything runs against real `AppViewModel`s over a [ScratchVault] — real native vault
+ * handle, real preference files, real Keystore — never the app's own vault, preferences or
+ * Keystore aliases.
  *
  * What is *not* covered here is the Compose half — that `FerrumApp` composes the Lock screen in
  * place of the navigation host when `isLocked` is true. That needs a UI test harness this
@@ -47,79 +46,54 @@ import uniffi.ferrum_ffi.validateManualEntry
 @RunWith(AndroidJUnit4::class)
 class LockStateInstrumentedTest {
 
-    private val app: Application = ApplicationProvider.getApplicationContext()
-    private val prefsName = "ferrum_lockstate_test_prefs"
-    private val vaultFile = File(app.cacheDir, "lockstate-test.ferrumvault")
-    private val vaultKey = ByteArray(32).also { SecureRandom().nextBytes(it) }
-    private val created = mutableListOf<AppViewModel>()
-    private var clock = 0L
-    private lateinit var originalAutoLockTiming: AutoLockTiming
-
-    @Before
-    fun setUp() {
-        vaultFile.delete()
-        prefs().edit().clear().commit()
-        originalAutoLockTiming = SettingsRepository(app).autoLockTiming
-    }
+    private val scratch = ScratchVault("lockstate")
+    private val vaultKey get() = scratch.vaultKey
 
     @After
-    fun tearDown() {
-        onMain {
-            created.forEach { viewModel ->
-                viewModel.lockVault()
-                ProcessLifecycleOwner.get().lifecycle.removeObserver(viewModel)
-            }
-        }
-        SettingsRepository(app).setAutoLockTiming(originalAutoLockTiming)
-        vaultFile.delete()
-        app.deleteSharedPreferences(prefsName)
-    }
+    fun tearDown() = scratch.tearDown()
 
-    private fun prefs() = app.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+    private fun onMain(block: () -> Unit) = scratch.onMain(block)
 
-    private fun onMain(block: () -> Unit) {
-        InstrumentationRegistry.getInstrumentation().runOnMainSync(block)
-    }
+    /** A first run: nothing on the device, onboarding not done. */
+    private fun firstRunViewModel(): AppViewModel = scratch.newViewModel()
 
-    /**
-     * A new `AppViewModel` over this test's scratch vault/prefs — what a new process, or an
-     * Activity re-created without its retained ViewModel, gets. Built on the main thread, as
-     * `by viewModels()` would (it registers on `ProcessLifecycleOwner`).
-     */
-    private fun newViewModel(): AppViewModel {
-        lateinit var viewModel: AppViewModel
-        onMain {
-            viewModel = AppViewModel(
-                application = app,
-                vaultRepository = VaultRepository(vaultFile),
-                appPrefs = prefs(),
-                autoLockPolicy = AutoLockPolicy(now = { clock }),
-            )
-        }
-        created += viewModel
-        return viewModel
-    }
+    /** Onboarding done and a vault set up on the device; the app has just been started. */
+    private fun returningViewModel(): AppViewModel = scratch.returningUserViewModel()
 
-    private fun onboardedViewModel(): AppViewModel {
-        prefs().edit().putBoolean(AppViewModel.KEY_ONBOARDING_COMPLETE, true).commit()
-        return newViewModel()
+    /** What onboarding's app-lock step does, minus the prompt: a wrapped key appears, the vault opens. */
+    private fun AppViewModel.completeAppLockStep() {
+        scratch.plantWrappedKeyUnder(scratch.plantKeystoreKey())
+        onMain { openVault(vaultKey) }
     }
 
     // --- The rule itself --------------------------------------------------------------------
 
     @Test
-    fun lockedMeans_onboardingComplete_andVaultNotOpen_andNothingElse() {
-        assertTrue(LockState.isLocked(onboardingComplete = true, vaultOpen = false))
-        assertFalse(LockState.isLocked(onboardingComplete = true, vaultOpen = true))
-        assertFalse(LockState.isLocked(onboardingComplete = false, vaultOpen = false))
-        assertFalse(LockState.isLocked(onboardingComplete = false, vaultOpen = true))
+    fun lockedMeans_aVaultOnThisPhone_thatIsNotOpen_andNothingElse() {
+        assertTrue(LockState.isLocked(vaultOnDevice = true, vaultOpen = false))
+        assertFalse(LockState.isLocked(vaultOnDevice = true, vaultOpen = true))
+        assertFalse(LockState.isLocked(vaultOnDevice = false, vaultOpen = false))
+        assertFalse(LockState.isLocked(vaultOnDevice = false, vaultOpen = true))
+    }
+
+    @Test
+    fun theUnlockedUiStarts_whereTheVaultAndTheFlagSayItShould() {
+        // A closed vault while not locked means there is no vault: a first run, flag or no flag.
+        assertEquals(LockState.EntryScreen.ONBOARDING, LockState.entryScreen(onboardingComplete = false, vaultOpen = false))
+        assertEquals(LockState.EntryScreen.ONBOARDING, LockState.entryScreen(onboardingComplete = true, vaultOpen = false))
+        assertEquals(LockState.EntryScreen.CODE_LIST, LockState.entryScreen(onboardingComplete = true, vaultOpen = true))
+        assertEquals(
+            "onboarding left after the app-lock step resumes at the step still unseen",
+            LockState.EntryScreen.ONBOARDING_BACKUP_STEP,
+            LockState.entryScreen(onboardingComplete = false, vaultOpen = true),
+        )
     }
 
     // --- From the first moment of a new ViewModel ---------------------------------------------
 
     @Test
-    fun aBrandNewViewModel_afterOnboarding_isLocked_beforeAnythingHasRun() {
-        val viewModel = onboardedViewModel()
+    fun aBrandNewViewModel_overAnExistingVault_isLocked_beforeAnythingHasRun() {
+        val viewModel = returningViewModel()
 
         assertTrue(
             "a new AppViewModel has a closed vault, so it must be locked without anything " +
@@ -127,21 +101,23 @@ class LockStateInstrumentedTest {
             viewModel.isLocked,
         )
         assertFalse(viewModel.vaultRepository.isOpen())
+        assertNull("and an intact vault is not reported as anything else", viewModel.vaultUnopenable)
     }
 
     @Test
-    fun aBrandNewViewModel_beforeOnboarding_isNotLocked_soOnboardingCanBeShown() {
-        val viewModel = newViewModel()
+    fun aBrandNewViewModel_onAFirstRun_isNotLocked_soOnboardingCanBeShown() {
+        val viewModel = firstRunViewModel()
 
         assertFalse(viewModel.isOnboardingComplete())
-        assertFalse("there is nothing to lock away before onboarding", viewModel.isLocked)
+        assertFalse("there is nothing to lock away before there is a vault", viewModel.isLocked)
+        assertEquals(LockState.EntryScreen.ONBOARDING, viewModel.entryScreen)
     }
 
     @Test
     fun freshViewModel_plusStateRestoredFromAnUnlockedSession_isLocked_andRestoresNoneOfIt() {
-        // "Process 1": onboarded, unlocked, somewhere deep in the app. Its UI state is saved
+        // "Process 1": set up, unlocked, somewhere deep in the app. Its UI state is saved
         // under its session, exactly as UnlockedSessionHost saves it.
-        val before = onboardedViewModel()
+        val before = returningViewModel()
         onMain { before.openVault(vaultKey) }
         assertFalse(before.isLocked)
         val savedByOldProcess = SessionSavedState.wrap(
@@ -152,7 +128,7 @@ class LockStateInstrumentedTest {
         // The process dies. Nothing calls lockVault(); the old ViewModel is simply gone.
         // "Process 2": the system re-creates the Activity with that saved state and a brand-new
         // AppViewModel (same preferences on disk, same vault file).
-        val after = newViewModel()
+        val after = scratch.newViewModel()
 
         assertTrue(
             "fresh ViewModel + restored state must be LOCKED: the restored state says nothing " +
@@ -172,6 +148,7 @@ class LockStateInstrumentedTest {
         // And not after unlocking either: passing the Lock screen starts from the code list.
         onMain { after.openVault(vaultKey) }
         assertFalse(after.isLocked)
+        assertEquals(LockState.EntryScreen.CODE_LIST, after.entryScreen)
         assertNull(
             "state saved by the old session must not be restored after the unlock either — " +
                 "no resurrecting a restored deep destination",
@@ -179,15 +156,58 @@ class LockStateInstrumentedTest {
         )
     }
 
+    // --- First run is decided from the device, not from the flag ------------------------------------
+
+    @Test
+    fun theOnboardingFlagAlone_onAPhoneWithNoVault_isStillAFirstRun() {
+        // The app's preferences reached this phone without its vault (a restore, say). The flag
+        // used to send this straight to the Lock screen and then to an empty code list, with
+        // no word that codes do not transfer.
+        scratch.setOnboardingFlag(true)
+        val viewModel = scratch.newViewModel()
+
+        assertTrue(viewModel.isOnboardingComplete())
+        assertFalse("no vault on the phone: nothing to lock, whatever the flag says", viewModel.isLocked)
+        assertEquals(LockState.EntryScreen.ONBOARDING, viewModel.entryScreen)
+        assertNull(viewModel.vaultUnopenable)
+    }
+
+    @Test
+    fun aVaultOnThePhone_withoutTheOnboardingFlag_isLocked_notSentBackThroughOnboarding() {
+        // Onboarding was left after the app-lock step, then the app was killed. Everything that
+        // has a vault goes through the Lock screen — the one place that can tell a vault that
+        // will open from one that never will.
+        scratch.plantWrappedKeyUnder(scratch.plantKeystoreKey())
+        val viewModel = scratch.newViewModel()
+
+        assertFalse(viewModel.isOnboardingComplete())
+        assertTrue(viewModel.isLocked)
+
+        onMain { viewModel.openVault(vaultKey) }
+        assertEquals(
+            "and once unlocked, onboarding resumes at the step the user had not seen",
+            LockState.EntryScreen.ONBOARDING_BACKUP_STEP,
+            viewModel.entryScreen,
+        )
+    }
+
+    @Test
+    fun aVaultFileAlone_alsoCountsAsAVaultOnThePhone() {
+        scratch.writeVaultFile()
+        val viewModel = scratch.newViewModel()
+
+        assertTrue("a vault file with nothing to open it is still not a first run", viewModel.isLocked)
+    }
+
     // --- Following the vault ----------------------------------------------------------------
 
     @Test
     fun openingTheVault_unlocks_closingItLocks_withNoFlagInBetween() {
-        val viewModel = onboardedViewModel()
+        val viewModel = returningViewModel()
         assertTrue(viewModel.isLocked)
 
         onMain { viewModel.openVault(vaultKey) }
-        assertFalse("an open vault after onboarding is 'unlocked'", viewModel.isLocked)
+        assertFalse("an open vault is 'unlocked'", viewModel.isLocked)
 
         onMain { viewModel.lockVault() }
         assertTrue("lockVault() closes the vault, which is what locks", viewModel.isLocked)
@@ -196,7 +216,7 @@ class LockStateInstrumentedTest {
     @Test
     fun closingTheVaultBehindTheViewModelsBack_stillReadsAsLocked() {
         // Derived, not tracked: even a close that never went through lockVault() is reflected.
-        val viewModel = onboardedViewModel()
+        val viewModel = returningViewModel()
         onMain { viewModel.openVault(vaultKey) }
         assertFalse(viewModel.isLocked)
 
@@ -206,7 +226,7 @@ class LockStateInstrumentedTest {
 
     @Test
     fun lockVault_dropsThePendingDraft_becauseItCarriesASeed() {
-        val viewModel = onboardedViewModel()
+        val viewModel = returningViewModel()
         onMain { viewModel.openVault(vaultKey) }
         val draft = validateManualEntry(
             otpType = FfiOtpType.TOTP,
@@ -228,7 +248,7 @@ class LockStateInstrumentedTest {
 
     @Test
     fun lockVault_dropsTheLastImportOutcome_becauseItCanCarryTextFromTheImportedFile() {
-        val viewModel = onboardedViewModel()
+        val viewModel = returningViewModel()
         onMain {
             viewModel.openVault(vaultKey)
             viewModel.recordImportOutcome(
@@ -257,7 +277,7 @@ class LockStateInstrumentedTest {
 
     @Test
     fun lockVault_clearsTheSessionsViewModels_atTheLock_notAtTheNextUnlock() {
-        val viewModel = onboardedViewModel()
+        val viewModel = returningViewModel()
         lateinit var probe: ProbeViewModel
         onMain {
             viewModel.openVault(vaultKey)
@@ -275,15 +295,15 @@ class LockStateInstrumentedTest {
     }
 
     @Test
-    fun closingTheVaultMidOnboarding_doesNotClearTheOnboardingSessionsViewModels() {
-        // The app isn't locked then (LockState): the onboarding screens stay up, and their
-        // navigation state lives in this store.
-        val viewModel = newViewModel()
+    fun aLockWithNoVaultOnThePhone_doesNotClearTheOnboardingSessionsViewModels() {
+        // The first steps of onboarding, before the app lock is set up: there is nothing to
+        // lock, the app isn't locked afterwards, those screens stay up, and their navigation
+        // state lives in this store.
+        val viewModel = firstRunViewModel()
         lateinit var probe: ProbeViewModel
         onMain {
-            viewModel.openVault(vaultKey) // step 2
             probe = ViewModelProvider(viewModel.uiSession)[ProbeViewModel::class.java]
-            viewModel.lockVault() // backgrounded on step 3
+            viewModel.lockVault() // the app went to the background on step 1
         }
 
         assertFalse(viewModel.isLocked)
@@ -292,7 +312,7 @@ class LockStateInstrumentedTest {
 
     @Test
     fun theSessionThatReplacesALockedOne_startsWithAnEmptyStore() {
-        val viewModel = onboardedViewModel()
+        val viewModel = returningViewModel()
         lateinit var before: ProbeViewModel
         lateinit var after: ProbeViewModel
         onMain {
@@ -311,47 +331,52 @@ class LockStateInstrumentedTest {
     // --- Onboarding ---------------------------------------------------------------------------
 
     @Test
-    fun backgroundingOnOnboardingStep3_thenFinishing_endsOnTheLockScreen_notAnEmptyCodeList() {
-        val viewModel = newViewModel()
+    fun backgroundingOnOnboardingStep3_locks_andTheUnlockResumesOnboardingThere() {
+        val viewModel = firstRunViewModel()
 
-        // Step 2: the app lock is set up, which opens the vault. Not "locked" before or after.
+        // Step 2: the app lock is set up, which puts a wrapped key on the phone and opens the vault.
         assertFalse(viewModel.isLocked)
-        onMain { viewModel.openVault(vaultKey) }
+        viewModel.completeAppLockStep()
         assertFalse(viewModel.isLocked)
 
         // Step 3 is showing; the user leaves the app and "Immediately" auto-lock closes the vault.
         onMain { viewModel.lockVault() }
-        assertFalse(
-            "still mid-onboarding: the onboarding step stays, there is no Lock screen yet",
+        assertTrue(
+            "there is a vault now, so a closed one is LOCKED — the old code left the user on an " +
+                "onboarding step and then showed a code list with no vault behind it",
             viewModel.isLocked,
         )
 
-        // They come back and tap Continue on step 3.
+        // They come back and unlock: onboarding is still unfinished, and it resumes at step 3.
+        onMain { viewModel.openVault(vaultKey) }
+        assertFalse(viewModel.isLocked)
+        assertEquals(LockState.EntryScreen.ONBOARDING_BACKUP_STEP, viewModel.entryScreen)
+
         onMain { viewModel.setOnboardingComplete() }
-        assertTrue(
-            "onboarding finished over a closed vault is LOCKED — the old code went on to a " +
-                "code list with no vault behind it",
-            viewModel.isLocked,
-        )
+        assertFalse(viewModel.isLocked)
+        assertEquals(LockState.EntryScreen.CODE_LIST, viewModel.entryScreen)
     }
 
     @Test
     fun finishingOnboarding_withTheVaultStillOpen_goesStraightOn_unlocked() {
-        val viewModel = newViewModel()
-        onMain { viewModel.openVault(vaultKey) }
+        val viewModel = firstRunViewModel()
+        viewModel.completeAppLockStep()
 
         onMain { viewModel.setOnboardingComplete() }
 
         assertFalse(viewModel.isLocked)
         assertTrue(viewModel.isOnboardingComplete())
-        assertTrue("the flag is persisted for the next process", prefs().getBoolean(AppViewModel.KEY_ONBOARDING_COMPLETE, false))
+        assertTrue(
+            "the flag is persisted for the next process",
+            scratch.appPrefs().getBoolean(AppViewModel.KEY_ONBOARDING_COMPLETE, false),
+        )
     }
 
     // --- UI sessions: what may be restored into what --------------------------------------------
 
     @Test
     fun passingTheLockScreen_startsANewUiSession_everyTime() {
-        val viewModel = onboardedViewModel()
+        val viewModel = returningViewModel()
         val whileLocked = viewModel.uiSession
 
         onMain { viewModel.openVault(vaultKey) }
@@ -366,10 +391,10 @@ class LockStateInstrumentedTest {
 
     @Test
     fun onboardingsOwnUnlock_keepsTheSession_soTheOnboardingStepsAreNotThrownAway() {
-        val viewModel = newViewModel()
+        val viewModel = firstRunViewModel()
         val session = viewModel.uiSession
 
-        onMain { viewModel.openVault(vaultKey) } // step 2, no Lock screen was showing
+        viewModel.completeAppLockStep() // step 2, no Lock screen was showing
 
         assertSame(
             "opening the vault mid-onboarding is not 'passing the Lock screen' and must not " +
@@ -381,7 +406,7 @@ class LockStateInstrumentedTest {
 
     @Test
     fun withinOneSession_savedStateIsRestored_asOnARotation() {
-        val viewModel = onboardedViewModel()
+        val viewModel = returningViewModel()
         onMain { viewModel.openVault(vaultKey) }
         val values = mapOf("nav" to listOf<Any?>("codeList", "settings"))
 
@@ -393,7 +418,7 @@ class LockStateInstrumentedTest {
 
     @Test
     fun afterARelock_stateSavedByTheEarlierSession_isNotRestored() {
-        val viewModel = onboardedViewModel()
+        val viewModel = returningViewModel()
         onMain { viewModel.openVault(vaultKey) }
         val saved = SessionSavedState.wrap(viewModel.uiSession.id, mapOf("nav" to listOf<Any?>("manualEntry")))
 
@@ -442,7 +467,7 @@ class LockStateInstrumentedTest {
 
     @Test
     fun leavingTheApp_underImmediately_locks() {
-        val viewModel = onboardedViewModel()
+        val viewModel = returningViewModel()
         onMain {
             viewModel.settingsRepository.setAutoLockTiming(AutoLockTiming.IMMEDIATELY)
             viewModel.openVault(vaultKey)
@@ -453,7 +478,7 @@ class LockStateInstrumentedTest {
 
     @Test
     fun openingOneOfTheAppsOwnPickers_doesNotLock_andTheVaultIsStillOpenOnReturn() {
-        val viewModel = onboardedViewModel()
+        val viewModel = returningViewModel()
         onMain {
             viewModel.settingsRepository.setAutoLockTiming(AutoLockTiming.IMMEDIATELY)
             viewModel.openVault(vaultKey)
@@ -463,7 +488,7 @@ class LockStateInstrumentedTest {
         }
         assertFalse("the picker round trip must not lock the vault under it", viewModel.isLocked)
 
-        clock += 45_000L
+        scratch.clock += 45_000L
         onMain {
             viewModel.onStart(ProcessLifecycleOwner.get())
             viewModel.ownPickerAutoLock.pickerReturned()
@@ -477,8 +502,8 @@ class LockStateInstrumentedTest {
     }
 
     @Test
-    fun walkingAwayFromAnOpenPicker_forFiveMinutes_locksOnReturn() {
-        val viewModel = onboardedViewModel()
+    fun walkingAwayFromAnOpenPicker_pastTheGrace_locksOnReturn() {
+        val viewModel = returningViewModel()
         onMain {
             viewModel.settingsRepository.setAutoLockTiming(AutoLockTiming.IMMEDIATELY)
             viewModel.openVault(vaultKey)
@@ -487,7 +512,7 @@ class LockStateInstrumentedTest {
         }
         assertFalse(viewModel.isLocked)
 
-        clock += AutoLockPolicy.OWN_PICKER_GRACE_MILLIS
+        scratch.clock += AutoLockPolicy.OWN_PICKER_GRACE_MILLIS
         onMain { viewModel.onStart(ProcessLifecycleOwner.get()) }
 
         assertTrue("an open picker must not keep the vault open indefinitely", viewModel.isLocked)

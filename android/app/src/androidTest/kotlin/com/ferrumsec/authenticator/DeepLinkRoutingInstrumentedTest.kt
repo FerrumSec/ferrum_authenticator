@@ -1,17 +1,10 @@
 package com.ferrumsec.authenticator
 
-import android.app.Application
 import android.content.ComponentName
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import androidx.lifecycle.ProcessLifecycleOwner
-import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
-import java.io.File
-import java.security.SecureRandom
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -148,39 +141,20 @@ class DeepLinkRoutingInstrumentedTest {
     // AppViewModel registers itself on ProcessLifecycleOwner, which must happen on the main
     // thread, so construction and every state change go through `runOnMainSync`.
 
-    private val app: Application = ApplicationProvider.getApplicationContext()
-    private val prefsName = "ferrum_deeplink_test_prefs"
-    private val vaultFile = File(app.cacheDir, "deeplink-test.ferrumvault")
-    private val vaultKey = ByteArray(32).also { SecureRandom().nextBytes(it) }
-    private val created = mutableListOf<AppViewModel>()
+    private val scratch = ScratchVault("deeplink")
+    private val vaultKey get() = scratch.vaultKey
 
-    private fun prefs() = app.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+    private fun onMainThread(block: () -> Unit) = scratch.onMain(block)
 
-    private fun onMainThread(block: () -> Unit) {
-        InstrumentationRegistry.getInstrumentation().runOnMainSync(block)
-    }
-
-    private fun newViewModel(onboardingComplete: Boolean): AppViewModel {
-        prefs().edit().putBoolean(AppViewModel.KEY_ONBOARDING_COMPLETE, onboardingComplete).commit()
-        lateinit var viewModel: AppViewModel
-        onMainThread {
-            viewModel = AppViewModel(app, VaultRepository(vaultFile), prefs(), AutoLockPolicy(now = { 0L }))
-        }
-        created += viewModel
-        return viewModel
-    }
+    /**
+     * [onboardingComplete] true: a returning user — a vault set up on this phone, app just
+     * started, so locked. False: a first run, nothing on the phone yet.
+     */
+    private fun newViewModel(onboardingComplete: Boolean): AppViewModel =
+        if (onboardingComplete) scratch.returningUserViewModel() else scratch.newViewModel()
 
     @After
-    fun tearDown() {
-        onMainThread {
-            created.forEach { viewModel ->
-                viewModel.lockVault()
-                ProcessLifecycleOwner.get().lifecycle.removeObserver(viewModel)
-            }
-        }
-        vaultFile.delete()
-        app.deleteSharedPreferences(prefsName)
-    }
+    fun tearDown() = scratch.tearDown()
 
     @Test
     fun aLinkOpenedWhileTheAppIsNotRunning_isHeldBehindTheLockScreen_notActedOn() {

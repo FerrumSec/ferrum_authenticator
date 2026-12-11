@@ -4,6 +4,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -12,9 +14,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -26,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -38,6 +43,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.ferrumsec.authenticator.AppViewModel
 import com.ferrumsec.authenticator.R
 import com.ferrumsec.authenticator.VaultKeyStore
+import com.ferrumsec.authenticator.VaultUnopenableException
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
 import com.ferrumsec.authenticator.ui.theme.FerrumIconTint
 import kotlin.coroutines.resume
@@ -60,6 +66,17 @@ import kotlinx.coroutines.suspendCancellableCoroutine
  * FR-LK-6 ("no device credential") and FR-LK-4 ("demands the passcode once" after an
  * enrollment change, [VaultKeyStore.lastUnlockForcedPasscode]) are both surfaced here as plain
  * status text, not buried in a generic error.
+ *
+ * ## A vault that can no longer be opened
+ *
+ * "Unlock failed. Try again." is only true if trying again can work. When the vault's Keystore
+ * key is gone — the screen lock was removed and set again, or the app's data reached a phone it
+ * wasn't created on — it cannot, ever ([com.ferrumsec.authenticator.VaultUnopenable]). This
+ * screen then stops prompting, says so ([UnopenableVault]), and offers the one thing left to
+ * do: erase the vault and start over, behind a confirmation that names what is lost and what is
+ * not. That offer is made only for a state the platform or the core reported; a cancelled
+ * prompt, a wrong finger, a lockout or any failure nobody classified stays "try again" and never
+ * shows it.
  */
 @Composable
 fun LockScreen(
@@ -78,6 +95,10 @@ fun LockScreen(
 
     fun attempt(userRequestedPasscodeOnly: Boolean = false) {
         if (isLoading) return
+        // What can be known without asking comes first. A vault that can never be opened is not
+        // something to prompt for — and it is also what "no screen lock" almost always means
+        // once a vault exists, which is why this check precedes that one.
+        if (viewModel.diagnoseVault() != null) return
         if (viewModel.vaultKeyStore.checkCredentialAvailability() ==
             VaultKeyStore.CredentialAvailability.NoDeviceCredential
         ) {
@@ -90,6 +111,10 @@ fun LockScreen(
         scope.launch {
             try {
                 viewModel.unlockVault(activity, userRequestedPasscodeOnly)
+                statusText = "Locked"
+            } catch (e: VaultUnopenableException) {
+                // Not a failed attempt: the attempt proved the vault can't be opened.
+                // `viewModel.vaultUnopenable` now says so and this screen shows [UnopenableVault].
                 statusText = "Locked"
             } catch (e: VaultKeyStore.NoDeviceCredentialException) {
                 noCredential = true
@@ -116,6 +141,11 @@ fun LockScreen(
         attempt()
     }
 
+    if (viewModel.vaultUnopenable != null) {
+        UnopenableVault(onErase = { viewModel.eraseUnopenableVault() })
+        return
+    }
+
     Surface(modifier = Modifier.fillMaxSize(), color = FerrumColors.Background) {
         Column(
             modifier = Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 48.dp),
@@ -133,8 +163,11 @@ fun LockScreen(
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = if (noCredential) {
-                    "Ferrum needs a device passcode or biometric to unlock. Set one up in your " +
-                        "phone's Settings, then come back here."
+                    // Reached only if the vault's key is intact (the check in `attempt` comes
+                    // first), which removing a screen lock normally rules out — so no promise
+                    // is made here about what setting one again will do.
+                    "This phone has no screen lock, and Ferrum can't open your vault without " +
+                        "one. Set a screen lock in the phone's Settings, then open Ferrum again."
                 } else {
                     statusText
                 },
@@ -197,6 +230,129 @@ fun LockScreen(
             )
         }
     }
+}
+
+/**
+ * The Lock screen for a vault that can never be opened on this phone — see [LockScreen]'s "A
+ * vault that can no longer be opened". No prompt, no retry: an explanation, and one destructive
+ * action behind a confirmation.
+ *
+ * The copy is fixed text and deliberately says the same thing whichever
+ * [com.ferrumsec.authenticator.VaultUnopenable] reason applies: what the user needs to know —
+ * the accounts can't be recovered here, a backup file can be imported after starting over — does
+ * not depend on it, and no platform error text is ever shown (I2).
+ */
+@Composable
+private fun UnopenableVault(onErase: () -> Unit) {
+    var confirming by remember { mutableStateOf(false) }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = FerrumColors.Background) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 32.dp, vertical = 48.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(modifier = Modifier.height(24.dp))
+            HeroMark()
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = UnopenableVaultCopy.TITLE,
+                color = FerrumColors.TextPrimary,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = UnopenableVaultCopy.WHAT_HAPPENED,
+                color = FerrumColors.TextSecondary,
+                fontSize = 15.sp,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = UnopenableVaultCopy.WHAT_NOW,
+                color = FerrumColors.TextSecondary,
+                fontSize = 15.sp,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(32.dp))
+            Text(
+                text = UnopenableVaultCopy.ERASE_ACTION,
+                color = FerrumColors.Danger,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .clickable(role = Role.Button) { confirming = true }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            )
+        }
+    }
+
+    if (confirming) {
+        AlertDialog(
+            onDismissRequest = { confirming = false },
+            containerColor = FerrumColors.Surface,
+            title = { Text(text = UnopenableVaultCopy.CONFIRM_TITLE, color = FerrumColors.TextPrimary) },
+            text = {
+                Text(
+                    text = UnopenableVaultCopy.CONFIRM_BODY,
+                    color = FerrumColors.TextSecondary,
+                    fontSize = 14.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirming = false
+                        onErase()
+                    },
+                ) {
+                    Text(text = UnopenableVaultCopy.CONFIRM_ERASE, color = FerrumColors.Danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirming = false }) {
+                    Text(text = UnopenableVaultCopy.CONFIRM_CANCEL, color = FerrumColors.TextSecondary)
+                }
+            },
+        )
+    }
+}
+
+/**
+ * Every word on [UnopenableVault], in one place so a test can pin what the user is told before
+ * they erase a vault: what is lost (every account in it) and what is not (a backup file they
+ * exported).
+ */
+internal object UnopenableVaultCopy {
+    const val TITLE = "This vault can't be opened on this phone"
+
+    const val WHAT_HAPPENED =
+        "The key that protects your accounts is kept only in this phone's secure hardware, and " +
+            "it is no longer there. That happens when the phone's screen lock is removed and " +
+            "set up again, or when Ferrum's data is copied or restored to a phone it wasn't " +
+            "created on."
+
+    const val WHAT_NOW =
+        "Nothing can bring that key back, so the accounts in this vault can't be recovered " +
+            "from this phone. If you exported a backup file, you can import it after starting over."
+
+    const val ERASE_ACTION = "Erase and start over"
+
+    const val CONFIRM_TITLE = "Erase this vault?"
+
+    const val CONFIRM_BODY =
+        "This permanently removes every account stored in Ferrum on this phone. They can't be " +
+            "opened here in any case, and this can't be undone.\n\n" +
+            "A backup file you exported is not touched. After erasing, set Ferrum up again and " +
+            "import it."
+
+    const val CONFIRM_ERASE = "Erase"
+    const val CONFIRM_CANCEL = "Cancel"
 }
 
 /**

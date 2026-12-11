@@ -48,4 +48,20 @@ class VaultRepository(private val vaultFile: File) {
         handle?.close()
         handle = null
     }
+
+    /**
+     * Closes the vault and deletes its file — and the core's temporary file beside it
+     * (`<name>.tmp`, where an interrupted atomic save can leave ciphertext). Only ever called to
+     * erase a vault that can no longer be opened; see `AppViewModel.eraseUnopenableVault`.
+     */
+    fun deleteVaultFile() {
+        close()
+        vaultFile.delete()
+        File(vaultFile.path + TEMP_FILE_SUFFIX).delete()
+    }
+
+    private companion object {
+        /** Must match `core/ffi`'s `TEMP_FILE_SUFFIX` (`vault_handle.rs`). */
+        const val TEMP_FILE_SUFFIX = ".tmp"
+    }
 }

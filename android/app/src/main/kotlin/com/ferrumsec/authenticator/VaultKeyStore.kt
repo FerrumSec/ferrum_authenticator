@@ -96,7 +96,14 @@ import kotlinx.coroutines.suspendCancellableCoroutine
  * legitimate user who cancels by accident just retries and succeeds on their own passcode, which
  * is what actually clears it.
  */
-class VaultKeyStore(private val context: Context) {
+class VaultKeyStore(
+    private val context: Context,
+    /** The vault-wrapping key's Keystore alias. Production uses the default; tests use a scratch alias. */
+    private val vaultKeyAlias: String = VAULT_KEY_ALIAS,
+    /** The biometric-enrolment detector key's alias. Likewise. */
+    private val detectionKeyAlias: String = DETECTION_KEY_ALIAS,
+    prefsName: String = PREFS_NAME,
+) {
 
     companion object {
         const val VAULT_KEY_ALIAS = "ferrum_vault_key"
@@ -117,7 +124,7 @@ class VaultKeyStore(private val context: Context) {
 
         // S4 security fix: persists [isEnrollmentChangePending] — not secret material (I2/I5 don't
         // apply), just a boolean, same pattern as SettingsRepository's own SharedPreferences use.
-        private const val PREFS_NAME = "ferrum_vault_keystore_prefs"
+        internal const val PREFS_NAME = "ferrum_vault_keystore_prefs"
         private const val KEY_ENROLLMENT_CHANGE_PENDING = "enrollment_change_pending"
     }
 
@@ -151,7 +158,7 @@ class VaultKeyStore(private val context: Context) {
     )
 
     private val keyStore: KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
 
     // The *only* in-memory state this wrapper itself holds: a handle to the last Cipher released
     // by a successful BiometricPrompt authentication, kept only for the unlocked session. This is
@@ -189,7 +196,7 @@ class VaultKeyStore(private val context: Context) {
     }
 
     /** True if a vault key already exists under [VAULT_KEY_ALIAS] in `AndroidKeyStore`. */
-    fun hasVaultKey(): Boolean = keyStore.containsAlias(VAULT_KEY_ALIAS)
+    fun hasVaultKey(): Boolean = keyStore.containsAlias(vaultKeyAlias)
 
     /**
      * Generates the vault-wrapping key on first-ever use, or reports the existing one on every
@@ -231,7 +238,7 @@ class VaultKeyStore(private val context: Context) {
     private fun buildAndGenerate(useStrongBox: Boolean) {
         val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         val builder = KeyGenParameterSpec.Builder(
-            VAULT_KEY_ALIAS,
+            vaultKeyAlias,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
         )
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -294,7 +301,7 @@ class VaultKeyStore(private val context: Context) {
     }
 
     /** True if the detector key currently exists under [DETECTION_KEY_ALIAS]. */
-    fun hasDetectionKey(): Boolean = keyStore.containsAlias(DETECTION_KEY_ALIAS)
+    fun hasDetectionKey(): Boolean = keyStore.containsAlias(detectionKeyAlias)
 
     /**
      * Generates the detector key if a biometric is enrolled and it doesn't already exist; a no-op
@@ -331,7 +338,7 @@ class VaultKeyStore(private val context: Context) {
     private fun buildAndGenerateDetectionKey(useStrongBox: Boolean) {
         val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         val builder = KeyGenParameterSpec.Builder(
-            DETECTION_KEY_ALIAS,
+            detectionKeyAlias,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
         )
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -360,7 +367,7 @@ class VaultKeyStore(private val context: Context) {
      * event can't be driven on this emulator, and what was exercised instead).
      */
     internal fun probeDetectionKey() {
-        val key = keyStore.getKey(DETECTION_KEY_ALIAS, null) as SecretKey
+        val key = keyStore.getKey(detectionKeyAlias, null) as SecretKey
         Cipher.getInstance(TRANSFORMATION).init(Cipher.ENCRYPT_MODE, key)
     }
 
@@ -427,7 +434,7 @@ class VaultKeyStore(private val context: Context) {
         return runDetectionProbe(
             probe = { probeDetectionKey() },
             onInvalidated = {
-                keyStore.deleteEntry(DETECTION_KEY_ALIAS)
+                keyStore.deleteEntry(detectionKeyAlias)
                 markEnrollmentChangePending()
             },
         )
@@ -464,7 +471,7 @@ class VaultKeyStore(private val context: Context) {
      */
     fun deleteDetectionKey() {
         if (hasDetectionKey()) {
-            keyStore.deleteEntry(DETECTION_KEY_ALIAS)
+            keyStore.deleteEntry(detectionKeyAlias)
         }
         prefs.edit().putBoolean(KEY_ENROLLMENT_CHANGE_PENDING, false).apply()
     }
@@ -474,7 +481,7 @@ class VaultKeyStore(private val context: Context) {
      * [KeyInfo.getSecurityLevel]. Diagnostic/test use — never shown in product UI.
      */
     fun isStrongBoxBacked(): Boolean {
-        val key = keyStore.getKey(VAULT_KEY_ALIAS, null) as? SecretKey ?: return false
+        val key = keyStore.getKey(vaultKeyAlias, null) as? SecretKey ?: return false
         val factory = SecretKeyFactory.getInstance(key.algorithm, ANDROID_KEYSTORE)
         val keyInfo = factory.getKeySpec(key, KeyInfo::class.java) as KeyInfo
         // KeyInfo.getSecurityLevel()/SECURITY_LEVEL_STRONGBOX were added in API 31, one above
@@ -489,9 +496,19 @@ class VaultKeyStore(private val context: Context) {
     }
 
     /**
+     * **First-time setup only** — the one path on which a Keystore key may be created. The
+     * caller ([VaultKeyManager]) takes it only when there is no vault on this phone yet: no
+     * vault file and no wrapped key. Opening an existing vault goes through [unwrapVaultKey],
+     * which never creates anything.
+     *
      * Generates the key if needed, then drives a real [BiometricPrompt] (class-3 biometric or
      * device credential, matching [checkCredentialAvailability]'s gate) tied to a
      * [BiometricPrompt.CryptoObject] wrapping a [Cipher] initialized with the stored key.
+     *
+     * A key left under the alias by an earlier, unfinished setup may have been invalidated
+     * since (the screen lock was removed in between). Nothing is wrapped under it — that is
+     * what "first-time setup" means — so it is simply replaced, rather than failing setup for
+     * ever on a key nobody can use.
      *
      * Returns the authenticated [Cipher] handle — see the class doc for why this is a [Cipher],
      * not raw key bytes: the Keystore key itself is never exportable. The returned [Cipher] is
@@ -510,9 +527,13 @@ class VaultKeyStore(private val context: Context) {
         ensureVaultKeyExists() // throws NoDeviceCredentialException per FR-LK-6; no-op if key exists
         val enrollmentChanged = checkBiometricEnrollmentInvalidated()
 
-        val key = keyStore.getKey(VAULT_KEY_ALIAS, null) as SecretKey
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val cipher = try {
+            encryptCipherForSetup()
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            deleteVaultKey()
+            ensureVaultKeyExists()
+            encryptCipherForSetup()
+        }
 
         val authenticated = authenticate(activity, cipher, enrollmentChanged, userRequestedPasscodeOnly)
         if (enrollmentChanged) {
@@ -533,21 +554,36 @@ class VaultKeyStore(private val context: Context) {
      * under this Keystore key, but unwrapping a previously-wrapped one back into raw bytes needs
      * a `DECRYPT_MODE` `Cipher` initialized with the exact GCM [iv] that was used to encrypt it
      * (AES/GCM decryption requires the original IV, unlike encryption which can generate a fresh
-     * one). Otherwise identical to [unlockVaultKey]: same BiometricPrompt gate, same
-     * [NoDeviceCredentialException] (FR-LK-6) behavior, same in-memory-only caching for
-     * [wipeVaultKey] to clear on lock.
+     * one). Same BiometricPrompt gate, same [NoDeviceCredentialException] (FR-LK-6) behavior,
+     * same in-memory-only caching for [wipeVaultKey] to clear on lock.
+     *
+     * **This path never generates a key.** It used to begin with [ensureVaultKeyExists], so a
+     * vault whose Keystore key had disappeared got a brand-new, unrelated key under the same
+     * alias, a prompt that succeeded, and then a failed unwrap — for ever, with nothing to say
+     * why. A missing or invalidated key is now reported as what it is,
+     * [VaultUnopenableException], before any prompt is shown.
+     *
+     * @throws VaultUnopenableException if the key is missing ([VaultUnopenable.KEY_MISSING]) or
+     *   permanently invalidated ([VaultUnopenable.KEY_INVALIDATED]).
+     * @throws NoDeviceCredentialException if the key is intact but the phone has no screen lock
+     *   to authenticate with.
      */
     suspend fun unwrapVaultKey(
         activity: FragmentActivity,
         iv: ByteArray,
         userRequestedPasscodeOnly: Boolean = false,
     ): Cipher {
-        ensureVaultKeyExists() // throws NoDeviceCredentialException per FR-LK-6; no-op if key exists
+        // The key's own state first: it is the more specific truth. A phone with no screen
+        // lock normally has no usable key either, and "set a screen lock and come back" would
+        // then be a promise the platform has already broken.
+        val cipher = decryptCipherOrFault(iv).let { (cipher, fault) ->
+            if (fault != null) throw VaultUnopenableException(fault)
+            checkNotNull(cipher)
+        }
+        if (checkCredentialAvailability() is CredentialAvailability.NoDeviceCredential) {
+            throw NoDeviceCredentialException()
+        }
         val enrollmentChanged = checkBiometricEnrollmentInvalidated()
-
-        val key = keyStore.getKey(VAULT_KEY_ALIAS, null) as SecretKey
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
 
         val authenticated = authenticate(activity, cipher, enrollmentChanged, userRequestedPasscodeOnly)
         if (enrollmentChanged) {
@@ -631,6 +667,55 @@ class VaultKeyStore(private val context: Context) {
         }
     }
 
+    private fun encryptCipherForSetup(): Cipher {
+        val key = keyStore.getKey(vaultKeyAlias, null) as SecretKey
+        return Cipher.getInstance(TRANSFORMATION).apply { init(Cipher.ENCRYPT_MODE, key) }
+    }
+
+    /**
+     * A `DECRYPT_MODE` cipher over the existing key, or the reason there cannot be one. Creates
+     * nothing and prompts for nothing. Only the two things the platform states outright are
+     * reported as faults — no such alias, and [KeyPermanentlyInvalidatedException]; any other
+     * failure propagates as itself and stays an ordinary, retryable error.
+     */
+    private fun decryptCipherOrFault(iv: ByteArray): Pair<Cipher?, VaultUnopenable?> {
+        val key = keyStore.getKey(vaultKeyAlias, null) as? SecretKey
+            ?: return null to VaultUnopenable.KEY_MISSING
+        return cipherOrInvalidated {
+            Cipher.getInstance(TRANSFORMATION).apply {
+                init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            }
+        }
+    }
+
+    /**
+     * Visible for testing, for the same reason as [runDetectionProbe]: a real
+     * [KeyPermanentlyInvalidatedException] needs the device's screen lock removed, which a test
+     * should not do. [initCipher] is the Keystore call; that one exception — and only that one,
+     * deliberately not a broad catch — means the key is permanently unusable.
+     */
+    internal fun cipherOrInvalidated(initCipher: () -> Cipher): Pair<Cipher?, VaultUnopenable?> =
+        try {
+            initCipher() to null
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            null to VaultUnopenable.KEY_INVALIDATED
+        }
+
+    /**
+     * Whether the Keystore key that a blob wrapped with [iv] needs is permanently unusable —
+     * without prompting, and without creating or changing anything. `null` means no fault can be
+     * seen from here, which is not a promise that an unlock will succeed.
+     *
+     * This is what lets the Lock screen show the truth as soon as it appears, instead of after
+     * a prompt the user could never have satisfied.
+     */
+    fun vaultKeyFault(iv: ByteArray): VaultUnopenable? =
+        try {
+            decryptCipherOrFault(iv).second
+        } catch (e: Exception) {
+            null
+        }
+
     /**
      * Clears this wrapper's own in-memory reference to the last authenticated [Cipher] on lock.
      * The Keystore-resident key itself is not "wiped" by this call — it stays in the Keystore,
@@ -648,7 +733,7 @@ class VaultKeyStore(private val context: Context) {
      */
     fun deleteVaultKey() {
         if (hasVaultKey()) {
-            keyStore.deleteEntry(VAULT_KEY_ALIAS)
+            keyStore.deleteEntry(vaultKeyAlias)
         }
         wipeVaultKey()
     }
