@@ -81,8 +81,10 @@ class AppViewModel internal constructor(
 
     /**
      * The draft a Confirm-entry screen is showing. Holds `secretBase32`, so it is dropped on
-     * every lock ([lockVault]) as well as on save/cancel — a typed or scanned seed must not sit
-     * in memory behind the Lock screen (I2).
+     * every lock ([lockVault]), on save and cancel, and whenever Confirm entry stops being the
+     * screen on top by any other route — the system's back, for one (`ui.ScreenScopedSecrets`).
+     * A typed or scanned seed must not sit in memory behind the Lock screen, or behind any
+     * other screen (I2). Dropped is all it can be: its secret is a `String`.
      */
     var pendingDraft by mutableStateOf<FfiEntryDraft?>(null)
         private set
@@ -101,6 +103,11 @@ class AppViewModel internal constructor(
 
     fun recordImportOutcome(outcome: ImportOutcome) {
         lastImportOutcome = outcome
+    }
+
+    /** The Import screens have been left (see `ui.ScreenScopedSecrets`): their result goes too. */
+    fun clearImportOutcome() {
+        lastImportOutcome = null
     }
 
     /**
@@ -338,6 +345,19 @@ class AppViewModel internal constructor(
      *   phone at all — the first steps of onboarding: the app isn't locked then, those screens
      *   stay up, and their navigation state lives in that store. A fresh session object is
      *   still only created by the unlock that passes the Lock screen ([openVault]).
+     *
+     * **This is the one place the vault locks.** Auto-lock on background and on return
+     * ([onStop], [onStart]), the Activity going away for good (`MainActivity.onDestroy`) and
+     * erasing an unopenable vault all come through here, and nothing else closes the vault
+     * handle. Anything that must happen at the moment of locking — a future "wipe now" call
+     * into the core, for one — belongs here and nowhere else.
+     *
+     * What is *not* dropped here, on purpose: a link held from another app
+     * ([pendingDeepLinkUri]) waits through a lock so it can be offered once the vault is open
+     * (owner's decision). Seed-bearing state the screens hold themselves — a typed setup key, a
+     * pasted list, a passphrase, the QR picture, export bytes — lives in their compositions,
+     * which the session's end tears down; the QR picture and export bytes are overwritten as
+     * that happens, the strings can only be dropped.
      */
     fun lockVault() {
         vaultRepository.close()

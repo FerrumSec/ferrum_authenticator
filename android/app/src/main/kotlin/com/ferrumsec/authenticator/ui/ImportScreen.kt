@@ -20,7 +20,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
@@ -47,7 +46,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -316,7 +314,7 @@ fun ImportScreen(
 
     if (pickedFileUri != null) {
         AlertDialog(
-            onDismissRequest = { if (!importing) { pickedFileUri = null; dialogError = null } },
+            onDismissRequest = { if (!importing) { pickedFileUri = null; passphrase = ""; dialogError = null } },
             containerColor = FerrumColors.Surface,
             title = { Text(text = "Enter passphrase", color = FerrumColors.TextPrimary) },
             text = {
@@ -333,7 +331,7 @@ fun ImportScreen(
                         singleLine = true,
                         enabled = !importing,
                         visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        keyboardOptions = SecretFieldKeyboard.options,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = FerrumColors.Accent,
                             unfocusedBorderColor = FerrumColors.Border,
@@ -363,7 +361,8 @@ fun ImportScreen(
             dismissButton = {
                 TextButton(
                     enabled = !importing,
-                    onClick = { pickedFileUri = null; dialogError = null },
+                    // The typed passphrase goes with the dialog, not just when the next file is picked.
+                    onClick = { pickedFileUri = null; passphrase = ""; dialogError = null },
                 ) {
                     Text(text = "Cancel", color = FerrumColors.TextSecondary)
                 }

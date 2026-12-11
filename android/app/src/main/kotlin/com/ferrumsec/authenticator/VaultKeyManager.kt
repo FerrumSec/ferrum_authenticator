@@ -4,7 +4,9 @@ import android.content.Context
 import android.util.Base64
 import androidx.fragment.app.FragmentActivity
 import java.io.File
+import java.io.IOException
 import java.security.SecureRandom
+import javax.crypto.Cipher
 
 /**
  * Solves "the key-bytes problem" from this sprint's brief: `core/ffi`'s `VaultHandle` constructor
@@ -101,14 +103,46 @@ class VaultKeyManager(
         }
     }
 
-    private suspend fun wrapNewKey(activity: FragmentActivity): ByteArray {
-        val keyBytes = ByteArray(VAULT_KEY_BYTES)
-        SecureRandom().nextBytes(keyBytes)
+    private suspend fun wrapNewKey(activity: FragmentActivity): ByteArray =
+        createFirstKey(
+            obtainCipher = { vaultKeyStore.unlockVaultKey(activity) },
+            generate = { ByteArray(VAULT_KEY_BYTES).also { SecureRandom().nextBytes(it) } },
+            store = ::persist,
+        )
 
-        val cipher = vaultKeyStore.unlockVaultKey(activity)
-        persist(VaultKeyWrapping.wrap(cipher, keyBytes))
-
-        return keyBytes
+    /**
+     * First-time setup, in the only order that leaves nothing behind when it fails:
+     *
+     * 1. the prompt ([obtainCipher]) — until the user has authenticated there is no vault key
+     *    at all. It used to be generated first, so a cancelled or failed prompt left 32 bytes
+     *    of key material in the heap for a key that was never going to exist;
+     * 2. the key ([generate]);
+     * 3. its wrapped copy on disk ([store]) — and only if that reports success is the key
+     *    handed back. A key whose wrapped copy was not stored would open a vault once and never
+     *    again.
+     *
+     * If anything after step 2 fails, the key's bytes are overwritten before the failure is
+     * rethrown.
+     *
+     * `internal` with its three steps as parameters so the order can be tested without a live
+     * `BiometricPrompt`.
+     */
+    internal suspend fun createFirstKey(
+        obtainCipher: suspend () -> Cipher,
+        generate: () -> ByteArray,
+        store: (VaultKeyWrapping.WrappedVaultKey) -> Boolean,
+    ): ByteArray {
+        val cipher = obtainCipher()
+        val keyBytes = generate()
+        try {
+            if (!store(VaultKeyWrapping.wrap(cipher, keyBytes))) {
+                throw IOException("the wrapped vault key could not be stored")
+            }
+            return keyBytes
+        } catch (e: Exception) {
+            keyBytes.fill(0)
+            throw e
+        }
     }
 
     /**
@@ -117,14 +151,16 @@ class VaultKeyManager(
      * asynchronous `apply()` here left a window in which a killed process kept the vault file
      * and lost the only thing that opens it.
      *
+     * Returns whether it was written: `false` means the wrapped key is not on disk, and the
+     * caller must not go on to create a vault with that key.
+     *
      * `internal` so tests can put a vault "on the device" without a live `BiometricPrompt`.
      */
-    internal fun persist(wrapped: VaultKeyWrapping.WrappedVaultKey) {
+    internal fun persist(wrapped: VaultKeyWrapping.WrappedVaultKey): Boolean =
         prefs.edit()
             .putString(KEY_IV, Base64.encodeToString(wrapped.iv, Base64.NO_WRAP))
             .putString(KEY_CIPHERTEXT, Base64.encodeToString(wrapped.ciphertext, Base64.NO_WRAP))
             .commit()
-    }
 
     private suspend fun unwrapExistingKey(
         activity: FragmentActivity,

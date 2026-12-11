@@ -10,6 +10,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -20,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.fragment.app.FragmentActivity
+import androidx.navigation.NavController
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -42,7 +44,7 @@ import uniffi.ferrum_ffi.parseOtpauth
  * one of them: it is not somewhere the app navigates to, it is what [FerrumApp] shows instead of
  * this whole graph while [AppViewModel.isLocked].
  */
-private object Routes {
+internal object Routes {
     const val ONBOARDING_1 = "onboarding/1"
     const val ONBOARDING_2 = "onboarding/2"
     const val ONBOARDING_3 = "onboarding/3"
@@ -170,6 +172,18 @@ private fun UnlockedApp(activity: FragmentActivity, viewModel: AppViewModel) {
         } catch (e: FfiParseException) {
             viewModel.reportDeepLinkError(FfiErrorMessages.forParseError(e))
         }
+    }
+
+    // Seed-bearing state that belongs to one screen goes when that screen stops being the one
+    // on top — by Save, Cancel, the system's back, anything: see [ScreenScopedSecrets]. The
+    // listener is called synchronously as the destination changes (and once on registration,
+    // with the current one), so it never acts on a stale screen.
+    DisposableEffect(navController, viewModel) {
+        val listener = NavController.OnDestinationChangedListener { _, destination, _ ->
+            ScreenScopedSecrets.onDestinationShown(destination.route, viewModel)
+        }
+        navController.addOnDestinationChangedListener(listener)
+        onDispose { navController.removeOnDestinationChangedListener(listener) }
     }
 
     // Exits: a screen's "go back" is `navController.leave(backStackEntry)`, never a bare
@@ -341,8 +355,12 @@ private fun UnlockedApp(activity: FragmentActivity, viewModel: AppViewModel) {
                 },
             )
         }
-        composable(Routes.CONFIRM_ENTRY) {
-            val draft = viewModel.pendingDraft
+        composable(Routes.CONFIRM_ENTRY) { backStackEntry ->
+            // Read once for this visit, not on every recomposition: the draft is dropped from
+            // the ViewModel the moment this screen stops being the one on top, while this
+            // composable is still on its way out — and it must go on showing what it showed,
+            // not mistake "being left" for "nothing to confirm" and navigate somewhere.
+            val draft = remember(backStackEntry) { viewModel.pendingDraft }
             if (draft == null) {
                 // Nothing pending (e.g. process death mid-flow) — nothing to confirm, so
                 // there is nothing safe to show here; bounce back to the code list rather

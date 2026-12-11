@@ -34,6 +34,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -700,6 +701,11 @@ private fun editFieldColors() = OutlinedTextFieldDefaults.colors(
 @Composable
 private fun ShowQrDialog(uri: String, onDismiss: () -> Unit) {
     val qrBitmap = remember(uri) { QrCodeGenerator.generate(uri) }
+    // The picture is the secret. When this dialog goes — Done, back, a tap outside, or the
+    // vault locking and taking the whole screen with it — its pixels are overwritten.
+    DisposableEffect(qrBitmap) {
+        onDispose { QrCodeGenerator.wipe(qrBitmap) }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = FerrumColors.Surface,

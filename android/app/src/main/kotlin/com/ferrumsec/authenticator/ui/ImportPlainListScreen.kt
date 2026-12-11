@@ -133,6 +133,8 @@ fun ImportPlainListScreen(
                         }
                     },
                     enabled = !importing,
+                    // Every line pasted here carries a secret: no learning keyboard.
+                    keyboardOptions = SecretFieldKeyboard.options,
                     modifier = Modifier.fillMaxWidth().height(220.dp),
                     textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
                     placeholder = { Text(text = "otpauth://totp/Example:alice?secret=...") },

@@ -31,6 +31,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -98,6 +99,11 @@ fun PlaintextExportScreen(
         // Every seed in the clear, held only for the save picker's round trip and
         // wiped on every path that doesn't write it — see [PendingExportBytes].
         val pendingExport = remember { PendingExportBytes() }
+        // ...and wiped if this screen goes away while still holding it — left by back, or taken
+        // down with the session when the vault locks. Without this the bytes were only dropped.
+        DisposableEffect(pendingExport) {
+            onDispose { pendingExport.wipe() }
+        }
         var errorText by remember { mutableStateOf<String?>(null) }
 
         // One of the app's own pickers — see [rememberOwnPickerLauncher]: auto-lock is

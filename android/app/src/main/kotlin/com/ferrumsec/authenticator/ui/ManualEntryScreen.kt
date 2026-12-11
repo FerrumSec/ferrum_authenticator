@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -114,10 +115,13 @@ fun ManualEntryScreen(
                 Spacer(modifier = Modifier.height(12.dp))
                 FerrumTextField(label = "Account", value = account, onValueChange = { account = it })
                 Spacer(modifier = Modifier.height(12.dp))
+                // The setup key: shown as typed (it has to be checked against its source), but
+                // on a keyboard that does not learn from it — see [SecretFieldKeyboard].
                 FerrumTextField(
                     label = "Secret (Base32)",
                     value = secret,
                     onValueChange = { secret = it },
+                    keyboardOptions = SecretFieldKeyboard.options,
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 FerrumTextField(
@@ -163,12 +167,18 @@ fun ManualEntryScreen(
 }
 
 @Composable
-private fun FerrumTextField(label: String, value: String, onValueChange: (String) -> Unit) {
+private fun FerrumTextField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+) {
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
         label = { Text(label) },
         singleLine = true,
+        keyboardOptions = keyboardOptions,
         modifier = Modifier.fillMaxWidth(),
         colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = FerrumColors.Accent,
