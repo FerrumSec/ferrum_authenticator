@@ -298,6 +298,200 @@ class VaultSessionInstrumentedTest {
         assertEquals(2, repository.requireHandle().listEntries().size)
     }
 
+    // --- An unlock waits for the last session to stop writing -----------------------------------------
+
+    /**
+     * A repository whose core wipe is held open until [release] is counted down — which is how
+     * a session looks while a save of its own is still inside the vault: the core's `lock()`
+     * has been called and has not returned. [handlesOpened] counts every handle made.
+     */
+    private class HeldWipe(scratch: ScratchVault) {
+        val release = java.util.concurrent.CountDownLatch(1)
+        val handlesOpened = java.util.concurrent.atomic.AtomicInteger(0)
+        val repository = VaultRepository(
+            scratch.vaultFile,
+            openHandle = { path, key ->
+                handlesOpened.incrementAndGet()
+                VaultHandle(path, key)
+            },
+            lockHandle = { handle ->
+                release.await()
+                handle.lock()
+            },
+        )
+    }
+
+    @Test
+    fun anUnlock_makesNoNewHandle_untilThePreviousSessionsWipeHasFinished() {
+        // The lost update: a handle reads the file once and writes back what it holds. A new
+        // one opened while the old one's save is still landing reads the file from before that
+        // save — and its own next save then undoes it.
+        scratch.writeVaultFile()
+        val held = HeldWipe(scratch)
+        held.repository.open(scratch.vaultKey.copyOf())
+        assertEquals(1, held.handlesOpened.get())
+
+        held.repository.lock() // returns after its short wait; the wipe is still "in its save"
+        assertFalse(held.repository.isOpen())
+        assertTrue(held.repository.isPreviousSessionStillEnding)
+
+        val unlocking = kotlin.concurrent.thread { held.repository.open(scratch.vaultKey.copyOf()) }
+        Thread.sleep(600)
+        assertEquals("no second handle beside one that can still write", 1, held.handlesOpened.get())
+        assertFalse(held.repository.isOpen())
+        assertTrue(unlocking.isAlive)
+
+        held.release.countDown() // the old save lets go; the core's lock() returns
+        unlocking.join(10_000)
+
+        assertFalse(unlocking.isAlive)
+        assertEquals(2, held.handlesOpened.get())
+        assertTrue(held.repository.isOpen())
+        assertFalse(held.repository.isPreviousSessionStillEnding)
+        assertEquals(1, held.repository.requireHandle().listEntries().size)
+        held.repository.lock()
+    }
+
+    @Test
+    fun theAppsUnlock_waitsOffTheMainThread_andAsksForNoKey_whileTheLastSessionIsStillSaving() = runBlocking {
+        // No wrapped key is on this scratch phone, so an unlock that gets as far as asking for
+        // the key is refused at once ("can't be opened"). That refusal is the marker here for
+        // "it got past the wait" — no prompt is needed to see it.
+        scratch.writeVaultFile()
+        val held = HeldWipe(scratch)
+        val viewModel = scratch.newViewModel(repository = held.repository)
+        onMain { viewModel.openVault(scratch.vaultKey.copyOf()) }
+        onMain { viewModel.lockVault() }
+        assertTrue(viewModel.isLocked)
+        assertTrue(viewModel.vaultRepository.isPreviousSessionStillEnding)
+        lateinit var activity: androidx.fragment.app.FragmentActivity
+        onMain { activity = androidx.fragment.app.FragmentActivity() }
+
+        val unlocking = async(Dispatchers.Main) { runCatching { viewModel.unlockVault(activity) } }
+        delay(600)
+
+        assertFalse("still waiting: it has not gone on to the key", unlocking.isCompleted)
+        assertEquals("and no handle beside the one that can still write", 1, held.handlesOpened.get())
+        var mainThreadAnswered = false
+        onMain { mainThreadAnswered = true } // the wait is not on the main thread
+        assertTrue(mainThreadAnswered)
+
+        held.release.countDown()
+        val outcome = kotlinx.coroutines.withTimeout(10_000) { unlocking.await() }
+        assertTrue("got ${outcome.exceptionOrNull()}", outcome.exceptionOrNull() is VaultUnopenableException)
+        assertEquals(1, held.handlesOpened.get())
+    }
+
+    @Test
+    fun theWaitBeforeAPrompt_suspendsUntilThatWipeHasFinished_andNotAMomentWhenThereIsNone() = runBlocking {
+        scratch.writeVaultFile()
+        val held = HeldWipe(scratch)
+
+        // Nothing has ever been locked: nothing to wait for.
+        kotlinx.coroutines.withTimeout(2_000) { held.repository.awaitPreviousSessionEnded() }
+
+        held.repository.open(scratch.vaultKey.copyOf())
+        held.repository.lock()
+        val stillWaiting = kotlinx.coroutines.withTimeoutOrNull(600) { held.repository.awaitPreviousSessionEnded() }
+        assertNull("the wipe is held: the wait must not have returned", stillWaiting)
+
+        held.release.countDown()
+        kotlinx.coroutines.withTimeout(10_000) { held.repository.awaitPreviousSessionEnded() }
+        assertFalse(held.repository.isPreviousSessionStillEnding)
+    }
+
+    @Test
+    fun anImportStillSavingAtTheLock_isNeitherLostNorUndone_byTheUnlockThatFollows() {
+        // The same thing against the real core, without a seam: a large import is started, the
+        // vault is locked under it and reopened at once, and something is then saved through
+        // the new handle. Whichever way the race went — the import refused by the lock, or
+        // already in its merge and finishing — the file must agree with what the import said.
+        scratch.writeVaultFile()
+        val repository = VaultRepository(scratch.vaultFile)
+        repository.open(scratch.vaultKey.copyOf())
+        val first = repository.requireHandle()
+        val accounts = 1500
+        val list = (0 until accounts).joinToString("\n") {
+            "otpauth://totp/Example:user$it@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Example"
+        }
+        var imported: Boolean? = null
+        val importing = kotlin.concurrent.thread {
+            imported = try {
+                first.importPlainOtpauthList(list)
+                true
+            } catch (e: FfiVaultException.Locked) {
+                false
+            }
+        }
+        Thread.sleep(150)
+
+        repository.lock()
+        repository.open(scratch.vaultKey.copyOf())
+        val second = repository.requireHandle()
+        val seenByTheNewSession = second.listEntries().size
+        second.setFavorite(second.listEntries().first().id, true) // a save through the new handle
+        importing.join(60_000)
+        repository.lock()
+        assertTrue(repository.lastEndedSession!!.awaitWiped(60_000))
+
+        val expected = if (imported == true) 1 + accounts else 1
+        assertEquals("what the new session opened (import went through: $imported)", expected, seenByTheNewSession)
+        VaultHandle(scratch.vaultFile.absolutePath, scratch.vaultKey.copyOf()).use { fresh ->
+            assertEquals("what is on disk after the new session's save", expected, fresh.listEntries().size)
+        }
+    }
+
+    @Test
+    fun erasingTheVaultFile_alsoWaitsForThatWipe_soAnOldSaveCannotPutTheFileBack() {
+        scratch.writeVaultFile()
+        val held = HeldWipe(scratch)
+        held.repository.open(scratch.vaultKey.copyOf())
+        held.repository.lock()
+
+        var deleted: Boolean? = null
+        val erasing = kotlin.concurrent.thread { deleted = held.repository.deleteVaultFile() }
+        Thread.sleep(600)
+        assertTrue("nothing is removed while the old handle can still write", scratch.vaultFile.exists())
+        assertNull(deleted)
+
+        held.release.countDown()
+        erasing.join(10_000)
+
+        assertEquals(true, deleted)
+        assertFalse(scratch.vaultFile.exists())
+    }
+
+    // --- A wipe that fails ------------------------------------------------------------------------------
+
+    @Test
+    fun aWipeThatThrows_whateverItThrows_takesNothingDown_andStillLetsTheNextUnlockThrough() {
+        // The core's lock() is documented not to fail. If it does, a panic arrives as UniFFI's
+        // InternalException — a plain Exception, not a RuntimeException — on a thread of its
+        // own, where anything uncaught ends the process.
+        val failures: List<Throwable> = listOf(
+            uniffi.ferrum_ffi.InternalException("Rust panic"),
+            IllegalStateException("VaultHandle object has already been destroyed"),
+            UnsatisfiedLinkError("no such symbol"),
+        )
+        for (failure in failures) {
+            scratch.vaultFile.delete()
+            scratch.writeVaultFile()
+            val repository = VaultRepository(scratch.vaultFile, lockHandle = { throw failure })
+            repository.open(scratch.vaultKey.copyOf())
+
+            repository.lock()
+
+            assertTrue("$failure: the wipe still reports that it ended", repository.lastEndedSession!!.awaitWiped(5_000))
+            assertFalse(repository.isPreviousSessionStillEnding)
+            // ...so the next unlock is not left waiting for ever:
+            val reopening = kotlin.concurrent.thread { repository.open(scratch.vaultKey.copyOf()) }
+            reopening.join(10_000)
+            assertFalse("$failure: the next unlock got through", reopening.isAlive)
+            assertTrue(repository.isOpen())
+            assertEquals(1, repository.requireHandle().listEntries().size)
+        }
+    }
+
     // --- The app's one lock point ---------------------------------------------------------------------
 
     @Test

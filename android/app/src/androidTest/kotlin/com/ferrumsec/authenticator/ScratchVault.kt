@@ -154,13 +154,16 @@ internal class ScratchVault(private val tag: String) {
      * re-created without its retained ViewModel, gets. Built on the main thread, as
      * `by viewModels()` would (it registers on `ProcessLifecycleOwner`).
      */
-    fun newViewModel(platform: KeystorePlatform? = null): AppViewModel {
+    fun newViewModel(
+        platform: KeystorePlatform? = null,
+        repository: VaultRepository = VaultRepository(vaultFile),
+    ): AppViewModel {
         lateinit var viewModel: AppViewModel
         onMain {
             val keyStore = keyStore(platform)
             viewModel = AppViewModel(
                 application = app,
-                vaultRepository = VaultRepository(vaultFile),
+                vaultRepository = repository,
                 appPrefs = appPrefs(),
                 autoLockPolicy = AutoLockPolicy(now = { clock }),
                 vaultKeyStore = keyStore,

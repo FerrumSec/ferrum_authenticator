@@ -350,6 +350,12 @@ class AppViewModel internal constructor(
      */
     suspend fun unlockVault(activity: FragmentActivity, userRequestedPasscodeOnly: Boolean = false) {
         try {
+            // If the last session still has a save in the vault, it finishes first — before
+            // the prompt, so that no key is held while waiting, and off the main thread. A new
+            // handle opened beside one that can still write would lose one of the two writes
+            // ([VaultRepository.awaitPreviousSessionEnded]). Almost always there is nothing
+            // to wait for.
+            vaultRepository.awaitPreviousSessionEnded()
             val keyBytes = vaultKeyManager.getOrCreateVaultKey(activity, userRequestedPasscodeOnly)
             try {
                 openAfterAuthentication(keyBytes)

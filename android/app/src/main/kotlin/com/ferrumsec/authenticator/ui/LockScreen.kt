@@ -127,9 +127,18 @@ fun LockScreen(
             return
         }
         isLoading = true
-        statusText = "Unlocking…"
+        // Usually "Unlocking…" straight away. If the last session is still writing a save that
+        // was under way when the app locked, the unlock waits for it first (no second handle
+        // beside one that can still write — `VaultRepository.awaitPreviousSessionEnded`), and
+        // this says what it is waiting for until the prompt can come up.
+        val finishingLastSave = viewModel.vaultRepository.isPreviousSessionStillEnding
+        statusText = if (finishingLastSave) LockScreenCopy.FINISHING_LAST_SAVE else LockScreenCopy.UNLOCKING
         scope.launch {
             try {
+                if (finishingLastSave) {
+                    viewModel.vaultRepository.awaitPreviousSessionEnded()
+                    statusText = LockScreenCopy.UNLOCKING
+                }
                 viewModel.unlockVault(activity, userRequestedPasscodeOnly)
                 statusText = "Locked"
             } catch (e: VaultUnopenableException) {
@@ -470,6 +479,11 @@ internal object LockScreenCopy {
     const val COULD_NOT_CHECK =
         "Ferrum couldn't check this phone's secure storage just now. Nothing is wrong with " +
             "your vault because of that. Try again."
+
+    const val UNLOCKING = "Unlocking…"
+
+    /** Shown instead of [UNLOCKING] while an unlock waits for the last session's save to land. */
+    const val FINISHING_LAST_SAVE = "Finishing a save from before Ferrum locked…"
 
     const val ERASE_NOT_CONFIRMED =
         "Ferrum checked again and this vault may still open, so nothing was erased. Try unlocking."

@@ -7,6 +7,9 @@ import androidx.compose.runtime.setValue
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import uniffi.ferrum_ffi.FfiVaultException
 import uniffi.ferrum_ffi.VaultHandle
 
@@ -27,9 +30,20 @@ object VaultPaths {
  * session; an unlock afterwards starts a *different* one, so a result that was on its way
  * across a lock-and-unlock is still recognised as belonging to a session that is over.
  */
-class VaultSession internal constructor(internal val handle: VaultHandle) {
+class VaultSession internal constructor(
+    internal val handle: VaultHandle,
+    /** The core's wipe. A parameter so a test can hold one open, as a save in flight does. */
+    private val lockHandle: (VaultHandle) -> Unit = { it.lock() },
+) {
 
     private val wiped = CountDownLatch(1)
+
+    /**
+     * Whether this session's wipe has finished — which is the core's `lock()` having returned,
+     * and so the guarantee that this session's handle will never write the vault file again.
+     * Until it has, no other handle may be opened on that file ([VaultRepository.open]).
+     */
+    internal val isWiped: Boolean get() = wiped.count == 0L
 
     /**
      * Wipes the vault key and every seed the core holds for this session
@@ -67,22 +81,33 @@ class VaultSession internal constructor(internal val handle: VaultHandle) {
         }
     }
 
+    /**
+     * Never throws, and always ends by saying it has ended.
+     *
+     * `lock` is documented not to fail. If it does anyway, what comes out is not necessarily a
+     * `RuntimeException`: a panic inside the core arrives as UniFFI's `InternalException`,
+     * which is a plain `Exception`, and a broken native call can raise an `Error`. This runs
+     * on a thread of its own, where anything uncaught takes the whole process down — over a
+     * session that has already ended. So everything is caught; the fallback (dropping the
+     * native object, which wipes the same things once no call is inside it) is tried and
+     * likewise cannot throw; and [wiped] is released whatever happened, because the next
+     * unlock waits on it ([VaultRepository.open]) and must not wait for ever on a wipe that
+     * failed.
+     */
     private fun wipe() {
         try {
-            handle.lock()
-        } catch (e: RuntimeException) {
-            // `lock` cannot fail. If it somehow did, dropping the native object wipes the same
-            // things once no call is inside it.
+            lockHandle(handle)
+        } catch (e: Throwable) {
             try {
                 handle.close()
-            } catch (ignored: RuntimeException) {
+            } catch (ignored: Throwable) {
             }
         } finally {
             wiped.countDown()
         }
     }
 
-    /** Waits for the wipe [lock] started. For tests, and for nothing that draws. */
+    /** Waits for the wipe [lock] started. Blocking: never on the main thread while a UI is waiting. */
     internal fun awaitWiped(timeoutMillis: Long): Boolean = wiped.await(timeoutMillis, TimeUnit.MILLISECONDS)
 }
 
@@ -110,23 +135,88 @@ class VaultSession internal constructor(internal val handle: VaultHandle) {
  * been locked under it, or the call finished but its session had ended meanwhile. Every caller
  * treats it the same way: show nothing — the Lock screen is already what the user sees.
  */
-class VaultRepository(private val vaultFile: File) {
+class VaultRepository(
+    private val vaultFile: File,
+    /** Opens a handle on the vault file. A parameter so a test can see when one is made. */
+    private val openHandle: (path: String, vaultKey: ByteArray) -> VaultHandle = { path, key -> VaultHandle(path, key) },
+    /** The core's wipe — see [VaultSession]. */
+    private val lockHandle: (VaultHandle) -> Unit = { it.lock() },
+) {
 
     /** Production: the app's own vault at [VaultPaths.vaultFile]. */
     constructor(context: Context) : this(VaultPaths.vaultFile(context))
 
     private var session: VaultSession? by mutableStateOf(null)
 
-    /** The session that most recently ended — so a test can wait for its wipe to finish. */
-    internal var lastEndedSession: VaultSession? = null
+    /**
+     * The session that most recently ended. Its wipe may still be running: a save that was in
+     * the vault when the lock landed finishes first, and the core's `lock()` returns only
+     * after it. Until then that session's handle can still write the vault file.
+     */
+    internal var lastEndedSession: VaultSession? by mutableStateOf(null)
         private set
 
     fun isOpen(): Boolean = session != null
 
-    /** Opens (or starts a fresh, empty) vault at this repository's file using 32 raw [vaultKey] bytes. */
+    /**
+     * Whether the last session is still finishing — a save of its own is still in the vault.
+     * The next unlock waits for it ([awaitPreviousSessionEnded]); the Lock screen says so if
+     * the wait is long enough to notice.
+     */
+    val isPreviousSessionStillEnding: Boolean
+        get() = lastEndedSession?.isWiped == false
+
+    /**
+     * Suspends, off the main thread, until the last session's wipe has finished. Call it
+     * before asking the user to authenticate: [open] will not make a new handle before then
+     * either, but it can only wait by blocking.
+     *
+     * Why an unlock has to wait at all: a handle reads the vault file once, when it is made,
+     * and from then on writes back what it holds. Two handles on one file overwrite each
+     * other. If the previous session still had a save in the vault when it was locked — a
+     * large import's merge can take seconds — and a new handle were opened beside it, the new
+     * handle would read the file from before that save, the old save would then land, and the
+     * new handle's next save would silently undo it: an import gone without a word. (Or the
+     * other way round: a change made in the new session reverted on disk by the old save.)
+     * The core's `lock()` returning is exactly the promise that the old handle will never
+     * write again, so that is what is waited for.
+     *
+     * Cannot wait for ever on a wipe that failed: the wipe always reports that it ended
+     * ([VaultSession]). Returns at once when there is nothing to wait for — which is always,
+     * unless a save was in flight at the lock.
+     */
+    suspend fun awaitPreviousSessionEnded() {
+        val previous = lastEndedSession ?: return
+        if (previous.isWiped) return
+        withContext(Dispatchers.IO) {
+            // In slices, so that a caller that goes away is not left parked on a thread.
+            while (!previous.awaitWiped(WIPE_POLL_MILLIS)) {
+                ensureActive()
+            }
+        }
+    }
+
+    /**
+     * Opens (or starts a fresh, empty) vault at this repository's file using 32 raw [vaultKey]
+     * bytes.
+     *
+     * **Never makes a handle while the previous session's can still write** — see
+     * [awaitPreviousSessionEnded] for what that would lose. A caller that awaited first finds
+     * nothing left to wait for here. One that did not is made to wait here, on its own
+     * thread: slower is the only thing that may go wrong.
+     */
     fun open(vaultKey: ByteArray) {
         lock()
-        session = VaultSession(VaultHandle(vaultFile.absolutePath, vaultKey))
+        blockUntilPreviousSessionEnded()
+        session = VaultSession(openHandle(vaultFile.absolutePath, vaultKey), lockHandle)
+    }
+
+    /** Blocks until the last session's handle can no longer write the vault file. */
+    private fun blockUntilPreviousSessionEnded() {
+        val previous = lastEndedSession ?: return
+        while (!previous.awaitWiped(WIPE_POLL_MILLIS)) {
+            // Still inside its last save. Nothing to do but let it finish.
+        }
     }
 
     /** The open handle. Throws [FfiVaultException.Locked] when the vault is not open. */
@@ -189,9 +279,13 @@ class VaultRepository(private val vaultFile: File) {
      * (`<name>.tmp`, where an interrupted atomic save can leave ciphertext). Only ever called to
      * erase a vault that can no longer be opened; see `AppViewModel.eraseUnopenableVault`.
      * `true` only if the file system then says, positively, that the vault file is not there.
+     *
+     * Like [open], it first lets the last session's handle finish: a save still in flight
+     * would otherwise put a vault file back a moment after this had removed it.
      */
     fun deleteVaultFile(): Boolean {
         lock()
+        blockUntilPreviousSessionEnded()
         File(vaultFile.path + TEMP_FILE_SUFFIX).delete()
         vaultFile.delete()
         return FilePresence.of(vaultFile) == Presence.ABSENT
@@ -200,6 +294,9 @@ class VaultRepository(private val vaultFile: File) {
     private companion object {
         /** Must match `core/ffi`'s `TEMP_FILE_SUFFIX` (`vault_handle.rs`). */
         const val TEMP_FILE_SUFFIX = ".tmp"
+
+        /** How often a wait for the previous session's wipe looks up to see whether anyone still wants it. */
+        const val WIPE_POLL_MILLIS = 100L
 
         /**
          * How long [lock] lets the main thread wait for the core's wipe. With nothing else in
