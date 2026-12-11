@@ -17,8 +17,43 @@ import XCTest
 
 final class DeviceVaultStateTests: XCTestCase {
 
-    private func assess(_ file: VaultFilePresence, _ key: KeyMaterialPresence) -> DeviceVaultAssessment {
-        DeviceVaultFacts(vaultFile: file, keyMaterial: key).assessment
+    /// With a device passcode, unless a test says otherwise — the
+    /// ordinary case, and the only one in which the other two readings
+    /// count for anything.
+    private func assess(
+        _ file: VaultFilePresence,
+        _ key: KeyMaterialPresence,
+        passcode: DevicePasscodePresence = .set
+    ) -> DeviceVaultAssessment {
+        DeviceVaultFacts(devicePasscode: passcode, vaultFile: file, keyMaterial: key).assessment
+    }
+
+    // MARK: The passcode comes first
+
+    func testWithNoDevicePasscodeNothingIsConcludedWhateverElseIsOnTheDevice() {
+        // Not "first run", not "unopenable", not even "openable": how the
+        // Keychain answers for the access-controlled key while there is no
+        // passcode is not something to bet a vault on.
+        let files: [VaultFilePresence] = [.absent, .present, .unknown]
+        let keys: [KeyMaterialPresence] = [.none, .wrappingKeyOnly, .wrappedKeyOnly, .complete, .unknown]
+        for file in files {
+            for key in keys {
+                XCTAssertEqual(assess(file, key, passcode: .notSet), .noDevicePasscode, "\(file) + \(key)")
+            }
+        }
+    }
+
+    func testTheReviewersCaseIsAPasscodeMessageNotAnErasableVault() {
+        // Passcode switched off; iOS answers "not found" for the wrapping
+        // key; the vault file and the wrapped key are there.
+        XCTAssertEqual(assess(.present, .wrappedKeyOnly, passcode: .notSet), .noDevicePasscode)
+        // The same readings with a passcode are the dead end they look like.
+        XCTAssertEqual(assess(.present, .wrappedKeyOnly, passcode: .set), .unopenable(.keyMissing))
+    }
+
+    func testWithNoDevicePasscodeTheFlagDecidesTheScreenAndBothAskForAPasscode() {
+        XCTAssertEqual(LaunchRoute.decide(assessment: .noDevicePasscode, onboardingComplete: true), .vault)
+        XCTAssertEqual(LaunchRoute.decide(assessment: .noDevicePasscode, onboardingComplete: false), .onboarding)
     }
 
     // MARK: First run

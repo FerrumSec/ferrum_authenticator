@@ -11,14 +11,18 @@
 //    test set — a fresh copy on every unlock, as the real store does, and
 //    it remembers the last copy it handed out so a test can see what the
 //    session did with it — reports whatever key material the test says
-//    the Keychain holds, and records what the session asked of it.
+//    the Keychain holds and whether the device has a passcode, and records
+//    what the session asked of it.
 //  - `ScriptedReauthenticationProvider` answers each re-authentication in
 //    turn from a list, and counts how often it was asked.
 //  - `VaultSessionSandbox` owns the temporary directory and the defaults
 //    suite a session under test is pointed at, so nothing here reads or
 //    changes the test host app's own vault, Keychain items or preferences.
 //
-//  Shared by `VaultSessionUnopenableTests` and `ExportReauthenticationTests`.
+//  - `DuringUnlock` lets a test do something to a session at the moment
+//    its unlock prompt would be on screen.
+//
+//  Shared by every test file that drives a real `VaultSession`.
 //
 
 import Foundation
@@ -29,19 +33,25 @@ final class FakeVaultKeyProvider: VaultKeyProviding, @unchecked Sendable {
     private let lock = NSLock()
 
     private var _presence: KeyMaterialPresence
+    private var _devicePasscode = DevicePasscodePresence.set
     private var _unlockResult: Result<ReleasedVaultKey, Error>
+    private let whileUnlocking: (@MainActor @Sendable () -> Void)?
     private var _removalError: Error?
     private var _lastReleased: ReleasedVaultKey?
     private var _unlockCallCount = 0
     private var _removeCallCount = 0
     private var _baselineClearCount = 0
 
+    /// `whileUnlocking` runs on the main actor at the point where the real
+    /// key store would have its Face ID / passcode prompt on screen.
     init(
         presence: KeyMaterialPresence,
-        unlockResult: Result<ReleasedVaultKey, Error> = .failure(VaultKeyStoreError.authenticationFailed(-128))
+        unlockResult: Result<ReleasedVaultKey, Error> = .failure(VaultKeyStoreError.authenticationFailed(-128)),
+        whileUnlocking: (@MainActor @Sendable () -> Void)? = nil
     ) {
         _presence = presence
         _unlockResult = unlockResult
+        self.whileUnlocking = whileUnlocking
     }
 
     private func locked<T>(_ body: () -> T) -> T {
@@ -53,6 +63,12 @@ final class FakeVaultKeyProvider: VaultKeyProviding, @unchecked Sendable {
     var presence: KeyMaterialPresence {
         get { locked { _presence } }
         set { locked { _presence = newValue } }
+    }
+
+    /// Whether the device has a passcode. Set, unless a test says not.
+    var devicePasscode: DevicePasscodePresence {
+        get { locked { _devicePasscode } }
+        set { locked { _devicePasscode = newValue } }
     }
 
     var unlockResult: Result<ReleasedVaultKey, Error> {
@@ -74,10 +90,17 @@ final class FakeVaultKeyProvider: VaultKeyProviding, @unchecked Sendable {
     var removeCallCount: Int { locked { _removeCallCount } }
     var baselineClearCount: Int { locked { _baselineClearCount } }
 
+    func devicePasscodePresence() -> DevicePasscodePresence {
+        devicePasscode
+    }
+
     func unlockVaultKey(reason: String, acknowledgingEnrollmentChange: Bool) async throws -> ReleasedVaultKey {
         let result = locked { () -> Result<ReleasedVaultKey, Error> in
             _unlockCallCount += 1
             return _unlockResult
+        }
+        if let whileUnlocking {
+            await whileUnlocking()
         }
         // A copy in a buffer of its own for each unlock: the session
         // overwrites what it is handed, and the key this fake was set up
@@ -106,6 +129,22 @@ final class FakeVaultKeyProvider: VaultKeyProviding, @unchecked Sendable {
 
     func clearBiometryEnrollmentBaseline() {
         locked { _baselineClearCount += 1 }
+    }
+}
+
+/// What a test wants done while an unlock is in progress — at the point
+/// where the Face ID / passcode prompt would be up. Handed to
+/// `FakeVaultKeyProvider(whileUnlocking:)` as `{ during.run() }` before the
+/// session exists, and given the session and the body afterwards.
+@MainActor
+final class DuringUnlock {
+    var session: VaultSession?
+    var body: (VaultSession) -> Void = { _ in }
+
+    func run() {
+        if let session {
+            body(session)
+        }
     }
 }
 

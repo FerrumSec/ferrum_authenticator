@@ -29,6 +29,13 @@
 //    two seconds it is taken off screen and removed, and the cover waits
 //    for that removal as well: UIKit does not complete it in the same turn.
 //
+//  2026-12-11, security review: becoming active is also when the device
+//  may have changed under the app — the user is back from Settings with a
+//  passcode set, or removed. `VaultSession.assessDevice()` is called here,
+//  after the lock decision and before the cover is lowered, so that what
+//  the Lock screen says about the vault (a passcode is needed; it cannot
+//  be opened; start over) is never left over from before.
+//
 
 import Combine
 import Foundation
@@ -100,6 +107,7 @@ final class AppLockCoordinator: ObservableObject {
     private let coverScheduler: AutoLockScheduler
     private let appearance: () -> AppearanceMode
     private let isVaultLocked: () -> Bool
+    private let deviceMayHaveChanged: () -> Void
 
     private var pendingCoverCheck: AutoLockCancellable?
     private var cancellables: Set<AnyCancellable> = []
@@ -122,6 +130,7 @@ final class AppLockCoordinator: ObservableObject {
             prompts: session.systemPrompts,
             isVaultLocked: { [weak session] in session?.isUnlocked != true },
             lockVault: { [weak session] in session?.lock() },
+            deviceMayHaveChanged: { [weak session] in _ = session?.assessDevice() },
             scheduler: scheduler,
             clock: clock,
             cover: cover,
@@ -138,6 +147,7 @@ final class AppLockCoordinator: ObservableObject {
         prompts: SelfInitiatedPromptTracker,
         isVaultLocked: @escaping () -> Bool,
         lockVault: @escaping () -> Void,
+        deviceMayHaveChanged: @escaping () -> Void = {},
         scheduler: AutoLockScheduler,
         clock: AutoLockClock,
         cover: PrivacyCovering,
@@ -155,6 +165,7 @@ final class AppLockCoordinator: ObservableObject {
         self.coverScheduler = coverScheduler
         self.appearance = appearance
         self.isVaultLocked = isVaultLocked
+        self.deviceMayHaveChanged = deviceMayHaveChanged
 
         notificationCenter.publisher(for: UIApplication.willResignActiveNotification)
             .sink { [weak self] _ in self?.handleWillResignActive() }
@@ -196,6 +207,12 @@ final class AppLockCoordinator: ObservableObject {
         // Lock first (if the idle delay ran out while away), and only then
         // touch the cover.
         autoLock.appDidBecomeActive()
+        // The user may be coming back from Settings: a passcode set or
+        // removed, Face ID re-enrolled. Whatever the Lock screen was
+        // saying about the vault is read again now — after the lock
+        // decision, since nothing is read while the vault is open, and
+        // before the cover comes down, so a stale verdict is never shown.
+        deviceMayHaveChanged()
         lowerCoverOnceNothingLockedCanShow()
     }
 

@@ -77,6 +77,16 @@ enum VaultPathsError: Error, Equatable {
     case applicationSupportDirectoryUnavailable
 }
 
+/// What identifies one particular vault file on disk without reading it:
+/// its file number, its size and when it was last written. Every save by
+/// the core is a new file renamed into place, so any change to the vault
+/// changes at least the first of these.
+struct VaultFileIdentity: Equatable, Sendable {
+    var fileNumber: UInt64?
+    var size: UInt64?
+    var modified: Date?
+}
+
 enum VaultPaths {
     /// The vault file's name within its own per-bundle-ID subdirectory of
     /// Application Support. `.ferrumvault` matches the extension
@@ -231,6 +241,26 @@ enum VaultPaths {
             applicationSupportDirectory: applicationSupportDirectory,
             creatingApplicationSupport: false
         ).appendingPathComponent(vaultFileName)
+    }
+
+    /// Which file the vault file is right now — enough to tell, later,
+    /// whether it is still the same one. Attributes only, never contents;
+    /// `nil` when there is no vault file or it cannot be looked up.
+    static func vaultFileIdentity(
+        fileManager: FileManager = .default,
+        applicationSupportDirectory: URL? = nil
+    ) -> VaultFileIdentity? {
+        guard let file = try? vaultFileLocation(
+            fileManager: fileManager,
+            applicationSupportDirectory: applicationSupportDirectory
+        ), let attributes = try? fileManager.attributesOfItem(atPath: file.path) else {
+            return nil
+        }
+        return VaultFileIdentity(
+            fileNumber: (attributes[.systemFileNumber] as? NSNumber)?.uint64Value,
+            size: (attributes[.size] as? NSNumber)?.uint64Value,
+            modified: attributes[.modificationDate] as? Date
+        )
     }
 
     /// Whether the vault file exists, without creating the directory it

@@ -73,6 +73,26 @@
 //    is overwritten as soon as the core has been handed it, and equally
 //    when the unlock fails.
 //
+//  2026-12-11, security review of the above:
+//
+//  - Whether the device has a passcode is established before anything
+//    else is read or concluded (`DeviceVaultFacts.devicePasscode`). With
+//    none, the session reports `.devicePasscodeNotSet` and nothing else —
+//    no "cannot be opened" verdict, no erase.
+//  - A verdict is not left standing. `assessDevice()` is called again
+//    whenever what it reads could have changed — when the app becomes
+//    active (`AppLockCoordinator`), when the Lock screen appears, before
+//    an erase is offered for confirmation — and replaces or withdraws
+//    whatever it reported before. A rejected key, which the device's
+//    facts cannot show, stands only for as long as the vault file is the
+//    very one the key was refused for (`VaultFileIdentity`).
+//  - With no vault file on the device there is nothing to lose, so when
+//    an unlock fails there for a reason other than the user cancelling or
+//    a biometric lockout, the session offers to start over
+//    (`startOverOffered`, `startOverWithNothingStored()`).
+//  - A failed unlock goes through `lock()` like every other way the vault
+//    stops being open; there is no second place that handles it.
+//
 
 import Foundation
 import LocalAuthentication
@@ -139,7 +159,7 @@ enum VaultSessionError: Error, Equatable {
             case .biometryEnrollmentChanged:
                 return .biometryEnrollmentChanged
             case .keyGenerationFailed, .keychainFailed, .inconsistentKeyState,
-                 .cryptoOperationFailed, .unexpectedKeyLength:
+                 .cryptoOperationFailed, .unexpectedKeyLength, .unwrapRefused:
                 return .vaultUnavailable(String(describing: keyStoreError))
             }
         }
@@ -168,13 +188,14 @@ enum VaultSessionError: Error, Equatable {
     ///   means the file's own key was not on the device at all —
     ///   `.keyMissing`.
     ///
-    /// Everything else is retryable: a cancelled, failed or locked-out
-    /// authentication and a Secure Enclave refusal all arrive as
-    /// `authenticationFailed` and cannot be told apart, so none of them is
-    /// ever treated as permanent; Keychain and key-generation failures may
-    /// be transient; and the core's other errors (a file it cannot read, a
-    /// format or version it does not know) do not prove the vault is lost —
-    /// a newer build may well open it.
+    /// Everything else is retryable: a cancelled or locked-out
+    /// authentication (`authenticationFailed`) is the user's own; a key
+    /// the Secure Enclave would not release for any other reason
+    /// (`unwrapRefused`) proves nothing about the vault; Keychain and
+    /// key-generation failures may be transient; and the core's other
+    /// errors (a file it cannot read, a format or version it does not
+    /// know) do not prove the vault is lost — a newer build may well open
+    /// it. None of them is ever treated as permanent.
     static func forUnlockFailure(_ error: Error, keyOrigin: ReleasedVaultKey.Origin?) -> VaultSessionError {
         if let keyStoreError = error as? VaultKeyStoreError {
             switch keyStoreError {
@@ -186,7 +207,8 @@ enum VaultSessionError: Error, Equatable {
                 return .biometryEnrollmentChanged
             case .inconsistentKeyState:
                 return .vaultUnopenable(.keyMissing)
-            case .keyGenerationFailed, .keychainFailed, .cryptoOperationFailed, .unexpectedKeyLength:
+            case .keyGenerationFailed, .keychainFailed, .cryptoOperationFailed, .unexpectedKeyLength,
+                 .unwrapRefused:
                 return .unlockFailed
             }
         }
@@ -197,6 +219,35 @@ enum VaultSessionError: Error, Equatable {
             return .vaultFileError(VaultFileErrorMessage.message(for: vaultError))
         }
         return .unlockFailed
+    }
+
+    /// Whether a failed unlock is of the kind after which starting over
+    /// may be offered — *if* there is also no vault file on the device,
+    /// which is `VaultEraser.mayStartOver`'s question, not this one's.
+    ///
+    /// Not after the user's own authentication did not complete (a
+    /// cancelled prompt, a biometric lockout): trying again is the answer
+    /// there. Not after the two failures that have a screen of their own
+    /// (no device passcode; a changed biometric enrolment), nor after the
+    /// one that already is an unopenable verdict. And not when the vault's
+    /// location itself could not be resolved, since then nothing is known
+    /// about what is stored. After anything else — the key not released,
+    /// a Keychain failure, the core refusing, an error with no name —
+    /// unlocking failed for a reason the user did not cause.
+    static func unlockFailureAllowsStartingOver(_ error: Error) -> Bool {
+        if let keyStoreError = error as? VaultKeyStoreError {
+            switch keyStoreError {
+            case .authenticationFailed, .passcodeNotSet, .biometryEnrollmentChanged, .inconsistentKeyState:
+                return false
+            case .unwrapRefused, .keyGenerationFailed, .keychainFailed, .cryptoOperationFailed,
+                 .unexpectedKeyLength:
+                return true
+            }
+        }
+        if error is VaultPathsError {
+            return false
+        }
+        return true
     }
 }
 
@@ -212,6 +263,9 @@ struct VaultStorage {
     /// Removes the vault file and anything the core left beside it.
     var removeVaultFile: () throws -> Void
     var clearOnboardingFlag: () -> Void
+    /// Which file the vault file is right now, without reading it; `nil`
+    /// when there is none or it cannot be looked up.
+    var vaultFileIdentity: () -> VaultFileIdentity?
 
     static func system(
         defaults: UserDefaults = .standard,
@@ -229,6 +283,9 @@ struct VaultStorage {
             },
             clearOnboardingFlag: {
                 defaults.removeObject(forKey: OnboardingFlag.defaultsKey)
+            },
+            vaultFileIdentity: {
+                VaultPaths.vaultFileIdentity(applicationSupportDirectory: applicationSupportDirectory)
             }
         )
     }
@@ -267,10 +324,18 @@ final class VaultSession: ObservableObject {
     @Published private(set) var lastError: VaultSessionError?
 
     /// What the device held the last time it was read: at launch
-    /// (`assessDevice()`), before each unlock, and after an erase.
-    /// `RootView` routes on it (`LaunchRoute`). `.undetermined` until the
-    /// first reading — creating a session reads nothing.
+    /// (`assessDevice()`), whenever the app becomes active, when the Lock
+    /// screen appears, before each unlock, and after an erase. `RootView`
+    /// routes on it (`LaunchRoute`). `.undetermined` until the first
+    /// reading — creating a session reads nothing.
     @Published private(set) var deviceAssessment: DeviceVaultAssessment = .undetermined
+
+    /// Whether the Lock screen may offer to start over: the last unlock
+    /// failed for a reason other than the user cancelling or a biometric
+    /// lockout, *and* there is definitely no vault file on this device —
+    /// no accounts stored, so nothing to lose. Withdrawn as soon as either
+    /// stops being true (`assessDevice()`, the next unlock attempt).
+    @Published private(set) var startOverOffered = false
 
     /// Counts the system prompts this app has itself put on screen (Face
     /// ID/passcode here; the camera-permission alert from the two scanner
@@ -285,6 +350,21 @@ final class VaultSession: ObservableObject {
     /// key bytes while the vault is open. Wiped in `lock()`.
     private let secrets: SecretHolderRegistry
     private var handle: VaultHandle?
+    /// The vault file the core refused the key for, when the standing
+    /// verdict is `.keyRejected`. That verdict is about this file and no
+    /// other: the device's facts cannot show a wrong key, so it is kept
+    /// only while the file is still the same one.
+    private var rejectedVaultFile: VaultFileIdentity?
+    /// Unlock attempts that have gone past their own reading of the
+    /// device and not ended yet. While there is one, nothing else reads
+    /// the device and nothing is erased: the key store may be half-way
+    /// through creating key material, and the attempt's own Face ID prompt
+    /// makes the app resign and become active — which asks for a reading —
+    /// as a matter of course.
+    private var unlocksInFlight = 0
+    /// A reading was asked for while an unlock was running. It is taken as
+    /// soon as the last one ends.
+    private var readingAskedForDuringUnlock = false
 
     init(
         keyStore: any VaultKeyProviding = VaultKeyStore(),
@@ -303,42 +383,137 @@ final class VaultSession: ObservableObject {
     // MARK: What is on this device
 
     private func currentFacts() -> DeviceVaultFacts {
-        DeviceVaultFacts(vaultFile: storage.vaultFilePresence(), keyMaterial: keyStore.keyMaterialPresence())
+        // The passcode first: without one the other two readings are not
+        // to be trusted, and `DeviceVaultFacts.assessment` ignores them.
+        DeviceVaultFacts(
+            devicePasscode: keyStore.devicePasscodePresence(),
+            vaultFile: storage.vaultFilePresence(),
+            keyMaterial: keyStore.keyMaterialPresence()
+        )
     }
 
-    /// Reads what is on the device and acts on the two findings that need
-    /// no authentication to be certain of:
+    /// Reads what is on the device and reports what needs no
+    /// authentication to be certain of:
     ///
+    /// - no device passcode (`.noDevicePasscode`): `.devicePasscodeNotSet`
+    ///   in `lastError`, in place of whatever was there, and nothing else;
     /// - nothing here at all (`.firstRun`): the onboarding flag and the
     ///   biometric baseline, if a restore brought them along, are stale and
     ///   are cleared;
     /// - a vault that cannot be opened (`.unopenable`): reported in
     ///   `lastError`, so the Lock screen says so instead of prompting.
     ///
-    /// Looks only — two Keychain existence queries and one file lookup; no
-    /// prompt, nothing released. Called by the app at launch and by
+    /// It also *withdraws* what an earlier reading reported and this one
+    /// no longer supports — a verdict, the passcode message, "could not
+    /// check", the start-over offer — so nothing the Lock screen shows
+    /// outlives the state it was true of. A rejected key is the one
+    /// verdict the facts cannot re-establish; it is kept while the vault
+    /// file is still the file the key was refused for, and dropped
+    /// otherwise.
+    ///
+    /// Looks only — one question to LocalAuthentication, two Keychain
+    /// existence queries and file attributes; no prompt, nothing released.
+    /// Called at launch, when the app becomes active, when the Lock screen
+    /// appears, before an erase is offered for confirmation, and by
     /// `unlock()` before each attempt. While the vault is open there is
-    /// nothing to find out, and nothing is read.
+    /// nothing to find out, and nothing is read. While an unlock is
+    /// running nothing is read either — the attempt read the device
+    /// itself, and what it finds decides what is reported — but the
+    /// request is remembered and the reading taken when the attempt ends.
     @discardableResult
     func assessDevice() -> DeviceVaultAssessment {
         guard handle == nil else { return deviceAssessment }
-        let assessment = currentFacts().assessment
-        adopt(assessment)
-        return assessment
+        guard unlocksInFlight == 0 else {
+            readingAskedForDuringUnlock = true
+            return deviceAssessment
+        }
+        let facts = currentFacts()
+        if startOverOffered, !VaultEraser.mayStartOver(facts: facts) {
+            startOverOffered = false
+        }
+        if keyRejectionStillStands(given: facts) {
+            return deviceAssessment
+        }
+        adopt(facts.assessment)
+        return facts.assessment
+    }
+
+    /// Whether the standing verdict is a rejected key and everything it
+    /// rested on is still there: a passcode, both halves of the key, and
+    /// the same vault file.
+    private func keyRejectionStillStands(given facts: DeviceVaultFacts) -> Bool {
+        guard lastError == .vaultUnopenable(.keyRejected),
+              deviceAssessment == .unopenable(.keyRejected),
+              let rejectedVaultFile else {
+            return false
+        }
+        return VaultEraser.mayErase(provenReason: .keyRejected, facts: facts)
+            && facts.assessment == .openable
+            && storage.vaultFileIdentity() == rejectedVaultFile
     }
 
     private func adopt(_ assessment: DeviceVaultAssessment) {
         switch assessment {
+        case .noDevicePasscode:
+            report(.devicePasscodeNotSet)
         case .firstRun:
             keyStore.clearBiometryEnrollmentBaseline()
             storage.clearOnboardingFlag()
-            if case .vaultUnopenable = lastError { lastError = nil }
+            withdrawWhatAReadingReported()
         case .unopenable(let reason):
-            lastError = .vaultUnopenable(reason)
-        case .openable, .undetermined:
-            if case .vaultUnopenable = lastError { lastError = nil }
+            report(.vaultUnopenable(reason))
+        case .openable:
+            withdrawWhatAReadingReported()
+        case .undetermined:
+            // The device has a passcode but could not be read. A verdict
+            // that stood is not established any more — it gives way to
+            // "could not check", so the erase it offered goes with it —
+            // and the passcode message is simply out of date.
+            switch lastError {
+            case .vaultUnopenable:
+                report(.vaultStateUnknown)
+            case .devicePasscodeNotSet:
+                report(nil)
+            default:
+                break
+            }
         }
-        deviceAssessment = assessment
+        // A rejected key is the one verdict no reading can establish;
+        // `assessDevice()` only gets here once it no longer stands.
+        rejectedVaultFile = nil
+        if deviceAssessment != assessment {
+            deviceAssessment = assessment
+        }
+    }
+
+    /// Sets `lastError` — only when it changes, so that a reading which
+    /// finds everything as it was publishes nothing.
+    private func report(_ error: VaultSessionError?) {
+        if lastError != error {
+            lastError = error
+        }
+    }
+
+    /// Clears `lastError` if it is one of the things `assessDevice()`
+    /// itself reports. Anything an unlock attempt reported — a cancelled
+    /// authentication, a file error — is not this method's to clear.
+    private func withdrawWhatAReadingReported() {
+        switch lastError {
+        case .vaultUnopenable, .devicePasscodeNotSet, .vaultStateUnknown:
+            lastError = nil
+        default:
+            break
+        }
+    }
+
+    private func makeEraser() -> VaultEraser {
+        VaultEraser(
+            facts: { [unowned self] in self.currentFacts() },
+            removeKeyMaterial: { [keyStore] in try keyStore.removeKeyMaterial() },
+            clearBiometryBaseline: { [keyStore] in keyStore.clearBiometryEnrollmentBaseline() },
+            removeVaultFile: storage.removeVaultFile,
+            clearOnboardingFlag: storage.clearOnboardingFlag
+        )
     }
 
     /// Erases a vault that can no longer be opened — the vault file, the
@@ -347,51 +522,57 @@ final class VaultSession: ObservableObject {
     /// whether it did.
     ///
     /// Does nothing unless this session has itself established that the
-    /// vault is unopenable (`lastError` is `.vaultUnopenable`), and
-    /// `VaultEraser` re-reads the device before removing anything. It
-    /// never runs against an open vault, releases no key and shows
-    /// nothing (I5, I8). The caller is responsible for the user's explicit
-    /// confirmation.
+    /// vault is unopenable (`lastError` is `.vaultUnopenable`) and that
+    /// still holds when the device is read again here; `VaultEraser` then
+    /// reads it once more before removing anything, and refuses if the
+    /// device has no passcode. It never runs against an open vault,
+    /// releases no key and shows nothing (I5, I8). The caller is
+    /// responsible for the user's explicit confirmation.
     @discardableResult
     func eraseUnopenableVault() -> Bool {
-        guard handle == nil, !isUnlocked, case .vaultUnopenable(let reason) = lastError else {
+        guard handle == nil, !isUnlocked, unlocksInFlight == 0 else { return false }
+        // The verdict the screen was showing may be from another moment.
+        assessDevice()
+        guard case .vaultUnopenable(let reason) = lastError else {
             return false
         }
-        let eraser = VaultEraser(
-            facts: { [unowned self] in self.currentFacts() },
-            removeKeyMaterial: { [keyStore] in try keyStore.removeKeyMaterial() },
-            clearBiometryBaseline: { [keyStore] in keyStore.clearBiometryEnrollmentBaseline() },
-            removeVaultFile: storage.removeVaultFile,
-            clearOnboardingFlag: storage.clearOnboardingFlag
-        )
         do {
-            try eraser.erase(proven: reason)
-            lastError = nil
+            try makeEraser().erase(proven: reason)
+            rejectedVaultFile = nil
+            startOverOffered = false
+            report(nil)
             deviceAssessment = .firstRun
             return true
         } catch {
             // Say what is true of the device now, not what was true before
-            // the attempt.
-            let facts = currentFacts()
-            switch facts.assessment {
-            case .firstRun:
-                // Everything is gone after all; only the tidying-up was
-                // missed.
-                adopt(.firstRun)
-                return true
-            case .unopenable(let reasonNow):
-                adopt(.unopenable(reasonNow))
-            case .openable, .undetermined:
-                if !VaultEraser.mayErase(provenReason: reason, facts: facts) {
-                    // No longer provably unopenable: back to an ordinary
-                    // locked vault, with nothing offered but "try again".
-                    lastError = .vaultStateUnknown
-                    deviceAssessment = facts.assessment
-                }
-                // Otherwise nothing was removed and the same rejected key
-                // and vault file are still there: the state stands.
-            }
-            return false
+            // the attempt. (After a failure part-way the key material may
+            // be gone, which is a verdict of its own.)
+            return assessDevice() == .firstRun
+        }
+    }
+
+    /// Removes the key material where there is no vault file for it to
+    /// protect, so the app starts over at onboarding. Returns whether it
+    /// did.
+    ///
+    /// Does nothing unless the offer stands (`startOverOffered`) when the
+    /// device is read again here; `VaultEraser.startOver()` then reads it
+    /// once more and refuses if a vault file is present, if its presence
+    /// cannot be told, or if the device has no passcode. Nothing is ever
+    /// removed without this being called from an explicit, confirmed tap.
+    @discardableResult
+    func startOverWithNothingStored() -> Bool {
+        guard handle == nil, !isUnlocked, unlocksInFlight == 0 else { return false }
+        assessDevice()
+        guard startOverOffered else { return false }
+        do {
+            try makeEraser().startOver()
+            startOverOffered = false
+            report(nil)
+            deviceAssessment = .firstRun
+            return true
+        } catch {
+            return assessDevice() == .firstRun
         }
     }
 
@@ -407,23 +588,47 @@ final class VaultSession: ObservableObject {
     /// this still succeeds rather than permanently losing the vault.
     ///
     /// Before anything is asked of the user, the device is read
-    /// (`assessDevice()`): a vault whose key material is gone is reported
-    /// as `.vaultUnopenable` at once — no prompt, and no new key generated
-    /// beside a vault file it could never open — and a reading that could
-    /// not be taken ends the attempt with `.vaultStateUnknown` rather than
-    /// risk either mistake.
+    /// (`assessDevice()`): with no device passcode the attempt ends there
+    /// with `.devicePasscodeNotSet`; a vault whose key material is gone is
+    /// reported as `.vaultUnopenable` at once — no prompt, and no new key
+    /// generated beside a vault file it could never open — and a reading
+    /// that could not be taken ends the attempt with `.vaultStateUnknown`
+    /// rather than risk either mistake.
     @discardableResult
     func unlock(acknowledgingEnrollmentChange: Bool = false) async -> Bool {
-        lastError = nil
+        if startOverOffered {
+            startOverOffered = false
+        }
+        // What the last attempt reported is over. What a *reading*
+        // reported is `assessDevice()`'s to keep or withdraw, next.
+        switch lastError {
+        case .vaultUnopenable, .devicePasscodeNotSet, .vaultStateUnknown, nil:
+            break
+        default:
+            lastError = nil
+        }
         switch assessDevice() {
-        case .unopenable:
+        case .noDevicePasscode, .unopenable:
             // `assessDevice()` has put it in `lastError`.
             return false
         case .undetermined:
-            lastError = .vaultStateUnknown
+            report(.vaultStateUnknown)
             return false
         case .firstRun, .openable:
             break
+        }
+
+        // From here until this call returns, the device is this attempt's:
+        // see `unlocksInFlight`. A reading asked for meanwhile — the Face
+        // ID prompt going away makes the app become active, which asks —
+        // is taken once the attempt has ended and said what it found.
+        unlocksInFlight += 1
+        defer {
+            unlocksInFlight -= 1
+            if unlocksInFlight == 0, readingAskedForDuringUnlock {
+                readingAskedForDuringUnlock = false
+                assessDevice()
+            }
         }
 
         // The vault key is in the shell for the length of this call and no
@@ -451,25 +656,36 @@ final class VaultSession: ObservableObject {
             self.handle = handle
             self.isUnlocked = true
             self.deviceAssessment = .openable
+            report(nil)
             refreshEntries()
             return true
         } catch {
-            self.handle = nil
-            self.isUnlocked = false
+            // The vault is not open — and that is handled in one place
+            // only, whichever way it came about.
+            lock()
+
             let failure = VaultSessionError.forUnlockFailure(error, keyOrigin: keyOrigin)
             if case .vaultUnopenable(let reason) = failure {
                 deviceAssessment = .unopenable(reason)
+                // A rejected key is a verdict about this particular file.
+                rejectedVaultFile = reason == .keyRejected ? storage.vaultFileIdentity() : nil
             }
             self.lastError = failure
+            // With no vault file there is nothing to lose: if this was not
+            // the user's own doing, offer the way out. Read afresh — the
+            // attempt itself may have created key material.
+            startOverOffered = VaultSessionError.unlockFailureAllowsStartingOver(error)
+                && VaultEraser.mayStartOver(facts: currentFacts())
             return false
         }
     }
 
-    /// **The one place in the shell where "the vault is locking" is
+    /// **The one place in the shell where "the vault is no longer open" is
     /// handled.** Everything that locks the vault — the auto-lock policy
-    /// through `AppLockCoordinator`, and anything added later — calls
-    /// this, and nothing else in the shell reacts to a lock by clearing
-    /// state of its own. Nothing sensitive survives it (I2/I5/I8):
+    /// through `AppLockCoordinator`, a failed unlock, and anything added
+    /// later — calls this, and nothing else in the shell reacts to a lock
+    /// by clearing state of its own. Nothing sensitive survives it
+    /// (I2/I5/I8):
     ///
     /// 1. Every seed, passphrase and key-bearing value the shell holds
     ///    outside the core is given up, synchronously, before anything is

@@ -54,3 +54,29 @@ enum UnopenableVaultCopy {
 
     static let eraseFailed = "Ferrum couldn't erase the vault. Try again."
 }
+
+/// What the Lock screen (and onboarding's app-lock step) says when
+/// unlocking has failed for a reason that is not the user's own doing and
+/// there is no vault file on this iPhone (`VaultSession.startOverOffered`).
+/// The point it has to make, and the one a test pins: no accounts are
+/// stored here, so starting over loses nothing. Fixed strings, like the
+/// rest of this file; not in the Quar file either.
+enum StartOverCopy {
+    static let offer =
+        "No accounts are stored in Ferrum on this iPhone, so nothing would be lost by starting over. "
+        + "If unlocking keeps failing, you can set Ferrum's lock up again."
+
+    static let button = "Start over"
+
+    static let confirmationTitle = "Start over?"
+
+    static let confirmationMessage =
+        "Ferrum's lock on this iPhone will be set up again from the beginning. No accounts are stored "
+        + "here, so nothing is lost. A backup file you exported is not affected — you can import it "
+        + "afterwards."
+
+    static let confirmButton = "Start over"
+    static let cancelButton = "Cancel"
+
+    static let failed = "Ferrum couldn't start over. Try again."
+}

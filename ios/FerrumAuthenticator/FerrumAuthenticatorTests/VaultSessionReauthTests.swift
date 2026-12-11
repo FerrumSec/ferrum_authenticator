@@ -125,26 +125,6 @@ final class VaultSessionReauthTests: XCTestCase {
         }
     }
 
-    /// `VaultKeyStore.unlockVaultKey` consults this first, off the main
-    /// actor, from inside the unlock prompt's scope — which makes it a
-    /// place to observe that scope from without touching the Keychain.
-    /// Reporting "no device authentication" then ends the unlock with
-    /// FR-LK-6's refusal before any key is created.
-    private struct ObservingAuthenticationAvailability: DeviceAuthenticationAvailability {
-        let whileUnlockIsRunning: @MainActor () -> Void
-
-        func canEvaluateDeviceOwnerAuthentication() -> (canEvaluate: Bool, error: NSError?) {
-            if Thread.isMainThread {
-                MainActor.assumeIsolated { whileUnlockIsRunning() }
-            } else {
-                DispatchQueue.main.sync {
-                    MainActor.assumeIsolated { whileUnlockIsRunning() }
-                }
-            }
-            return (false, NSError(domain: LAError.errorDomain, code: LAError.passcodeNotSet.rawValue))
-        }
-    }
-
     @MainActor
     private final class RecordingCover: PrivacyCovering {
         private(set) var isRaised = false
@@ -169,6 +149,7 @@ final class VaultSessionReauthTests: XCTestCase {
         let settings: AppSettings
         private(set) var session: VaultSession!
         private(set) var coordinator: AppLockCoordinator!
+        private(set) var keys: FakeVaultKeyProvider!
         private(set) var sessionChangeCount = 0
         /// Whatever a `whilePromptIsUp` closure wants to hand back to its
         /// test.
@@ -193,21 +174,33 @@ final class VaultSessionReauthTests: XCTestCase {
             settings = AppSettings(defaults: defaults)
             settings.autoLockTiming = timing
 
-            let keyStore = VaultKeyStore(
-                keyTagSuffix: "VaultSessionReauthTests.\(name)",
-                authenticationAvailability: ObservingAuthenticationAvailability(
-                    whileUnlockIsRunning: { [unowned self] in whilePromptIsUp(self) }
-                ),
-                defaults: defaults
+            // The key store is stood in for: a device with a passcode and
+            // nothing of Ferrum's on it, whose unlock "prompt" runs
+            // `whilePromptIsUp` and is then cancelled. (It used to be the
+            // real `VaultKeyStore` with a fake that reported no device
+            // passcode and observed the unlock from inside that question.
+            // The passcode is now asked about before every reading of the
+            // device, not only inside an unlock, so that was no longer a
+            // place to observe the prompt's scope from.)
+            let keyStore = FakeVaultKeyProvider(
+                presence: .none,
+                whileUnlocking: { [unowned self] in whilePromptIsUp(self) }
             )
+            keys = keyStore
             session = VaultSession(
                 keyStore: keyStore,
                 reauthProvider: InterruptingReauthenticationProvider(
                     shouldSucceed: reauthenticationSucceeds,
                     whilePromptIsUp: { [unowned self] in whilePromptIsUp(self) }
                 ),
-                storage: .system(defaults: defaults, applicationSupportDirectory: vaultDirectory)
+                storage: .system(defaults: defaults, applicationSupportDirectory: vaultDirectory),
+                secrets: SecretHolderRegistry()
             )
+            // As `FerrumAuthenticatorApp` does at launch. Every later
+            // reading — the coordinator takes one each time the app
+            // becomes active — finds the device as it was and publishes
+            // nothing, so a change still means a lock.
+            session.assessDevice()
             coordinator = AppLockCoordinator(
                 settings: settings,
                 session: session,
@@ -343,7 +336,7 @@ final class VaultSessionReauthTests: XCTestCase {
         let unlocked = await wiring.session.unlock()
 
         XCTAssertFalse(unlocked)
-        XCTAssertEqual(wiring.session.lastError, .devicePasscodeNotSet)
+        XCTAssertEqual(wiring.session.lastError, .authenticationFailed)
         XCTAssertEqual(wiring.observations, [true], "unlock() must run the key-store call inside the prompt scope")
         XCTAssertFalse(wiring.session.systemPrompts.isPromptInFlight, "and leave nothing in flight when it fails")
         XCTAssertEqual(
@@ -351,5 +344,46 @@ final class VaultSessionReauthTests: XCTestCase {
             AutoLockController.promptHandBackGrace,
             "the unlock prompt's resign-active did not start the one-minute idle clock"
         )
+    }
+
+    // MARK: Coming back to the app reads the device again
+
+    func testComingBackWithNoPasscodeSaysSoAndComingBackWithOneTakesItAway() {
+        // Security review, 2026-12-11. The real session behind the real
+        // coordinator, wired as the app wires them: the only thing that
+        // happens between the user switching the passcode off in Settings
+        // and the Lock screen saying so is the app becoming active.
+        let wiring = Wiring(timing: .immediately, name: "passcode")
+        XCTAssertNil(wiring.session.lastError)
+
+        wiring.resignActive()
+        wiring.enterBackground()
+        wiring.keys.devicePasscode = .notSet
+        wiring.becomeActive()
+
+        XCTAssertEqual(wiring.session.lastError, .devicePasscodeNotSet)
+        XCTAssertEqual(wiring.session.deviceAssessment, .noDevicePasscode)
+
+        wiring.resignActive()
+        wiring.enterBackground()
+        wiring.keys.devicePasscode = .set
+        wiring.becomeActive()
+
+        XCTAssertNil(wiring.session.lastError)
+        XCTAssertEqual(wiring.session.deviceAssessment, .firstRun)
+    }
+
+    func testComingBackToADeviceThatHasNotChangedPublishesNothing() {
+        // The re-read runs on every activation. `Wiring` tells a lock by
+        // the session publishing a change — and so, in the app, does every
+        // view observing the session — so a reading that finds nothing new
+        // has to be silent.
+        let wiring = Wiring(timing: .fiveMinutes, name: "unchanged")
+
+        for _ in 1...3 {
+            wiring.becomeActive()
+        }
+
+        XCTAssertEqual(wiring.sessionChangeCount, 0)
     }
 }

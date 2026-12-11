@@ -53,6 +53,24 @@
 //    survive the largest accessibility text sizes without clipping
 //    (FR-AX-2); the ordinary locked layout is unchanged.
 //
+//  2026-12-11, security review:
+//
+//  - What this screen says about the vault is never left over from an
+//    earlier moment. `VaultSession.assessDevice()` is called when the
+//    screen appears and again before the erase confirmation is put, on top
+//    of the re-read on every return to the app (`AppLockCoordinator`) and
+//    the ones `VaultSession` and `VaultEraser` do before removing
+//    anything. With no device passcode the session reports only that, so
+//    the unopenable layout and its erase button cannot be reached; set a
+//    passcode in Settings and come back, and the screen shows what is true
+//    then. No "Check again" control: every way the answer can change means
+//    leaving the app, and coming back re-reads.
+//  - When unlocking fails for a reason that is not the user's own and
+//    there is no vault file on this iPhone — nothing stored, nothing to
+//    lose — the ordinary unlock controls are joined by an offer to start
+//    over (`StartOverOfferView`). Without that offer the locked layout is
+//    exactly the `s2` one, as before.
+//
 
 import SwiftUI
 
@@ -61,12 +79,16 @@ struct LockScreenView: View {
     @State private var isAuthenticating = false
     @State private var isConfirmingErase = false
     @State private var eraseFailed = false
+    @State private var isConfirmingStartOver = false
+    @State private var startOverFailed = false
     @AccessibilityFocusState private var confirmationHasFocus: Bool
 
     var body: some View {
         Group {
             if case .vaultUnopenable(let reason) = session.lastError {
                 unopenableContent(reason)
+            } else if session.startOverOffered {
+                lockedContentWithStartOver
             } else {
                 lockedContent
             }
@@ -91,9 +113,13 @@ struct LockScreenView: View {
             // Most launches should only need one Face ID glance, not an
             // extra tap — but never auto-retry FR-LK-6/FR-LK-4's distinct
             // states, since those need the user to read the message first.
-            // The same goes for a vault that cannot be opened: it is in
-            // `lastError` before this screen appears, and nothing is
-            // prompted for.
+            // The same goes for a vault that cannot be opened, and for a
+            // device with no passcode: nothing is prompted for.
+            //
+            // Whatever was read before this screen appeared is read again
+            // first, so the message it opens with — or the absence of one
+            // — is true now, not as of launch.
+            session.assessDevice()
             if !session.isUnlocked, session.lastError == nil {
                 attemptUnlock()
             }
@@ -202,7 +228,14 @@ struct LockScreenView: View {
                 } else {
                     Button(UnopenableVaultCopy.eraseButton) {
                         eraseFailed = false
-                        isConfirmingErase = true
+                        // Read the device again before putting the
+                        // question. If the verdict no longer holds — a
+                        // passcode was removed, the key is back — this
+                        // layout is replaced and nothing is asked.
+                        session.assessDevice()
+                        if case .vaultUnopenable = session.lastError {
+                            isConfirmingErase = true
+                        }
                     }
                     .font(.body.weight(.semibold))
                     .foregroundStyle(FerrumTheme.destructive)
@@ -220,6 +253,73 @@ struct LockScreenView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.bottom, 36)
+        }
+        // A verdict that is withdrawn takes its half-answered question
+        // with it: should one be reported again later, it starts from the
+        // button, and from a fresh reading.
+        .onDisappear { isConfirmingErase = false }
+    }
+
+    // MARK: Locked, nothing stored, and unlocking keeps failing
+
+    /// The ordinary locked screen — same header, same message, same unlock
+    /// controls — with the offer to start over underneath. Scrolls, since
+    /// the offer adds several lines and must not clip at the largest text
+    /// sizes (FR-AX-2).
+    private var lockedContentWithStartOver: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                heroMark
+
+                Text("Ferrum Authenticator")
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(FerrumTheme.titleText)
+                    .padding(.top, 12)
+
+                Text("Locked")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(FerrumTheme.secondaryText)
+                    .padding(.top, 4)
+
+                if let error = session.lastError {
+                    Text(error.message)
+                        .font(.footnote)
+                        .foregroundStyle(FerrumTheme.warningText)
+                        .multilineTextAlignment(.center)
+                        .padding(12)
+                        .background(FerrumTheme.warningBackground, in: RoundedRectangle(cornerRadius: 12))
+                        .padding(.horizontal, 28)
+                        .padding(.top, 20)
+                }
+
+                faceIDButton
+                    .padding(.top, 28)
+                    .padding(.bottom, 16)
+
+                Text("Unlock with Face ID")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(FerrumTheme.titleText)
+
+                Button(passcodeButtonTitle) {
+                    attemptUnlock()
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(FerrumTheme.accent)
+                .disabled(isAuthenticating)
+                .padding(.top, 10)
+
+                StartOverOfferView(isConfirming: $isConfirmingStartOver, failed: $startOverFailed)
+                    .padding(.horizontal, 28)
+                    .padding(.top, 28)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.bottom, 36)
+        }
+        // An offer that is withdrawn takes its half-answered question
+        // with it, as the erase above does.
+        .onDisappear {
+            isConfirmingStartOver = false
+            startOverFailed = false
         }
     }
 

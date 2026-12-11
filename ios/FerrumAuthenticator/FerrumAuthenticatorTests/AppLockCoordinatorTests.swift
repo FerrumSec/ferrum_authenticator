@@ -71,6 +71,12 @@ final class AppLockCoordinatorTests: XCTestCase {
         var timing: AutoLockTiming
         var appearance = AppearanceMode.system
         var vaultIsLocked = false
+        /// How often the coordinator asked for the device to be read
+        /// again. Entered in `events` too when `logsRereads` is set — off
+        /// by default, so the tests about locking and the cover read as
+        /// they always did.
+        private(set) var rereadCount = 0
+        var logsRereads = false
         private(set) var events: [String] = []
         private(set) var cover: RecordingCover!
         private(set) var coordinator: AppLockCoordinator!
@@ -86,6 +92,12 @@ final class AppLockCoordinatorTests: XCTestCase {
                 lockVault: { [unowned self] in
                     self.vaultIsLocked = true
                     self.events.append("lock")
+                },
+                deviceMayHaveChanged: { [unowned self] in
+                    self.rereadCount += 1
+                    if self.logsRereads {
+                        self.events.append("re-read")
+                    }
                 },
                 scheduler: lockScheduler,
                 clock: clock,
@@ -188,6 +200,63 @@ final class AppLockCoordinatorTests: XCTestCase {
         harness.resignActive()
 
         XCTAssertEqual(harness.events, ["cover up", "cover down", "cover up", "lock"])
+    }
+
+    // MARK: What is on the device is read again on return
+
+    func testBecomingActiveReadsTheDeviceAgainAfterTheLockDecisionAndBeforeTheCoverComesDown() {
+        // Security review, 2026-12-11: the user may be coming back from
+        // Settings with a passcode set, or removed. After the lock
+        // decision, because nothing is read while the vault is open;
+        // before the cover is lowered, so a stale verdict is never shown.
+        let harness = Harness(.fiveMinutes)
+        harness.logsRereads = true
+
+        harness.resignActive()
+        harness.enterBackground()
+        harness.clock.advance(by: 3_600)
+        harness.becomeActive()
+
+        XCTAssertEqual(harness.events, ["cover up", "lock", "re-read"])
+
+        harness.runNextCoverCheck()
+
+        XCTAssertEqual(harness.events, ["cover up", "lock", "re-read", "cover down"])
+    }
+
+    func testAnEarlyReturnReadsTheDeviceAgainBeforeTheCoverComesDownToo() {
+        let harness = Harness(.fiveMinutes)
+        harness.logsRereads = true
+
+        harness.resignActive()
+        harness.clock.advance(by: 10)
+        harness.becomeActive()
+
+        XCTAssertEqual(harness.events, ["cover up", "re-read", "cover down"])
+    }
+
+    func testTheDeviceIsReadAgainOnEveryReturnAndOnlyThen() {
+        let harness = Harness(.immediately)
+
+        harness.resignActive()
+        harness.enterBackground()
+        XCTAssertEqual(harness.rereadCount, 0, "leaving reads nothing")
+
+        harness.becomeActive()
+        XCTAssertEqual(harness.rereadCount, 1)
+
+        harness.resignActive()
+        harness.becomeActive()
+        XCTAssertEqual(harness.rereadCount, 2)
+    }
+
+    func testTheVeryFirstActivationReadsTheDeviceToo() {
+        // Launch: `didBecomeActive` with no resign-active before it.
+        let harness = Harness(.immediately)
+
+        harness.becomeActive()
+
+        XCTAssertEqual(harness.rereadCount, 1)
     }
 
     // MARK: Return to the foreground

@@ -34,8 +34,8 @@ final class VaultEraserTests: XCTestCase {
 
         struct Refused: Error {}
 
-        init(_ file: VaultFilePresence, _ key: KeyMaterialPresence) {
-            facts = DeviceVaultFacts(vaultFile: file, keyMaterial: key)
+        init(_ file: VaultFilePresence, _ key: KeyMaterialPresence, passcode: DevicePasscodePresence = .set) {
+            facts = DeviceVaultFacts(devicePasscode: passcode, vaultFile: file, keyMaterial: key)
         }
 
         private func record(_ event: Event) {
@@ -138,7 +138,9 @@ final class VaultEraserTests: XCTestCase {
         assertThrows(.notProvenUnopenable) { try device.eraser.erase(proven: .keyMissing) }
 
         XCTAssertEqual(device.events, [])
-        XCTAssertEqual(device.facts, DeviceVaultFacts(vaultFile: .present, keyMaterial: .complete))
+        XCTAssertEqual(
+            device.facts, DeviceVaultFacts(devicePasscode: .set, vaultFile: .present, keyMaterial: .complete)
+        )
     }
 
     func testARejectedKeyDoesNotJustifyErasingWhereThereIsNoVaultFileToHaveRejectedIt() {
@@ -171,7 +173,7 @@ final class VaultEraserTests: XCTestCase {
         let keys: [KeyMaterialPresence] = [.none, .wrappingKeyOnly, .wrappedKeyOnly, .complete, .unknown]
         for file in files {
             for key in keys {
-                let facts = DeviceVaultFacts(vaultFile: file, keyMaterial: key)
+                let facts = DeviceVaultFacts(devicePasscode: .set, vaultFile: file, keyMaterial: key)
                 let provablyMissing = facts.assessment == .unopenable(.keyMissing)
                 XCTAssertEqual(
                     VaultEraser.mayErase(provenReason: .keyMissing, facts: facts), provablyMissing, "\(facts)"
@@ -183,6 +185,136 @@ final class VaultEraserTests: XCTestCase {
                 )
             }
         }
+    }
+
+    // MARK: No device passcode: nothing is removed, whatever the facts look like
+
+    func testWithNoDevicePasscodeTheEraserRefusesEvenWhatLooksUnopenable() {
+        // The reviewer's case: passcode off, the Keychain answers "not
+        // found" for the wrapping key. With a passcode these facts are an
+        // unopenable vault; without one they prove nothing, and removing
+        // the wrapped key could turn a state that recovers into one that
+        // cannot.
+        let looksUnopenable: [(VaultFilePresence, KeyMaterialPresence)] = [
+            (.present, .wrappedKeyOnly), (.present, .none), (.present, .wrappingKeyOnly), (.absent, .wrappedKeyOnly),
+            (.present, .complete),
+        ]
+        for (file, key) in looksUnopenable {
+            for reason in [VaultUnopenableReason.keyMissing, .keyRejected] {
+                let device = FakeDevice(file, key, passcode: .notSet)
+
+                assertThrows(.notProvenUnopenable) { try device.eraser.erase(proven: reason) }
+
+                XCTAssertEqual(device.events, [], "\(file) + \(key), \(reason)")
+                XCTAssertFalse(VaultEraser.mayErase(provenReason: reason, facts: device.facts))
+            }
+        }
+    }
+
+    func testThePasscodeIsCheckedByTheEraserItselfNotOnlyByWhoeverCallsIt() {
+        // Unopenable when the screen was drawn; the passcode is gone by
+        // the time the erase is confirmed.
+        let device = FakeDevice(.present, .none)
+        XCTAssertTrue(VaultEraser.mayErase(provenReason: .keyMissing, facts: device.facts))
+
+        device.facts.devicePasscode = .notSet
+
+        assertThrows(.notProvenUnopenable) { try device.eraser.erase(proven: .keyMissing) }
+        XCTAssertEqual(device.events, [])
+    }
+
+    func testWithNoDevicePasscodeEvenAnEmptyDeviceIsNotTidiedUp() {
+        // "Nothing left" is itself a conclusion from the Keychain.
+        let device = FakeDevice(.absent, .none, passcode: .notSet)
+
+        assertThrows(.notProvenUnopenable) { try device.eraser.erase(proven: .keyMissing) }
+        assertThrows(.notProvenEmpty) { try device.eraser.startOver() }
+
+        XCTAssertEqual(device.events, [])
+    }
+
+    // MARK: Starting over where nothing is stored
+
+    func testStartingOverRemovesTheKeyMaterialWhereThereIsNoVaultFile() throws {
+        for key in [KeyMaterialPresence.complete, .wrappingKeyOnly] {
+            let device = FakeDevice(.absent, key)
+
+            try device.eraser.startOver()
+
+            XCTAssertEqual(device.facts.assessment, .firstRun, "\(key)")
+            XCTAssertEqual(
+                device.events,
+                [.removedKeyMaterial, .clearedBaseline, .removedVaultFile, .clearedBaseline, .clearedOnboardingFlag],
+                "\(key): the same order as an erase; the vault-file step only tidies a leftover temporary file"
+            )
+        }
+    }
+
+    func testStartingOverNeverTouchesKeyMaterialBesideAVaultFile() {
+        // Present: there may be accounts in it. Unknown: there may be a
+        // vault file. Either way the key is all that could open it.
+        for file in [VaultFilePresence.present, .unknown] {
+            for key in [KeyMaterialPresence.none, .wrappingKeyOnly, .wrappedKeyOnly, .complete, .unknown] {
+                let device = FakeDevice(file, key)
+
+                assertThrows(.notProvenEmpty) { try device.eraser.startOver() }
+
+                XCTAssertEqual(device.events, [], "\(file) + \(key)")
+                XCTAssertFalse(VaultEraser.mayStartOver(facts: device.facts), "\(file) + \(key)")
+            }
+        }
+    }
+
+    func testStartingOverRefusesWhenTheKeychainCannotBeReadOrThePasscodeIsGone() {
+        let unreadable = FakeDevice(.absent, .unknown)
+        assertThrows(.notProvenEmpty) { try unreadable.eraser.startOver() }
+        XCTAssertEqual(unreadable.events, [])
+
+        let noPasscode = FakeDevice(.absent, .complete, passcode: .notSet)
+        assertThrows(.notProvenEmpty) { try noPasscode.eraser.startOver() }
+        XCTAssertEqual(noPasscode.events, [])
+    }
+
+    func testMayStartOverIsExactlyNoVaultFileAPasscodeAndAKeyToRemove() {
+        let files: [VaultFilePresence] = [.absent, .present, .unknown]
+        let keys: [KeyMaterialPresence] = [.none, .wrappingKeyOnly, .wrappedKeyOnly, .complete, .unknown]
+        for passcode in [DevicePasscodePresence.set, .notSet] {
+            for file in files {
+                for key in keys {
+                    let facts = DeviceVaultFacts(devicePasscode: passcode, vaultFile: file, keyMaterial: key)
+                    let expected = passcode == .set && file == .absent && (key == .complete || key == .wrappingKeyOnly)
+                    XCTAssertEqual(VaultEraser.mayStartOver(facts: facts), expected, "\(facts)")
+                }
+            }
+        }
+    }
+
+    func testAnOrphanedWrappedKeyIsTheUnopenableVerdictsBusinessNotStartOvers() {
+        // It already has a way out, worded as what it is.
+        let device = FakeDevice(.absent, .wrappedKeyOnly)
+
+        assertThrows(.notProvenEmpty) { try device.eraser.startOver() }
+        XCTAssertEqual(device.facts.assessment, .unopenable(.keyMissing))
+    }
+
+    func testAFailedStartOverLeavesTheFlagAndCanBeRunAgain() throws {
+        let device = FakeDevice(.absent, .complete)
+        device.keyRemovalFails = true
+
+        assertThrows(.stepFailed(.keyMaterial)) { try device.eraser.startOver() }
+        XCTAssertEqual(device.events, [])
+
+        device.keyRemovalFails = false
+        try device.eraser.startOver()
+        XCTAssertEqual(device.events.last, .clearedOnboardingFlag)
+    }
+
+    func testStartingOverOnADeviceThatIsAlreadyEmptyOnlyTidiesUp() throws {
+        let device = FakeDevice(.absent, .none)
+
+        try device.eraser.startOver()
+
+        XCTAssertEqual(device.events, [.clearedBaseline, .clearedOnboardingFlag])
     }
 
     // MARK: Failures leave it repeatable
@@ -312,7 +444,7 @@ final class VaultFilePresenceTests: XCTestCase {
 
         XCTAssertEqual(presence(), .unknown)
         XCTAssertNotEqual(
-            DeviceVaultFacts(vaultFile: presence(), keyMaterial: .none).assessment, .firstRun,
+            DeviceVaultFacts(devicePasscode: .set, vaultFile: presence(), keyMaterial: .none).assessment, .firstRun,
             "and so it can never be taken for a first run"
         )
     }
@@ -364,6 +496,7 @@ final class VaultFilePresenceTests: XCTestCase {
         let eraser = VaultEraser(
             facts: {
                 DeviceVaultFacts(
+                    devicePasscode: .set,
                     vaultFile: VaultPaths.vaultFilePresence(applicationSupportDirectory: directory),
                     keyMaterial: keyMaterial
                 )
@@ -380,7 +513,9 @@ final class VaultFilePresenceTests: XCTestCase {
         XCTAssertFalse(defaults.bool(forKey: OnboardingFlag.defaultsKey))
         XCTAssertEqual(
             LaunchRoute.decide(
-                assessment: DeviceVaultFacts(vaultFile: presence(), keyMaterial: keyMaterial).assessment,
+                assessment: DeviceVaultFacts(
+                    devicePasscode: .set, vaultFile: presence(), keyMaterial: keyMaterial
+                ).assessment,
                 onboardingComplete: defaults.bool(forKey: OnboardingFlag.defaultsKey)
             ),
             .onboarding

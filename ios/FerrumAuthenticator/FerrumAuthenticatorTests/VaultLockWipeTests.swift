@@ -22,6 +22,7 @@
 //
 
 import Combine
+import Security
 import XCTest
 @testable import FerrumAuthenticator
 
@@ -161,6 +162,109 @@ final class VaultLockWipeTests: XCTestCase {
         session.lock()
 
         XCTAssertEqual(elsewhere.text, "not this session's")
+    }
+
+    // MARK: A failed unlock goes through lock() too
+
+    /// Security review, 2026-12-11: the failed-unlock path used to put the
+    /// session back to "locked" by itself, past `lock()`. Whatever
+    /// `lock()` does — today the wipe, later the core's own call — it now
+    /// does for a failed unlock as well, because there is one place.
+    @MainActor
+    func testAFailedUnlockGivesUpEverythingALockDoes() async throws {
+        try sandbox.createVault(sealedUnder: VaultSessionSandbox.key(seed: 1))
+        let failures: [(String, Result<ReleasedVaultKey, Error>)] = [
+            ("the prompt was cancelled", .failure(VaultKeyStoreError.authenticationFailed(-2))),
+            ("the key was not released", .failure(VaultKeyStoreError.unwrapRefused(errSecAuthFailed))),
+            ("the Keychain failed", .failure(VaultKeyStoreError.keychainFailed(errSecInteractionNotAllowed))),
+            ("Face ID was re-enrolled", .failure(VaultKeyStoreError.biometryEnrollmentChanged)),
+            (
+                "the core refused the key",
+                .success(ReleasedVaultKey(key: VaultSessionSandbox.key(seed: 200), origin: .unwrappedExisting))
+            ),
+        ]
+        for (name, result) in failures {
+            let secrets = SecretHolderRegistry()
+            let keys = FakeVaultKeyProvider(presence: .complete, unlockResult: result)
+            let session = makeSession(keys, secrets: secrets)
+            let typed = SecretText(registry: secrets)
+            let drafts = PendingEntryDrafts(registry: secrets)
+            typed.text = "JBSWY3DPEHPK3PXP"
+            let token = drafts.hold(try parseOtpauth(uri: Self.link.absoluteString))
+
+            let unlocked = await session.unlock()
+
+            XCTAssertFalse(unlocked, name)
+            XCTAssertFalse(session.isUnlocked, name)
+            XCTAssertTrue(session.entries.isEmpty, name)
+            XCTAssertEqual(typed.text, "", "\(name): what lock() wipes, a failed unlock wipes")
+            XCTAssertNil(drafts.value(for: token), name)
+        }
+    }
+
+    @MainActor
+    func testAFailedUnlockWipesBeforeItReportsWhatWentWrong() async throws {
+        // The same order as any lock: by the time the failure is published
+        // — which is what redraws the Lock screen — nothing is held.
+        let secrets = SecretHolderRegistry()
+        let keys = FakeVaultKeyProvider(presence: .complete)
+        let session = makeSession(keys, secrets: secrets)
+        let typed = SecretText(registry: secrets)
+        typed.text = "still here?"
+
+        var heldWhenTheFailureWasPublished: [String] = []
+        let observation = session.$lastError.dropFirst().sink { error in
+            if error != nil {
+                heldWhenTheFailureWasPublished.append(typed.text)
+            }
+        }
+
+        await session.unlock()
+
+        XCTAssertEqual(session.lastError, .authenticationFailed)
+        XCTAssertEqual(heldWhenTheFailureWasPublished, [""])
+        observation.cancel()
+    }
+
+    @MainActor
+    func testAFailedUnlockOfAnOpenVaultLeavesItLockedLikeAnyOtherLock() async throws {
+        // Not something a screen does today, but the one place handles it:
+        // the open vault is closed and what the shell held is given up.
+        let secrets = SecretHolderRegistry()
+        let (session, keys) = try await unlockedSession(secrets: secrets, accounts: 2)
+        XCTAssertEqual(session.entries.count, 2)
+        let passphrase = SecretText(registry: secrets)
+        passphrase.text = "correct horse battery staple"
+
+        keys.unlockResult = .failure(VaultKeyStoreError.authenticationFailed(-2))
+        let unlocked = await session.unlock()
+
+        XCTAssertFalse(unlocked)
+        XCTAssertFalse(session.isUnlocked)
+        XCTAssertTrue(session.entries.isEmpty)
+        XCTAssertEqual(passphrase.text, "")
+        XCTAssertThrowsError(try session.currentCode(entryId: "anything")) { error in
+            XCTAssertEqual(error as? VaultSessionError, .notUnlocked)
+        }
+    }
+
+    @MainActor
+    func testAnUnlockThatSucceedsWipesNothing() async throws {
+        // The control: only the failing path goes through `lock()`.
+        try sandbox.createVault(sealedUnder: VaultSessionSandbox.key(seed: 1))
+        let secrets = SecretHolderRegistry()
+        let keys = FakeVaultKeyProvider(
+            presence: .complete,
+            unlockResult: .success(ReleasedVaultKey(key: VaultSessionSandbox.key(seed: 1), origin: .unwrappedExisting))
+        )
+        let session = makeSession(keys, secrets: secrets)
+        let held = SecretText(registry: secrets)
+        held.text = "kept"
+
+        let unlocked = await session.unlock()
+
+        XCTAssertTrue(unlocked)
+        XCTAssertEqual(held.text, "kept")
     }
 
     // MARK: A held link is the one thing a lock leaves alone

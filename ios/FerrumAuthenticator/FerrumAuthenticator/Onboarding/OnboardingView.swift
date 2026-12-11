@@ -52,6 +52,8 @@ struct OnboardingView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var step = 0
     @State private var isAuthenticating = false
+    @State private var isConfirmingStartOver = false
+    @State private var startOverFailed = false
 
     private let stepCount = 3
 
@@ -167,6 +169,23 @@ struct OnboardingView: View {
                     .multilineTextAlignment(.center)
                     .padding(12)
                     .background(FerrumTheme.warningBackground, in: RoundedRectangle(cornerRadius: 12))
+            }
+
+            // A reinstall can land here with a key in the Keychain that
+            // the Secure Enclave no longer honours: setting up the lock
+            // then fails every time. With no vault file on this iPhone
+            // there is nothing to lose, and the session offers the way
+            // out (see `StartOverOfferView`).
+            if !session.isUnlocked, session.startOverOffered {
+                StartOverOfferView(isConfirming: $isConfirmingStartOver, failed: $startOverFailed)
+            }
+        }
+        // An offer that is withdrawn takes its half-answered question
+        // with it.
+        .onChange(of: session.startOverOffered) { _, offered in
+            if !offered {
+                isConfirmingStartOver = false
+                startOverFailed = false
             }
         }
     }

@@ -26,8 +26,27 @@
 //  that is provable — never on a failed, cancelled or locked-out
 //  authentication, and never on a reading that could not be taken.
 //
+//  And never while the device has no passcode (security review,
+//  2026-12-11). The wrapping key is created under an access control that
+//  needs the device passcode; nobody can say from reading how the Keychain
+//  answers for such a key while the passcode is switched off, or whether
+//  the key is usable again once a passcode is set. If iOS answers "not
+//  found", the facts would read "wrapped key only" and an erase would turn
+//  a state that might recover by itself into one that cannot. So whether
+//  the device has a passcode is established *first*, and without one
+//  nothing at all is concluded about the vault: the app asks for a
+//  passcode and offers nothing else.
+//
 
 import Foundation
+
+/// Whether the device has a passcode — whether iOS can authenticate its
+/// owner at all (FR-LK-6). Read before anything else, because without one
+/// the Keychain readings below are not to be trusted.
+enum DevicePasscodePresence: Equatable, Sendable {
+    case set
+    case notSet
+}
 
 /// Whether the on-device vault file is there.
 enum VaultFilePresence: Equatable, Sendable {
@@ -68,6 +87,9 @@ enum VaultUnopenableReason: Equatable, Sendable {
 }
 
 enum DeviceVaultAssessment: Equatable, Sendable {
+    /// The device has no passcode. Nothing is concluded about the vault or
+    /// its key — not "first run", not "unopenable" — until it has one.
+    case noDevicePasscode
     /// No vault file and no key material: this device has never been set
     /// up, whatever a restored preference says.
     case firstRun
@@ -82,10 +104,12 @@ enum DeviceVaultAssessment: Equatable, Sendable {
 }
 
 struct DeviceVaultFacts: Equatable, Sendable {
+    var devicePasscode: DevicePasscodePresence
     var vaultFile: VaultFilePresence
     var keyMaterial: KeyMaterialPresence
 
-    /// What the two readings mean together.
+    /// What the readings mean together. The passcode comes first: without
+    /// one, the other two are not looked at.
     ///
     /// The vault key exists in exactly one place: wrapped, in the
     /// Keychain, under a wrapping key that never leaves the Secure
@@ -102,6 +126,9 @@ struct DeviceVaultFacts: Equatable, Sendable {
     /// *wrong*. Only an attempt to open the file can show that; see
     /// `VaultUnopenableReason.keyRejected`.
     var assessment: DeviceVaultAssessment {
+        guard devicePasscode == .set else {
+            return .noDevicePasscode
+        }
         switch (vaultFile, keyMaterial) {
         case (.unknown, _), (_, .unknown):
             return .undetermined
@@ -128,14 +155,16 @@ enum LaunchRoute: Equatable, Sendable {
     ///   and offers the way out — also when the flag is not set, because
     ///   onboarding's app-lock step could never succeed against it.
     /// - Otherwise the flag decides, as it always did. That includes an
-    ///   undetermined reading: nothing is concluded from it.
+    ///   undetermined reading and a device with no passcode: nothing is
+    ///   concluded from either, and both screens the flag can lead to say
+    ///   what is needed.
     static func decide(assessment: DeviceVaultAssessment, onboardingComplete: Bool) -> LaunchRoute {
         switch assessment {
         case .firstRun:
             return .onboarding
         case .unopenable:
             return .vault
-        case .openable, .undetermined:
+        case .openable, .undetermined, .noDevicePasscode:
             return onboardingComplete ? .vault : .onboarding
         }
     }

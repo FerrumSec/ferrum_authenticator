@@ -96,6 +96,25 @@
 //    Security framework returns the unwrapped key. It is released as soon
 //    as its bytes have been copied out; its memory is the system's.
 //
+//  2026-12-11 (security review):
+//
+//  - `devicePasscodePresence()` answers "does this device have a passcode"
+//    on its own, so `VaultSession` can establish that *before* it reads or
+//    concludes anything else (it used to surface only as `passcodeNotSet`
+//    from inside an unlock, after the Keychain had been read).
+//  - A failed unwrap is no longer one undifferentiated
+//    `authenticationFailed`. When the failure is the user's own
+//    authentication not completing — cancelled, by them or by the system,
+//    or biometrics locked out — it still is. Anything else is
+//    `unwrapRefused`: the key was not released for a reason retrying
+//    cannot be expected to change. Nothing permanent follows from that
+//    while a vault file exists; where there is none, it is what lets the
+//    Lock screen offer to start over (`VaultEraser.mayStartOver`). The
+//    split is made from the error's domain *and* code — the same number
+//    means different things from LocalAuthentication, the Security
+//    framework and CryptoTokenKit — using Apple's documented codes, not
+//    codes observed on hardware.
+//
 
 import Foundation
 import Security
@@ -113,10 +132,20 @@ enum VaultKeyStoreError: Error, Equatable {
     /// nothing in this state.
     case passcodeNotSet
 
-    /// The user cancelled, failed, or the system declined the
-    /// authentication prompt tied to the Secure Enclave key's access
-    /// control, or the subsequent decrypt failed for any other reason.
+    /// The authentication prompt tied to the Secure Enclave key's access
+    /// control did not complete: the user cancelled it, the system or the
+    /// app took it away, or biometrics are locked out. The user's own
+    /// doing, or the moment's — trying again is the answer. See
+    /// `VaultKeyStore.isAuthenticationNotCompleted(domain:code:)` for
+    /// exactly which errors.
     case authenticationFailed(OSStatus)
+
+    /// The Secure Enclave key's decrypt failed with anything else: the key
+    /// was not released, and not because an authentication was cancelled
+    /// or locked out. A key that came back with a restore and is no
+    /// longer honoured would end up here; so would any failure this code
+    /// has no name for. Never treated as proof that a vault is lost.
+    case unwrapRefused(OSStatus)
 
     /// `SecKeyCreateRandomKey` could not create the Secure Enclave wrapping
     /// key (e.g. no Secure Enclave on this device/host), or the access
@@ -258,6 +287,9 @@ struct ReleasedVaultKey: Sendable {
 /// fixed key, which is what lets the real session be unlocked against the
 /// real core without a device's authentication.
 protocol VaultKeyProviding: AnyObject, Sendable {
+    /// Whether the device has a passcode at all. Asked before anything
+    /// else is read or concluded.
+    func devicePasscodePresence() -> DevicePasscodePresence
     func unlockVaultKey(reason: String, acknowledgingEnrollmentChange: Bool) async throws -> ReleasedVaultKey
     func keyMaterialPresence() -> KeyMaterialPresence
     func removeKeyMaterial() throws
@@ -383,6 +415,14 @@ final class VaultKeyStore: VaultKeyProviding, @unchecked Sendable {
         recordCurrentBiometryEnrollmentState()
 
         return ReleasedVaultKey(bytes: WipeableBytes(copying: plaintext), origin: origin)
+    }
+
+    /// Whether iOS can authenticate the device's owner at all — in
+    /// practice, whether a passcode is set (FR-LK-6). The same question
+    /// `unlockVaultKey` asks first, answered through the same seam,
+    /// without touching the Keychain.
+    func devicePasscodePresence() -> DevicePasscodePresence {
+        authenticationAvailability.canEvaluateDeviceOwnerAuthentication().canEvaluate ? .set : .notSet
     }
 
     /// Which of the two Keychain items exist. Looks; never creates,
@@ -662,12 +702,89 @@ final class VaultKeyStore: VaultKeyProviding, @unchecked Sendable {
         guard let plaintext = SecKeyCreateDecryptedData(
             authenticatedKey, Self.wrapAlgorithm, wrapped as CFData, &error
         ) else {
-            throw VaultKeyStoreError.authenticationFailed(Self.osStatus(from: error, fallback: errSecAuthFailed))
+            throw Self.unwrapFailure(from: error)
         }
         // Copied out into an array the caller overwrites. The `CFData` the
         // Security framework returned is released here; its memory is the
         // system's and is not ours to overwrite.
         return [UInt8](plaintext as Data)
+    }
+
+    /// What a failed unwrap is reported as, from the domain and code of
+    /// the error the Security framework gave (`nil` when it gave none).
+    static func unwrapFailure(domain: String?, code: Int) -> VaultKeyStoreError {
+        let status = OSStatus(truncatingIfNeeded: code)
+        return isAuthenticationNotCompleted(domain: domain, code: code)
+            ? .authenticationFailed(status)
+            : .unwrapRefused(status)
+    }
+
+    private static func unwrapFailure(from error: Unmanaged<CFError>?) -> VaultKeyStoreError {
+        guard let error = error?.takeRetainedValue() else {
+            return .unwrapRefused(errSecAuthFailed)
+        }
+        return unwrapFailure(domain: CFErrorGetDomain(error) as String?, code: CFErrorGetCode(error))
+    }
+
+    /// The domain CryptoTokenKit reports in (`TKErrorDomain`), through
+    /// which every Secure Enclave key operation goes, and its "cancelled
+    /// by the user" code (`TKError.Code.canceledByUser`). Spelled out so
+    /// the app does not link that framework for two constants; a test
+    /// checks both against the framework's own.
+    static let cryptoTokenKitErrorDomain = "CryptoTokenKit"
+    static let cryptoTokenKitCanceledByUser = -4
+
+    /// Whether an error says the authentication prompt did not complete:
+    /// the user cancelled it, chose the fallback, the system or the app
+    /// took it away (`.notInteractive` is what a prompt raised while the
+    /// app is not active gets), or biometrics are locked out.
+    ///
+    /// **The domain is part of the answer.** A Secure Enclave key
+    /// operation can fail in three domains, and the same small negative
+    /// numbers mean unrelated things in each: `-3` is "the user chose the
+    /// fallback" from LocalAuthentication and "corrupted data" from
+    /// CryptoTokenKit — which is just what a key the Secure Enclave no
+    /// longer honours may answer with — and `-8` is a biometric lockout
+    /// from one and "bad parameter" from the other. So only these count:
+    ///
+    /// - LocalAuthentication: `userCancel`, `userFallback`, `systemCancel`,
+    ///   `appCancel`, `notInteractive`, `biometryLockout`;
+    /// - the Security framework's own `errSecUserCanceled`;
+    /// - CryptoTokenKit's `canceledByUser`.
+    ///
+    /// Everything else — any other code, any other domain, no error at
+    /// all, and `LAError.authenticationFailed`, which this access
+    /// control's passcode fallback should never let through for a working
+    /// key — is "not released for some other reason" (`unwrapRefused`).
+    ///
+    /// The list is from Apple's documentation and headers, not from
+    /// watching a real device fail each way. The two ways of being wrong
+    /// are not equal, and the list leans to the harmless one: a
+    /// cancellation that arrives in a shape not listed here reads "Ferrum
+    /// couldn't open your vault. Try again." instead of "Authentication
+    /// was cancelled", and — only where there is no vault file, so nothing
+    /// to lose, and only behind an explicit confirmation — brings up the
+    /// offer to start over. The other way round, a dead key mistaken for a
+    /// cancellation, would leave the user with no way out at all.
+    static func isAuthenticationNotCompleted(domain: String?, code: Int) -> Bool {
+        switch domain {
+        case LAError.errorDomain:
+            let notCompleted: Set<Int> = [
+                LAError.Code.userCancel.rawValue,
+                LAError.Code.userFallback.rawValue,
+                LAError.Code.systemCancel.rawValue,
+                LAError.Code.appCancel.rawValue,
+                LAError.Code.notInteractive.rawValue,
+                LAError.Code.biometryLockout.rawValue,
+            ]
+            return notCompleted.contains(code)
+        case NSOSStatusErrorDomain:
+            return code == Int(errSecUserCanceled)
+        case cryptoTokenKitErrorDomain:
+            return code == cryptoTokenKitCanceledByUser
+        default:
+            return false
+        }
     }
 
     // MARK: Wrapped vault key blob (Keychain generic password)
