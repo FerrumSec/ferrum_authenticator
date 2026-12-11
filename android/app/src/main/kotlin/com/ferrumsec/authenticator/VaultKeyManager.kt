@@ -43,7 +43,10 @@ import javax.crypto.Cipher
  *   public API; if this class ever looked in the wrong place, "no file there" must come out
  *   as unknown, not as a lost key;
  * - a file that is there but does not yield a well-formed wrapped key is [Presence.UNKNOWN] —
- *   it may be unreadable, unparseable or half-written, and none of those is "no key";
+ *   it may be unreadable, unparseable or half-written, and none of those is "no key". Beside
+ *   a vault file, that is where it stays: "could not check". With positively no vault file it
+ *   is the debris of a first setup that was interrupted, guards nothing, and first-time setup
+ *   writes over it ([DeviceVaultFacts.assessment]);
  * - [persist] counts as stored only once the two values have been read back out of the file,
  *   and a store that fails removes the file *and* the in-memory map, so a wrapped key that
  *   never reached the disk cannot go on being used for the rest of the process;
@@ -81,13 +84,24 @@ class VaultKeyManager(
     internal sealed class WrappedKeyReading {
         class Present(val wrapped: VaultKeyWrapping.WrappedVaultKey, val ciphertextText: String) : WrappedKeyReading()
         object Absent : WrappedKeyReading()
+
+        /**
+         * The file is positively there, and what the platform read from it is not a wrapped
+         * key: nothing, or values of the wrong shape. Still "unknown" as far as any verdict on
+         * an existing vault goes ([presence]) — the file may be unreadable only for now. It is
+         * told apart from [Unknown] for one purpose: with no vault file on the phone, a file
+         * like this guards nothing, and first-time setup may write over it.
+         */
+        object HoldsNoKey : WrappedKeyReading()
+
+        /** What is there could not be determined at all. */
         object Unknown : WrappedKeyReading()
 
         val presence: Presence
             get() = when (this) {
                 is Present -> Presence.PRESENT
                 Absent -> Presence.ABSENT
-                Unknown -> Presence.UNKNOWN
+                HoldsNoKey, Unknown -> Presence.UNKNOWN
             }
     }
 
@@ -123,26 +137,34 @@ class VaultKeyManager(
             return if (platformHoldsNoWrappedKey()) WrappedKeyReading.Absent else WrappedKeyReading.Unknown
         }
 
-        val ivText: String?
-        val ciphertextText: String?
-        try {
-            val prefs = prefs()
-            ivText = prefs.getString(KEY_IV, null)
-            ciphertextText = prefs.getString(KEY_CIPHERTEXT, null)
+        // A file is there. From here on, "it does not give a wrapped key" is [HoldsNoKey]:
+        // empty, unreadable, unparseable, or holding something else.
+        val prefs = try {
+            prefs()
         } catch (e: Exception) {
             return WrappedKeyReading.Unknown
         }
-        if (ivText == null || ciphertextText == null) return WrappedKeyReading.Unknown
+        val ivText: String?
+        val ciphertextText: String?
+        try {
+            ivText = prefs.getString(KEY_IV, null)
+            ciphertextText = prefs.getString(KEY_CIPHERTEXT, null)
+        } catch (e: ClassCastException) {
+            return WrappedKeyReading.HoldsNoKey // values under these names that are not text
+        } catch (e: Exception) {
+            return WrappedKeyReading.Unknown
+        }
+        if (ivText == null || ciphertextText == null) return WrappedKeyReading.HoldsNoKey
         return try {
             val iv = Base64.decode(ivText, Base64.NO_WRAP)
             val ciphertext = Base64.decode(ciphertextText, Base64.NO_WRAP)
             if (iv.size != GCM_IV_BYTES || ciphertext.size != WRAPPED_KEY_BYTES) {
-                WrappedKeyReading.Unknown
+                WrappedKeyReading.HoldsNoKey
             } else {
                 WrappedKeyReading.Present(VaultKeyWrapping.WrappedVaultKey(iv, ciphertext), ciphertextText)
             }
         } catch (e: IllegalArgumentException) {
-            WrappedKeyReading.Unknown
+            WrappedKeyReading.HoldsNoKey
         }
     }
 
@@ -166,7 +188,12 @@ class VaultKeyManager(
     private fun readFactsAndWrappedKey(): Pair<DeviceVaultFacts, WrappedKeyReading> {
         val wrapped = readWrappedKey()
         val keystoreKey = (wrapped as? WrappedKeyReading.Present)?.let { vaultKeyStore.readVaultKey(it.wrapped.iv) }
-        return DeviceVaultFacts(FilePresence.of(vaultFile), wrapped.presence, keystoreKey) to wrapped
+        return DeviceVaultFacts(
+            vaultFile = FilePresence.of(vaultFile),
+            wrappedKey = wrapped.presence,
+            keystoreKey = keystoreKey,
+            wrappedKeyFileHoldsNoKey = wrapped is WrappedKeyReading.HoldsNoKey,
+        ) to wrapped
     }
 
     /**

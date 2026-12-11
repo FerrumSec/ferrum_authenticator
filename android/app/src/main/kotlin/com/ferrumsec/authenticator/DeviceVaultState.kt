@@ -42,7 +42,11 @@ enum class KeystoreKeyState {
 
 /** The verdict on [DeviceVaultFacts]. */
 sealed class DeviceVaultAssessment {
-    /** Nothing of a vault is on this phone: no vault file and no wrapped key. */
+    /**
+     * Nothing of a vault is on this phone: positively no vault file, and no wrapped key — or,
+     * in place of one, only a file that does not hold a key (the debris of a first setup that
+     * was interrupted as it wrote). Setup may run, and replaces that file.
+     */
     object FirstRun : DeviceVaultAssessment()
 
     /** A vault, or the key for one, with nothing visibly wrong. Not a promise an unlock works. */
@@ -58,15 +62,34 @@ sealed class DeviceVaultAssessment {
 /**
  * One reading of the device. [keystoreKey] is `null` when the Keystore was not consulted:
  * without a wrapped key there is nothing for the Keystore key to unwrap, so it has no say.
+ *
+ * [wrappedKeyFileHoldsNoKey] refines an unknown [wrappedKey]: the wrapped key's file is
+ * positively there, and what the platform read from it is not a wrapped key (nothing at all, or
+ * something of the wrong shape). It matters in exactly one place — see [assessment].
  */
 data class DeviceVaultFacts(
     val vaultFile: Presence,
     val wrappedKey: Presence,
     val keystoreKey: KeystoreKeyState?,
+    val wrappedKeyFileHoldsNoKey: Boolean = false,
 ) {
     val assessment: DeviceVaultAssessment
         get() = when {
-            vaultFile == Presence.UNKNOWN || wrappedKey == Presence.UNKNOWN -> DeviceVaultAssessment.Undetermined
+            vaultFile == Presence.UNKNOWN -> DeviceVaultAssessment.Undetermined
+
+            wrappedKey == Presence.UNKNOWN ->
+                // A wrapped-key file that holds no key, on a phone with **positively no vault
+                // file**: there is nothing it could open, so nothing depends on it. This is what
+                // a first setup leaves if the process dies while writing it, and treating it as
+                // unknown made setup refuse for ever. It is a first run; setup replaces the
+                // file. With a vault file present — or its presence unknown, handled above —
+                // the same debris stays "could not check": there, the wrapped key is the only
+                // way into a vault, and nothing concludes anything about it.
+                if (vaultFile == Presence.ABSENT && wrappedKeyFileHoldsNoKey) {
+                    DeviceVaultAssessment.FirstRun
+                } else {
+                    DeviceVaultAssessment.Undetermined
+                }
 
             wrappedKey == Presence.ABSENT ->
                 // A vault file with no wrapped key: the vault key is gone, whatever the

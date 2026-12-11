@@ -87,6 +87,29 @@ class DeviceVaultStateInstrumentedTest {
     }
 
     @Test
+    fun aWrappedKeyFileThatHoldsNoKey_isAFirstRun_onlyWhereThereIsPositivelyNoVaultFile() {
+        val keyStates = listOf(null) + KeystoreKeyState.values().toList()
+        for (vaultFile in Presence.values()) for (wrappedKey in Presence.values()) for (key in keyStates) {
+            val plain = DeviceVaultFacts(vaultFile, wrappedKey, key)
+            val debris = plain.copy(wrappedKeyFileHoldsNoKey = true)
+
+            if (vaultFile == Presence.ABSENT && wrappedKey == Presence.UNKNOWN) {
+                assertEquals("$debris", DeviceVaultAssessment.FirstRun, debris.assessment)
+            } else {
+                // Everywhere else the refinement changes nothing: in particular, beside a vault
+                // file, or where the vault file's own presence is unknown, it stays what it was.
+                assertEquals("$debris", plain.assessment, debris.assessment)
+            }
+            // And it is never a way to an erase, with or without a proof in hand.
+            if (wrappedKey == Presence.UNKNOWN) {
+                assertFalse("$debris", EraseGuard.mayErase(debris, mismatchProofHolds = false))
+                assertFalse("$debris", EraseGuard.mayErase(debris, mismatchProofHolds = true))
+                assertNull(LockState.unopenable(debris.assessment, mismatchProofHolds = true))
+            }
+        }
+    }
+
+    @Test
     fun theVerdicts_followFromPositiveReadingsOnly() {
         // Nothing here: a first run — whatever a stray Keystore key says.
         assertEquals(DeviceVaultAssessment.FirstRun, DeviceVaultFacts(Presence.ABSENT, Presence.ABSENT, null).assessment)
@@ -188,7 +211,9 @@ class DeviceVaultStateInstrumentedTest {
         scratch.wrapPrefsFile.parentFile!!.mkdirs()
         scratch.wrapPrefsFile.writeText("<map><string name=\"iv\">AAAA")
 
-        assertSame(VaultKeyManager.WrappedKeyReading.Unknown, scratch.keyManager().readWrappedKey())
+        val reading = scratch.keyManager().readWrappedKey()
+        assertSame(VaultKeyManager.WrappedKeyReading.HoldsNoKey, reading)
+        assertEquals("which, for any verdict on a vault, is unknown — never absent", Presence.UNKNOWN, reading.presence)
         assertFalse(scratch.keyManager().hasWrappedKey())
     }
 
@@ -198,7 +223,9 @@ class DeviceVaultStateInstrumentedTest {
         scratch.app.deleteSharedPreferencesCacheOnly(scratch)
         assertTrue(scratch.wrapPrefsFile.setReadable(false))
         try {
-            assertSame(VaultKeyManager.WrappedKeyReading.Unknown, scratch.keyManager().readWrappedKey())
+            val reading = scratch.keyManager().readWrappedKey()
+            assertSame(VaultKeyManager.WrappedKeyReading.HoldsNoKey, reading)
+            assertEquals(Presence.UNKNOWN, reading.presence)
         } finally {
             scratch.wrapPrefsFile.setReadable(true)
         }
@@ -206,14 +233,20 @@ class DeviceVaultStateInstrumentedTest {
 
     @Test
     fun aPreferencesFileThatHoldsSomethingElse_orAKeyOfTheWrongShape_isUnknown() {
+        val holdsNoKey = VaultKeyManager.WrappedKeyReading.HoldsNoKey
+        assertEquals(Presence.UNKNOWN, holdsNoKey.presence)
+
         scratch.wrapPrefs().edit().putString("something", "else").commit()
-        assertSame(VaultKeyManager.WrappedKeyReading.Unknown, scratch.keyManager().readWrappedKey())
+        assertSame(holdsNoKey, scratch.keyManager().readWrappedKey())
 
         scratch.wrapPrefs().edit().putString("iv", "AAAA").putString("ciphertext", "AAAA").commit()
-        assertSame("too short to be a wrapped key", VaultKeyManager.WrappedKeyReading.Unknown, scratch.keyManager().readWrappedKey())
+        assertSame("too short to be a wrapped key", holdsNoKey, scratch.keyManager().readWrappedKey())
 
         scratch.wrapPrefs().edit().putString("iv", "not base64 !!").putString("ciphertext", "***").commit()
-        assertSame(VaultKeyManager.WrappedKeyReading.Unknown, scratch.keyManager().readWrappedKey())
+        assertSame(holdsNoKey, scratch.keyManager().readWrappedKey())
+
+        scratch.wrapPrefs().edit().clear().putInt("iv", 7).putInt("ciphertext", 9).commit()
+        assertSame("values that are not even text", holdsNoKey, scratch.keyManager().readWrappedKey())
     }
 
     @Test
@@ -245,6 +278,11 @@ class DeviceVaultStateInstrumentedTest {
         assertSame(VaultKeyManager.WrappedKeyReading.Unknown, lookingInTheWrongPlace.readWrappedKey())
         assertEquals(DeviceVaultAssessment.Undetermined, lookingInTheWrongPlace.readFacts().assessment)
         assertFalse(EraseGuard.mayErase(lookingInTheWrongPlace.readFacts(), mismatchProofHolds = false))
+
+        // And with no vault file either, this is still not a first run: a key is stored
+        // somewhere, so this is not "a file that holds no key" — it is not knowing.
+        scratch.vaultFile.delete()
+        assertEquals(DeviceVaultAssessment.Undetermined, lookingInTheWrongPlace.readFacts().assessment)
     }
 
     // --- 2c. The Keystore key --------------------------------------------------------------------------
@@ -696,19 +734,94 @@ class DeviceVaultStateInstrumentedTest {
         assertTrue(scratch.vaultFile.exists())
     }
 
-    @Test
-    fun onAFirstRunThatCannotBeReadAsOne_setupRefuses_ratherThanWriteOverAVault() {
-        // No onboarding flag, and a wrapped-key file that cannot be parsed: is this a first run?
-        scratch.wrapPrefsFile.parentFile!!.mkdirs()
-        scratch.wrapPrefsFile.writeText("not a preferences file")
-        val manager = scratch.keyManager()
+    // --- An interrupted first setup ------------------------------------------------------------------
 
+    /** What the very first `commit()` leaves if the process dies in the middle of it. */
+    private fun leaveAZeroLengthWrappedKeyFile() {
+        scratch.wrapPrefsFile.parentFile!!.mkdirs()
+        scratch.wrapPrefsFile.writeBytes(ByteArray(0))
+        assertEquals(0L, scratch.wrapPrefsFile.length())
+    }
+
+    @Test
+    fun theDebrisOfAnInterruptedFirstSetup_withNoVaultFile_isAFirstRun_andSetupReplacesIt() {
+        // It used to read as "could not check" for ever: setup refused, and only clearing the
+        // app's data got out — with no vault at stake.
+        leaveAZeroLengthWrappedKeyFile()
+        val keyStore = scratch.keyStore()
+        val manager = scratch.keyManager(keyStore)
+
+        val facts = manager.readFacts()
+        assertEquals(Presence.ABSENT, facts.vaultFile)
+        assertEquals(Presence.UNKNOWN, facts.wrappedKey)
+        assertTrue(facts.wrappedKeyFileHoldsNoKey)
+        assertEquals(DeviceVaultAssessment.FirstRun, facts.assessment)
+
+        val viewModel = scratch.newViewModel()
+        assertFalse("onboarding, not a Lock screen that can only say 'try again'", viewModel.isLocked)
+        assertFalse(viewModel.deviceStateUnknown)
+        assertEquals(LockState.EntryScreen.ONBOARDING, viewModel.entryScreen)
+
+        // The unlock path takes it as a first run: it goes on into setup (which, on this
+        // emulator with no screen lock, stops at its own ordinary refusal — not "could not check").
+        val thrown = assertThrows(Exception::class.java) {
+            runBlocking { manager.getOrCreateVaultKey(unattachedActivity()) }
+        }
+        assertFalse("got ${thrown.javaClass.simpleName}", thrown is DeviceStateUnknownException)
+
+        // And setup's own store, the real one, writes over the debris and can read it back.
+        val cipher = Cipher.getInstance(VaultKeyStore.TRANSFORMATION).apply { init(Cipher.ENCRYPT_MODE, scratch.plantKeystoreKey()) }
+        val key = runBlocking {
+            manager.createFirstKey(obtainCipher = { cipher }, generate = { ByteArray(32) { 5 } }, store = manager::persist)
+        }
+        assertEquals(32, key.size)
+        assertTrue(manager.hasWrappedKey())
+        assertEquals(DeviceVaultAssessment.Openable, manager.readFacts().assessment)
+    }
+
+    @Test
+    fun theSameDebris_besideAVaultFile_isStillCouldNotCheck_andNothingTouchesIt() {
+        // Here the wrapped key is the only way into a vault. Nothing is concluded about it:
+        // not "first run" (setup would write a new key over the place the old one belongs),
+        // and not "unopenable" (no erase).
+        scratch.setOnboardingFlag(true)
+        scratch.writeVaultFile()
+        leaveAZeroLengthWrappedKeyFile()
+        val manager = scratch.keyManager()
+        val vaultBefore = scratch.vaultFile.readBytes()
+
+        assertEquals(DeviceVaultAssessment.Undetermined, manager.readFacts().assessment)
         assertThrows(DeviceStateUnknownException::class.java) {
             runBlocking { manager.getOrCreateVaultKey(unattachedActivity()) }
         }
+        val viewModel = scratch.newViewModel()
+        assertTrue(viewModel.isLocked)
+        assertTrue(viewModel.deviceStateUnknown)
+        assertNull(viewModel.vaultUnopenable)
+        assertEquals(AppViewModel.EraseOutcome.NOT_CONFIRMED, erase(viewModel))
 
-        assertEquals("not a preferences file", scratch.wrapPrefsFile.readText())
-        assertFalse(scratch.hasKeystoreKey())
+        assertEquals("the wrapped-key file was not written to", 0L, scratch.wrapPrefsFile.length())
+        assertTrue(vaultBefore.contentEquals(scratch.vaultFile.readBytes()))
+        assertTrue(scratch.appPrefs().getBoolean(AppViewModel.KEY_ONBOARDING_COMPLETE, false))
+    }
+
+    @Test
+    fun theSameDebris_whereTheVaultFileCannotBeLookedFor_isStillCouldNotCheck() {
+        scratch.writeVaultFile()
+        leaveAZeroLengthWrappedKeyFile()
+        assertTrue(scratch.vaultDir.setExecutable(false)) // the vault file's presence: unknown
+        try {
+            val manager = scratch.keyManager()
+            assertEquals(Presence.UNKNOWN, manager.readFacts().vaultFile)
+            assertEquals(DeviceVaultAssessment.Undetermined, manager.readFacts().assessment)
+            assertThrows(DeviceStateUnknownException::class.java) {
+                runBlocking { manager.getOrCreateVaultKey(unattachedActivity()) }
+            }
+        } finally {
+            scratch.vaultDir.setExecutable(true)
+        }
+        assertEquals(0L, scratch.wrapPrefsFile.length())
+        assertTrue(scratch.vaultFile.exists())
     }
 
     // --- First-time setup's own invalidated-key case (Android 11's shape included) ---------------------
