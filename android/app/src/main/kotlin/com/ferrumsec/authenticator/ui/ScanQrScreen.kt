@@ -54,6 +54,7 @@ import com.ferrumsec.authenticator.MainThreadRelay
 import com.ferrumsec.authenticator.QrAnalyzer
 import com.ferrumsec.authenticator.R
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
+import com.ferrumsec.authenticator.ui.theme.FerrumIconTint
 import java.util.concurrent.Executors
 import uniffi.ferrum_ffi.FfiEntryDraft
 import uniffi.ferrum_ffi.FfiParseException
@@ -173,6 +174,9 @@ fun ScanQrScreen(onBack: () -> Unit, onParsed: (FfiEntryDraft) -> Unit) {
                         painter = painterResource(R.drawable.ic_viewfinder_corners),
                         contentDescription = null,
                         modifier = Modifier.size(260.dp),
+                        // Accent, as on iOS (`AddAccountView`'s `ViewfinderCorners`), though
+                        // this glyph sits over the live camera image rather than a themed fill.
+                        colorFilter = FerrumIconTint.onSurface,
                     )
                 }
                 Column(

@@ -59,6 +59,7 @@ import com.ferrumsec.authenticator.SensitiveActionAuth
 import com.ferrumsec.authenticator.SettingsRepository
 import com.ferrumsec.authenticator.VaultRepository
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
+import com.ferrumsec.authenticator.ui.theme.FerrumIconTint
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -274,6 +275,7 @@ fun ExportScreen(
                                 androidx.compose.foundation.Image(
                                     painter = painterResource(R.drawable.ic_checkmark),
                                     contentDescription = null,
+                                    colorFilter = FerrumIconTint.onSurface,
                                 )
                                 Spacer(modifier = Modifier.size(6.dp))
                                 Text(text = "Passphrases match", color = FerrumColors.Accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)

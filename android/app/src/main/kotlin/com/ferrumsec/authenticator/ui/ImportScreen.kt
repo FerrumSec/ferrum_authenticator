@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,6 +57,7 @@ import com.ferrumsec.authenticator.OwnPickerAutoLock
 import com.ferrumsec.authenticator.R
 import com.ferrumsec.authenticator.VaultRepository
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
+import com.ferrumsec.authenticator.ui.theme.FerrumIconTint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -383,7 +385,7 @@ private fun ImportSourceRow(icon: Int, title: String, subtitle: String, onClick:
                 .background(FerrumColors.SurfaceVariant),
             contentAlignment = Alignment.Center,
         ) {
-            Image(painter = painterResource(icon), contentDescription = null)
+            Image(painter = painterResource(icon), contentDescription = null, colorFilter = FerrumIconTint.onSurface)
         }
         Spacer(modifier = Modifier.size(12.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -397,14 +399,17 @@ private fun ImportSourceRow(icon: Int, title: String, subtitle: String, onClick:
 @Composable
 private fun LastImportCard(outcome: ImportOutcome) {
     // The design's "Last import" card (`s7_result` on the Quar artboard) uses a green success
-    // palette (`#0b2212` fill, `#1c5a2a` border), distinct from the amber warning palette used
-    // elsewhere on this screen and on the Export screen's warning card — kept as its own literal
-    // here rather than reusing an existing named color that doesn't match.
+    // palette: `#0b2212` fill, `#1c5a2a` 1px border, and a `#04130a` check on the `#6cf56a`
+    // circle — i.e. the palette's SuccessBackground / SuccessBorder / AccentOnDark-on-Accent
+    // roles, which is how iOS's `ImportResultCard` draws it. The fill used to be that dark hex
+    // as a literal, under text in themed roles: in the light theme, dark text on a dark green
+    // card. (The border and the visible check were missing in both themes.)
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(androidx.compose.ui.graphics.Color(0xFF0B2212))
+            .background(FerrumColors.SuccessBackground)
+            .border(1.dp, FerrumColors.SuccessBorder, RoundedCornerShape(16.dp))
             .padding(20.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -412,7 +417,11 @@ private fun LastImportCard(outcome: ImportOutcome) {
                 modifier = Modifier.size(22.dp).clip(CircleShape).background(FerrumColors.Accent),
                 contentAlignment = Alignment.Center,
             ) {
-                Image(painter = painterResource(R.drawable.ic_checkmark), contentDescription = null)
+                Image(
+                    painter = painterResource(R.drawable.ic_checkmark),
+                    contentDescription = null,
+                    colorFilter = FerrumIconTint.onAccent,
+                )
             }
             Spacer(modifier = Modifier.size(8.dp))
             Text(text = "Last import finished", color = FerrumColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)

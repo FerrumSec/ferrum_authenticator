@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ferrumsec.authenticator.R
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
+import com.ferrumsec.authenticator.ui.theme.FerrumIconTint
 
 /**
  * Add account screen (`s4` in the PRD's screen set): choose how to add. Matches the reference
@@ -154,6 +155,7 @@ private fun AddAccountRow(
                     painter = painterResource(iconDrawableRes),
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
+                    colorFilter = FerrumIconTint.onSurface,
                 )
             }
         }

@@ -48,6 +48,7 @@ data class FerrumColorsPalette(
     val viewfinderBackground: Color,
     val successBackground: Color,
     val successBorder: Color,
+    val trackBackground: Color,
 )
 
 /** Dark palette — unchanged from before this pass; every value Quar-sourced (see each field's old home in this file's history). */
@@ -76,6 +77,9 @@ val DarkFerrumColors = FerrumColorsPalette(
     // "accent-green text/glyph on a near-black green tint").
     successBackground = Color(0xFF0B2212),
     successBorder = Color(0xFF1C5A2A),
+    // The unfilled track behind Entry detail's time-left bar — the literal that used to sit
+    // inline in EntryDetailScreen. Matches FerrumTheme.swift's `trackBackground` dark value.
+    trackBackground = Color(0xFF1D2A21),
 )
 
 /**
@@ -131,6 +135,8 @@ val LightFerrumColors = FerrumColorsPalette(
     // Match FerrumTheme.swift's `successBackground`/`successBorder` light values exactly.
     successBackground = Color(0xFFE1F5E3),
     successBorder = Color(0xFF7BC08C),
+    // Matches FerrumTheme.swift's `trackBackground` light value exactly (a pale sage).
+    trackBackground = Color(0xFFDCE8E0),
 )
 
 /**
@@ -169,9 +175,40 @@ object FerrumColors {
     /** Add-account's viewfinder card base layer (`s4_view`), behind the live camera preview. */
     val ViewfinderBackground: Color @Composable get() = LocalFerrumColors.current.viewfinderBackground
 
-    /** Entry detail's Copy-code button fill/border. */
+    /**
+     * The "green tint" fill and its 1dp border: Entry detail's Copy-code button, Onboarding's
+     * "Network permission: none" chip, and the two import result cards. Text and glyphs drawn on
+     * it are [Accent], [TextPrimary], [TextSecondary] or [AmberText] — all themed, which is why
+     * the fill must be too: a fixed dark fill under light-theme text was the "dark text on a dark
+     * green background" report.
+     */
     val SuccessBackground: Color @Composable get() = LocalFerrumColors.current.successBackground
     val SuccessBorder: Color @Composable get() = LocalFerrumColors.current.successBorder
+
+    /** The unfilled part of an [Accent] progress bar (Entry detail's time-left bar). */
+    val TrackBackground: Color @Composable get() = LocalFerrumColors.current.trackBackground
+}
+
+/**
+ * How every exported icon is drawn. The vector drawables under `res/drawable` carry the *dark*
+ * theme's colours baked in (`#6cf56a` strokes; `#04130a` for the plus glyph), because that is
+ * what the design file exports. Drawn as-is they are right in dark mode only: bright mint on a
+ * white card in light mode, and — in both modes — a mint check mark on a mint circle. So no
+ * icon is drawn untinted; each call site says which role the glyph plays, exactly as iOS does
+ * with its template images:
+ *
+ * - [onSurface] — a glyph on the page, a card or an icon badge: [FerrumColors.Accent].
+ * - [onAccent] — a glyph on an accent-coloured fill (the Add button's plus, the check on a
+ *   result card's accent circle): [FerrumColors.AccentOnDark].
+ *
+ * In dark mode both tints equal the colours baked into the drawables, so nothing changes there
+ * except the check on the accent circle, which becomes visible.
+ */
+object FerrumIconTint {
+    val onSurface: androidx.compose.ui.graphics.ColorFilter
+        @Composable get() = androidx.compose.ui.graphics.ColorFilter.tint(FerrumColors.Accent)
+    val onAccent: androidx.compose.ui.graphics.ColorFilter
+        @Composable get() = androidx.compose.ui.graphics.ColorFilter.tint(FerrumColors.AccentOnDark)
 }
 
 /**

@@ -60,6 +60,7 @@ import com.ferrumsec.authenticator.SensitiveActionAuth
 import com.ferrumsec.authenticator.SettingsRepository
 import com.ferrumsec.authenticator.VaultRepository
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
+import com.ferrumsec.authenticator.ui.theme.FerrumIconTint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -440,7 +441,7 @@ private fun CodeCard(
             val now = System.currentTimeMillis() / 1000L
             val secondsLeft = (code.validUntil.toLong() - now).coerceIn(0, periodSecs)
             val fraction = secondsLeft.toFloat() / periodSecs.toFloat()
-            Box(modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(androidx.compose.ui.graphics.Color(0xFF1D2A21))) {
+            Box(modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(FerrumColors.TrackBackground)) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(fraction.coerceIn(0f, 1f))
@@ -521,6 +522,7 @@ private fun CopyButton(enabled: Boolean, onClick: () -> Unit) {
         androidx.compose.foundation.Image(
             painter = androidx.compose.ui.res.painterResource(com.ferrumsec.authenticator.R.drawable.ic_copy),
             contentDescription = null,
+            colorFilter = FerrumIconTint.onSurface,
         )
         Spacer(modifier = Modifier.size(8.dp))
         Text(text = "Copy code", color = FerrumColors.Accent, fontSize = 16.sp, fontWeight = FontWeight.Bold)

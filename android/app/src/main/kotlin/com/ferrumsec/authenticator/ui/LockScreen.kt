@@ -39,6 +39,7 @@ import com.ferrumsec.authenticator.AppViewModel
 import com.ferrumsec.authenticator.R
 import com.ferrumsec.authenticator.VaultKeyStore
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
+import com.ferrumsec.authenticator.ui.theme.FerrumIconTint
 import kotlin.coroutines.resume
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -164,6 +165,7 @@ fun LockScreen(
                             Image(
                                 painter = painterResource(R.drawable.ic_face_id),
                                 contentDescription = null,
+                                colorFilter = FerrumIconTint.onSurface,
                             )
                         }
                     }

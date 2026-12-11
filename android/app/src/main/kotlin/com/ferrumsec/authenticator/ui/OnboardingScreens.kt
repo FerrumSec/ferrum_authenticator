@@ -180,8 +180,10 @@ fun OnboardingStep1(onContinue: () -> Unit, onImportFromAnotherApp: (() -> Unit)
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(18.dp))
-                    .background(androidx.compose.ui.graphics.Color(0xFF0B2212))
-                    .border(1.dp, androidx.compose.ui.graphics.Color(0xFF1C5A2A), RoundedCornerShape(18.dp))
+                    // Themed roles, not the dark palette's hex: the text and dot on this chip
+                    // are `Accent`, which is a dark green in the light theme.
+                    .background(FerrumColors.SuccessBackground)
+                    .border(1.dp, FerrumColors.SuccessBorder, RoundedCornerShape(18.dp))
                     .padding(horizontal = 16.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

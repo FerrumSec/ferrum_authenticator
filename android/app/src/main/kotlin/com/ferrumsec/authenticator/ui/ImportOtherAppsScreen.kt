@@ -3,6 +3,7 @@ package com.ferrumsec.authenticator.ui
 import android.net.Uri
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,6 +53,7 @@ import com.ferrumsec.authenticator.R
 import com.ferrumsec.authenticator.ThirdPartySource
 import com.ferrumsec.authenticator.VaultRepository
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
+import com.ferrumsec.authenticator.ui.theme.FerrumIconTint
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -260,7 +262,11 @@ private fun OtherAppRow(title: String, subtitle: String, enabled: Boolean, onCli
             modifier = Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(FerrumColors.SurfaceVariant),
             contentAlignment = Alignment.Center,
         ) {
-            androidx.compose.foundation.Image(painter = painterResource(R.drawable.ic_download), contentDescription = null)
+            androidx.compose.foundation.Image(
+                painter = painterResource(R.drawable.ic_download),
+                contentDescription = null,
+                colorFilter = FerrumIconTint.onSurface,
+            )
         }
         Spacer(modifier = Modifier.size(12.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -282,7 +288,10 @@ internal fun ThirdPartyResultCard(outcome: ImportOutcome) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(androidx.compose.ui.graphics.Color(0xFF0B2212))
+            // Themed, like the text on it — see [ImportScreen]'s "Last import" card for the
+            // light-theme bug a fixed dark fill caused here too.
+            .background(FerrumColors.SuccessBackground)
+            .border(1.dp, FerrumColors.SuccessBorder, RoundedCornerShape(16.dp))
             .padding(20.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -290,7 +299,11 @@ internal fun ThirdPartyResultCard(outcome: ImportOutcome) {
                 modifier = Modifier.size(22.dp).clip(CircleShape).background(FerrumColors.Accent),
                 contentAlignment = Alignment.Center,
             ) {
-                androidx.compose.foundation.Image(painter = painterResource(R.drawable.ic_checkmark), contentDescription = null)
+                androidx.compose.foundation.Image(
+                    painter = painterResource(R.drawable.ic_checkmark),
+                    contentDescription = null,
+                    colorFilter = FerrumIconTint.onAccent,
+                )
             }
             Spacer(modifier = Modifier.size(8.dp))
             Text(text = "Import finished", color = FerrumColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)

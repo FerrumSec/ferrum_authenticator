@@ -66,6 +66,7 @@ import com.ferrumsec.authenticator.R
 import com.ferrumsec.authenticator.SettingsRepository
 import com.ferrumsec.authenticator.VaultRepository
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
+import com.ferrumsec.authenticator.ui.theme.FerrumIconTint
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -213,6 +214,7 @@ fun CodeListScreen(
                         androidx.compose.foundation.Image(
                             painter = painterResource(R.drawable.ic_add_plus),
                             contentDescription = null,
+                            colorFilter = FerrumIconTint.onAccent,
                         )
                     }
                 }
@@ -799,6 +801,7 @@ private fun CodeRow(
             androidx.compose.foundation.Image(
                 painter = painterResource(R.drawable.ic_copy),
                 contentDescription = null,
+                colorFilter = FerrumIconTint.onSurface,
             )
         }
         }
