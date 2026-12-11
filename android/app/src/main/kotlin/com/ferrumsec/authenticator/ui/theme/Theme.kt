@@ -1,11 +1,17 @@
 package com.ferrumsec.authenticator.ui.theme
 
+import android.graphics.Color as AndroidColor
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalContext
 import com.ferrumsec.authenticator.AppearanceMode
 
 /**
@@ -67,7 +73,29 @@ fun FerrumTheme(appearanceMode: AppearanceMode = AppearanceMode.SYSTEM, content:
     }
     val materialColors = if (useDark) DarkColors else LightColors
     val ferrumPalette = if (useDark) DarkFerrumColors else LightFerrumColors
+    SystemBarsFollow(useDark)
     CompositionLocalProvider(LocalFerrumColors provides ferrumPalette) {
         MaterialTheme(colorScheme = materialColors, content = content)
+    }
+}
+
+/**
+ * The app draws its own background behind the status and navigation bars (the window is
+ * edge-to-edge — see `MainActivity`), so the bars themselves are transparent and what has to be
+ * right is the colour of their icons: dark on the light palette, light on the dark one. That is
+ * the app's appearance, which the Settings choice can set against the system's, so it is decided
+ * here and not left to the platform's own day/night guess.
+ */
+@Composable
+private fun SystemBarsFollow(useDark: Boolean) {
+    val activity = LocalContext.current as? ComponentActivity ?: return
+    DisposableEffect(activity, useDark) {
+        val style = if (useDark) {
+            SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+        }
+        activity.enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+        onDispose { }
     }
 }

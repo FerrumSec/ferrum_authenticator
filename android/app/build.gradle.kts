@@ -47,6 +47,14 @@ val cargoNdkBuildFfi = tasks.register<Exec>("cargoNdkBuildFfi") {
     inputs.dir(coreDir.resolve("crypto/src"))
     inputs.dir(coreDir.resolve("import/src"))
     inputs.file(coreDir.resolve("Cargo.lock"))
+    // The manifests are inputs too: the workspace one holds the release profile (opt-level, LTO,
+    // panic strategy), and each crate's holds its features and dependencies. A change to any of
+    // them changes the library without touching a source file, and used to leave the old one
+    // packaged.
+    inputs.file(coreDir.resolve("Cargo.toml"))
+    listOf("ffi", "otp", "uri", "vault", "crypto", "import").forEach { crate ->
+        inputs.file(coreDir.resolve("$crate/Cargo.toml"))
+    }
     outputs.dir(jniLibsDir)
     outputs.upToDateWhen {
         jniLibsDir.resolve("x86_64/libferrum_ffi.so").exists() &&
@@ -71,7 +79,7 @@ val gitShortHash = providers.exec {
 
 android {
     namespace = "com.ferrumsec.authenticator"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.ferrumsec.authenticator"
@@ -79,7 +87,7 @@ android {
         // by "strong biometric or device credential" with a CryptoObject, which androidx.biometric
         // only supports from API 30 — on Android 9–10 the app could not be set up or unlocked.
         minSdk = 30
-        targetSdk = 34
+        targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
 
@@ -90,16 +98,25 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // S0 scaffold only targets the emulator/dev ABIs cargo-ndk builds above; arm64-v8a is
-        // included for real-device compatibility per the task brief.
-        ndk {
-            abiFilters += listOf("x86_64", "arm64-v8a")
-        }
     }
 
     buildTypes {
+        // Which ABIs are packaged is decided per build type, not in defaultConfig: the two
+        // lists are added together, so anything named there would ship in release as well.
         release {
             isMinifyEnabled = false
+            // What ships is 64-bit ARM only (owner's decision, 2026-12-11). x86_64 is what
+            // emulators run; leaving it out also leaves out an x86_64 Chromebook. A 32-bit-only
+            // ARM phone was never served: no armeabi-v7a core has ever been built.
+            ndk {
+                abiFilters += "arm64-v8a"
+            }
+        }
+        debug {
+            // x86_64 for the emulator and the instrumented suite, arm64-v8a for a real phone.
+            ndk {
+                abiFilters += listOf("x86_64", "arm64-v8a")
+            }
         }
     }
 
@@ -154,10 +171,10 @@ dependencies {
     // the Lottie runtime rather than reimplemented natively.
     implementation("com.airbnb.android:lottie-compose:6.5.2")
     // CameraX for Add-by-QR (FR-AC-1): camera2 pipeline + lifecycle-aware binding + PreviewView.
-    implementation("androidx.camera:camera-core:1.3.4")
-    implementation("androidx.camera:camera-camera2:1.3.4")
-    implementation("androidx.camera:camera-lifecycle:1.3.4")
-    implementation("androidx.camera:camera-view:1.3.4")
+    implementation("androidx.camera:camera-core:1.4.2")
+    implementation("androidx.camera:camera-camera2:1.4.2")
+    implementation("androidx.camera:camera-lifecycle:1.4.2")
+    implementation("androidx.camera:camera-view:1.4.2")
     // ZXing's decoder only (`core`, pure Java/Kotlin, no Android dependency, no Play Services) —
     // explicitly not Google ML Kit/Play Services barcode scanning, which I6 excludes.
     implementation("com.google.zxing:core:3.5.3")

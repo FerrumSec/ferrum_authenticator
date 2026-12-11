@@ -1,6 +1,10 @@
 package com.ferrumsec.authenticator.ui
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -87,12 +91,18 @@ fun FerrumApp(viewModel: AppViewModel) {
     val activity = LocalContext.current as FragmentActivity
 
     FerrumTheme(appearanceMode = viewModel.settingsRepository.appearanceMode) {
+        // The window is edge-to-edge (see MainActivity): this Surface paints the app's
+        // background all the way under the status bar, the navigation bar and any display
+        // cutout, and the Box keeps every screen — the Lock screen included — out from under
+        // them, and above the keyboard when it is showing. One place, so no screen can forget.
         Surface(modifier = Modifier.fillMaxSize(), color = FerrumColors.Background) {
-            if (viewModel.isLocked) {
-                LockScreen(activity = activity, viewModel = viewModel)
-            } else {
-                UnlockedSessionHost(session = viewModel.uiSession) {
-                    UnlockedApp(activity = activity, viewModel = viewModel)
+            Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                if (viewModel.isLocked) {
+                    LockScreen(activity = activity, viewModel = viewModel)
+                } else {
+                    UnlockedSessionHost(session = viewModel.uiSession) {
+                        UnlockedApp(activity = activity, viewModel = viewModel)
+                    }
                 }
             }
 

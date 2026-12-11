@@ -9,15 +9,53 @@ per the `quar-design-source` skill).
 
 | Tool | Version | Why |
 | --- | --- | --- |
-| Gradle (wrapper) | 8.9 | Minimum/recommended Gradle for AGP 8.6.0. The `~/gradle/gradle-9.9.3` install on this machine is a *bootstrap* tool only, used once to run `gradle wrapper --gradle-version 8.9` and generate `gradlew`; it is not itself used to build this project. |
-| Android Gradle Plugin | 8.6.0 | Current stable AGP that supports `compileSdk`/`targetSdk` 34 and JDK 17, paired with Gradle 8.9 per AGP's documented compatibility. |
-| Kotlin | 1.9.24 | Paired with Compose compiler extension `1.5.14` per the JetBrains Kotlin↔Compose-compiler compatibility map. |
+| Gradle (wrapper) | 8.11.1 | The minimum (and default) Gradle for AGP 8.10. The distribution's SHA-256 is pinned in `gradle/wrapper/gradle-wrapper.properties`. The `~/gradle/gradle-9.9.3` install on this machine is a *bootstrap* tool only, used once to generate `gradlew`; it is not itself used to build this project. |
+| Android Gradle Plugin | 8.10.1 | The lowest AGP line whose release notes give API 36 as its maximum supported level (8.9 stops at 35), and the last one that still runs on Gradle 8.11.1 (8.11 and later need Gradle 8.13). Deliberately not AGP 9: that line replaces the Kotlin Gradle plugin with its own built-in Kotlin, which would force the Kotlin 2 / Compose-compiler migration. |
+| Kotlin | 1.9.24 | Paired with Compose compiler extension `1.5.14` per the JetBrains Kotlin↔Compose-compiler compatibility map. Unchanged by the move to AGP 8.10.1. |
 | JDK | 17 (Temurin 17.0.21.1) | Required by AGP 8.x. |
-| compileSdk / targetSdk | 34 | Per the task brief — not chasing the PRD's eventual API 36 target this sprint. |
+| compileSdk / targetSdk | 36 | Android 16, which Google Play requires. Needs SDK Platform 36 and Build Tools 35.0.0 (AGP 8.10's default) from `sdkmanager`. At this target Android 15+ draws the app edge-to-edge and Android 16 enables predictive back: see "Edge-to-edge and back" below. |
 | minSdk | 30 | Android 11, the PRD's platform floor (D4, re-decided 2026-12-11). The unlock prompt binds one Keystore key to "strong biometric or device credential" with a `CryptoObject`; `androidx.biometric` supports that combination only from API 30, so on Android 9–10 the app could not be set up or unlocked at all. |
 
 All of the above are declared in `build.gradle.kts` (root) and `app/build.gradle.kts`; the pinned
 Gradle version lives in `gradle/wrapper/gradle-wrapper.properties`.
+
+### What ships: 64-bit ARM, 16 KB pages
+
+The **release** build type packages `arm64-v8a` only; **debug** packages `arm64-v8a` and `x86_64`
+(the emulator and the instrumented suite need the latter). The ABI lists live in `buildTypes`,
+not `defaultConfig`, because the two are added together.
+
+Every native library in the release APK must load on a device with 16 KB memory pages, which
+Google Play requires of apps targeting Android 15+. Check it after any dependency change that
+brings a `.so`:
+
+```sh
+APK=app/build/outputs/apk/release/app-release-unsigned.apk
+unzip -l $APK | grep ' lib/'          # only lib/arm64-v8a/
+unzip -o -q $APK 'lib/*' -d /tmp/apk && for f in /tmp/apk/lib/*/*.so; do
+  echo "$f $($ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-readelf -lW $f \
+    | awk '$1=="LOAD"{print $NF}' | sort -u | tr '\n' ' ')"; done   # every LOAD alignment >= 0x4000
+$ANDROID_HOME/build-tools/35.0.0/zipalign -c -P 16 -v 4 $APK | tail -1
+```
+
+As of this change: `libferrum_ffi.so`, `libandroidx.graphics.path.so` and CameraX 1.4.2's
+`libimage_processing_util_jni.so` / `libsurface_util_jni.so` are 0x4000; JNA 5.14.0's arm64
+`libjnidispatch.so` is 0x10000. (CameraX 1.3.4's library was 0x1000, which is why CameraX moved.
+JNA 5.14.0's **x86_64** `libjnidispatch.so` is still 0x1000. It is in debug builds only; a debug
+build has not been tried on a 16 KB x86_64 emulator image, and should not be expected to load
+there until JNA is raised.)
+
+### Edge-to-edge and back
+
+`MainActivity` calls `enableEdgeToEdge()` on every Android version, so there is one layout to get
+right rather than one for Android 15+ (where it is enforced for this target) and another below it.
+`FerrumApp` then keeps every screen inside `WindowInsets.safeDrawing` — status bar, navigation
+bar, display cutout and the keyboard — in one place, and `FerrumTheme` sets the bars' icon colour
+from the app's own light/dark appearance. The Activity declares `windowSoftInputMode="adjustResize"`
+so the keyboard arrives as an inset. A new screen needs no inset handling of its own; it must only
+not assume it starts at the top of the display. Back is left to the navigation library's
+`OnBackPressedDispatcher` integration: there is no `onBackPressed` override and no key handling,
+which is what Android 16's predictive back requires.
 
 ## Native library: cargo-ndk is wired into the Gradle build, not a manual step
 
@@ -31,7 +69,9 @@ from `core/`, and `preBuild` depends on it — so `./gradlew build` (or any othe
 reproduces `app/src/main/jniLibs/{x86_64,arm64-v8a}/libferrum_ffi.so` from the `core/ffi` Rust
 source automatically; nothing native is committed to the repo (see `.gitignore`). The task is kept
 cheap on repeat runs because `cargo` itself is incremental; Gradle also short-circuits it via
-`outputs.upToDateWhen` once both `.so` files exist.
+`outputs.upToDateWhen` once both `.so` files exist. Its declared inputs are the crates' `src/`
+directories, `Cargo.lock`, and the workspace's and each crate's `Cargo.toml` — the workspace
+manifest holds the release profile, so a profile-only change rebuilds the library too.
 
 The core is always built with the **release** profile, for every build variant — debug APKs
 included. A debug-profile core is about 100 MB per ABI and runs the export/import key derivation

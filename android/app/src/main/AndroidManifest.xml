@@ -38,10 +38,17 @@
         android:theme="@style/Theme.FerrumAuthenticator"
         android:supportsRtl="true">
 
+        <!--
+            windowSoftInputMode="adjustResize": the window is edge-to-edge (MainActivity), so the
+            keyboard is reported to the app as an inset and FerrumApp keeps the content above it.
+            Left unspecified, the system pans the whole window instead and a focused field or a
+            bottom button can end up under the keyboard.
+        -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.FerrumAuthenticator">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

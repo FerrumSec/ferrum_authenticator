@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.fragment.app.FragmentActivity
 import com.ferrumsec.authenticator.ui.FerrumApp
@@ -33,6 +34,13 @@ class MainActivity : FragmentActivity() {
             WindowManager.LayoutParams.FLAG_SECURE,
             WindowManager.LayoutParams.FLAG_SECURE,
         )
+
+        // Android 15 and later draw an app that targets them behind the status and navigation
+        // bars whether it asks or not. Asking, on every version, means there is one layout to
+        // get right instead of two: the window is edge-to-edge from the first frame, and
+        // `FerrumApp` keeps everything it draws inside the safe area (and `FerrumTheme` keeps
+        // the bars' icons readable against the app's own light or dark background).
+        enableEdgeToEdge()
 
         // FR-AC-7: a link that *started* this task is handled once, on first creation only.
         // `intent` is still that same launch intent on every later re-creation (rotation, theme
