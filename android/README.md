@@ -53,6 +53,17 @@ there until JNA is raised.)
   thread of its own, waiting at most 50 ms for it: `lock()` blocks while a save is in the vault
   (milliseconds normally, seconds for the merge of a very large import), and the Lock screen
   must not wait for that.
+- **Unlocking waits for that wipe.** A handle reads the vault file once and from then on writes
+  back what it holds, so two handles on one file overwrite each other — and a session that
+  `lock()` has ended can still be inside its last save. `VaultRepository.open` therefore makes
+  no handle (and `deleteVaultFile` deletes nothing) until every ended session on that file, in
+  the whole process (`EndingSessions`), has finished its wipe: the core's `lock()` having
+  returned is the promise that the old handle will never write again. `AppViewModel.unlockVault`
+  does the waiting off the main thread, before the prompt, and the Lock screen says "Finishing a
+  save from before Ferrum locked…" for as long as it takes — which is normally no time at all.
+  The wipe catches everything it can be thrown (a core panic arrives as UniFFI's
+  `InternalException`, which is not a `RuntimeException`) and always reports that it ended, so a
+  failed wipe can neither crash the app nor leave an unlock waiting.
 - **Using the vault** goes through `VaultRepository`: `read(whenLocked) { }` for something being
   drawn, `inSession { }` for anything that suspends. `inSession` hands a result back only if the
   session it started in is still the open one; otherwise the result is discarded (bytes are
