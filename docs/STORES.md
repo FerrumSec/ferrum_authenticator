@@ -186,7 +186,7 @@ store screenshot must show what the app really looks like.
 
 | Store | Requirement |
 | --- | --- |
-| App Store | iPhone 6.9" display (required), iPhone 6.5" (recommended for older-device coverage), iPad 13" if an iPad layout ships. Apple accepts captures straight from Simulator/device, PNG or JPEG, no alpha channel |
+| App Store | iPhone 6.9" display (required), iPhone 6.5" (recommended for older-device coverage), no iPad screenshots: 1.0 is iPhone only (owner's decision, 2026-12-11). Apple accepts captures straight from Simulator/device, PNG or JPEG, no alpha channel |
 | Google Play | Phone screenshots: 2–8 images, 16:9 or 9:16, min 320px, max 3840px on the long edge. Feature graphic: exactly 1024×500, no transparency |
 
 `FLAG_SECURE` blocks `adb shell screencap` on every screen of this app, on both the emulator and

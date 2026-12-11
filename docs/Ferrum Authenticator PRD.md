@@ -482,7 +482,7 @@ v1 targets iOS 17 and Android 11 or later, built to the store rules in force tod
 | Language and UI | Swift 6, SwiftUI | Kotlin, Jetpack Compose |
 | Key store | Keychain with Secure Enclave | Android Keystore, StrongBox where present |
 | Permissions | Camera | Camera only; no `INTERNET` |
-| Form factors | iPhone, with an iPad layout | Phones, tablets and foldables |
+| Form factors | iPhone only in 1.0; an iPad layout comes later (re-decided 2026-12-11 — none was designed or tested). Not offered on Mac or Vision Pro | Phones, tablets and foldables |
 | Distribution | App Store | Google Play, plus a signed APK and F-Droid for the offline build |
 
 **Why these minimums.** iOS 17 is the first version that lets third-party apps provide passkeys, which phase 5 needs. Android 11 (API 30) is the first version on which one Keystore key can be authorised per use by either a strong biometric or the device credential, which the app lock's passcode fallback (FR-LK-1) and its `BiometricPrompt` crypto binding both depend on. Android 9 was the original floor (StrongBox and the system biometric prompt arrived there), but on Android 9–10 the `androidx.biometric` prompt rejects that combination outright, so the app could not be set up or unlocked there at all; supporting those versions would have needed a second, biometric-only key design. D4 was re-decided on 2026-12-11 to raise the floor instead.

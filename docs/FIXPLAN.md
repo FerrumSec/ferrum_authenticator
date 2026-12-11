@@ -66,18 +66,19 @@ tests but have not themselves been re-reviewed.
 
 A Simulator or emulator pass does not count for lock, cover, biometric or camera behaviour.
 
-iPhone 13 Pro (auto-lock at "Immediately" unless stated)
-- [ ] Delete an account, Show QR code and Export backup each complete after Face ID instead of
+iPhone 13 Pro (auto-lock at "Immediately" unless stated) — **all confirmed by the owner on
+2026-12-11**, on the Release build with the last cover change
+- [x] Delete an account, Show QR code and Export backup each complete after Face ID instead of
       landing on the Lock screen. (Export confirmed working by the owner on 2026-12-11.)
-- [ ] Start a Delete, and with the Face ID prompt up go to the Home screen and back: locked, and
+- [x] Start a Delete, and with the Face ID prompt up go to the Home screen and back: locked, and
       nothing deleted.
-- [ ] Control Centre and the app switcher still lock the app. Hold Control Centre open for ten
+- [x] Control Centre and the app switcher still lock the app. Hold Control Centre open for ten
       seconds with your face in view and note anything odd on return.
-- [ ] Set 1 minute, lock the phone for two minutes, return: cover, then Lock screen, never codes.
-- [ ] Set 5 minutes, open Show QR code, go to the app switcher: the card shows the cover.
-- [ ] Open Show QR code, go Home, return: Lock screen with no glimpse of the QR sheet.
+- [x] Set 1 minute, lock the phone for two minutes, return: cover, then Lock screen, never codes.
+- [x] Set 5 minutes, open Show QR code, go to the app switcher: the card shows the cover.
+- [x] Open Show QR code, go Home, return: Lock screen with no glimpse of the QR sheet.
       (Confirmed by the owner on the build before the last cover change.)
-- [ ] Is a save (favourite toggle, reorder) free of a visible hitch?
+- [x] Is a save (favourite toggle, reorder) free of a visible hitch?
 
 Samsung Galaxy A51
 - [ ] Unlock, Home, force-stop, reopen: Lock screen, never an empty code list. With "Don't keep
@@ -112,7 +113,7 @@ build products. Nothing was run on a phone, Simulator or emulator.
 **Result.** No new blocker, and no round-1 fix could be defeated. Every item under Deferred is
 still true except where amended below. What stands between the app and a store release now:
 
-1. The phone checks listed above.
+1. The phone checks listed above — the iPhone's are done; the Samsung's are still open.
 2. The fuzz gate, per target, on the final code.
 3. Android: `targetSdk` 36, and with it 16 KB page support — CameraX's
    `libimage_processing_util_jni.so` (both ABIs) and JNA's x86_64 `libjnidispatch.so` are
@@ -127,6 +128,39 @@ still true except where amended below. What stands between the app and a store r
    vaults are disposable, and the golden at-rest fixture.
 7. iOS decisions: iPad (the PRD says "iPhone, with an iPad layout"), availability on Mac and
    Vision Pro, the export-compliance key.
+
+### Decisions taken by the owner after the second review (2026-12-11)
+
+Fix now, in progress:
+- The Android Keystore dead end, **and the same on iOS**: an explicit "this vault can no longer
+  be opened — erase and start over, then import your backup" path on both platforms.
+- The `otpauth://` writer. A link that names `secret`, `issuer`, `algorithm`, `digits`, `period`
+  or `counter` twice is **rejected**.
+- Input limits for imported files: at most **8 MiB**, at most **5,000 accounts**, Argon2id
+  memory at most **256 MiB** and at most **10 passes** (lanes at most 16). The writer is
+  unchanged.
+- Android `targetSdk` 36 with 16 KB pages. Downloads from Google and Maven Central approved,
+  including an Android 16 emulator image to check edge-to-edge and back.
+
+Decided, to be implemented:
+- **Unknown fields are kept at every level** of a vault file — the code is brought up to what
+  `FORMAT.md` already promises.
+- **A deleted account's marker keeps only its id and deletion time**, not its seed, and an
+  explicit import of a backup that still has the account **brings it back**.
+- **Export passphrases are normalised to NFC** before key derivation; to be written into
+  `FORMAT.md` §4a.
+- **Pre-release vaults and backups are disposable**: the test phones are erased before 1.0; no
+  migration code.
+- **iPhone only for 1.0**; not offered on Mac or Vision Pro.
+- **The grace behind the app's own prompt or picker is 2 minutes** on both platforms (was 5).
+- **Android release ships 64-bit ARM only**; x86_64 stays for debug builds.
+- **Every export asks for authentication again**, on both platforms.
+- **Export compliance is declared in the app**: `ITSAppUsesNonExemptEncryption` = NO (the
+  owner's declaration).
+- A held `otpauth://` link **stays held** across a lock.
+- The design's demo accounts are **renamed** (done: Demo Cloud, Demo Shop, Demo Mail, Demo Bank;
+  Quar version 56; the store images are regenerated).
+- The fuzz gate starts **when the owner says** the Mac can be left alone for a day.
 
 ### New findings
 
@@ -157,7 +191,7 @@ Core
       non-canonical secret string does not match its canonical form (`vault/src/lib.rs:529-531`).
 - [ ] The HOTP counter wraps at `u64::MAX` (`otp/src/lib.rs:169`) and an id-matched import with
       a newer timestamp can move it backwards (`vault/src/lib.rs:588-590`).
-- [ ] **(decision)** The export passphrase's byte encoding is neither specified nor normalised
+- [ ] **(decided: NFC)** The export passphrase's byte encoding is neither specified nor normalised
       (`crypto/src/lib.rs:201`; `FORMAT.md` §4a): a passphrase with an accented character typed
       composed on one platform and decomposed on the other fails as a wrong passphrase. Decide
       (raw UTF-8 as typed, or NFC) and write it into §4a before the first release.
@@ -183,7 +217,7 @@ iOS
 - [ ] The Lock screen says "Unlock with Face ID" and shows the Face ID glyph on every device
       (`Lock/LockScreenView.swift:74, 147`), including Touch ID and passcode-only ones. Settings
       already reads the biometry type correctly.
-- [ ] **(decision)** After an iCloud restore to a new phone the onboarding flag comes along but
+- [ ] **(decided: treat as a first run; in progress)** After an iCloud restore to a new phone the onboarding flag comes along but
       the vault and its key do not: onboarding is skipped, the first unlock reports a changed
       Face ID enrolment, and "Continue" opens an empty code list with no word that codes do not
       transfer (`RootView.swift:30-31`, `VaultKeyStore.swift:257-259, 340-355`).
@@ -204,7 +238,7 @@ iOS
 - [ ] The Google Authenticator import marks a code as processed before its import succeeds, so
       a failed one cannot be retried on that screen (`Import/GoogleMigrationImportView.swift:
       194-198`).
-- [ ] **(decision)** The app will be offered on Apple-silicon Macs and Vision Pro unless
+- [ ] **(decided: switch both off)** The app will be offered on Apple-silicon Macs and Vision Pro unless
       `SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD` / `SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD` are
       switched off; lock, cover and capture behaviour there is unreviewed.
 - [ ] Smaller: the plain-list editor does not turn autocorrection off; the export passphrase
@@ -233,8 +267,8 @@ Android
       denial is permanent.
 - [ ] Build: `core/Cargo.toml` (which holds the release profile) is not an input of the
       cargo-ndk task, so a profile-only change leaves the old library packaged; no Gradle
-      dependency verification or wrapper checksum; no release signing config. **(decision)**
-      Release ships x86_64 and has no 32-bit ARM build.
+      dependency verification or wrapper checksum; no release signing config. **(Decided: release ships
+      64-bit ARM only; no 32-bit ARM build.)**
 - [ ] Confirm entry still navigates twice on Save or Cancel (`ui/FerrumApp.kt:329-334`); it
       ends on the code list either way.
 - [ ] The Lock screen tells a user with no screen lock to set one and come back, which cannot
@@ -275,13 +309,13 @@ Core
       vault key before the prompt (`VaultKeyManager.kt:61-64`). Also: `argon2` is built without
       its `zeroize` feature, and the core has no explicit lock/wipe call — wiping the key relies
       on the last reference to the handle being dropped.
-- [ ] **Deleted accounts keep their seed forever (decision).** Tombstones retain `secret`, are
+- [ ] **Deleted accounts keep their seed forever (decided: wipe the seed; an import restores).** Tombstones retain `secret`, are
       never purged (the 90-day window is documented but nothing enforces it), ride every encrypted
       export (`vault_handle.rs:688`), and are matched by duplicate detection
       (`core/vault/src/lib.rs:509`, `vault_handle.rs:532`) — so an account the user deleted can't
       be restored by a third-party import, and re-scanning its QR warns about an entry they can't
       see. Needs a decision on what a tombstone should carry and whether exports include them.
-- [ ] **`FORMAT.md` promises more than the code does (decision).** Unknown top-level fields,
+- [ ] **`FORMAT.md` promises more than the code does (decided: make the code keep them).** Unknown top-level fields,
       unknown payload-level fields and unknown slot types are dropped when the app opens and
       re-saves a vault (`core/vault/src/lib.rs:309, 355, 373`); only entry-level unknown fields
       survive. Unknown top-level fields are also outside the authenticated header, and the
@@ -306,7 +340,8 @@ Core
       (`core/vault/src/lib.rs`, `Malformed("payload is not valid JSON: {e}")`): a wrongly typed
       field is quoted with its value. Both shells map it to a fixed string today; drop `{e}` at
       that one site anyway.
-- [ ] **Pre-release vaults keep any third-party fields they already hold (decision).** Round 1
+- [x] **Pre-release vaults keep any third-party fields they already hold (decided: they are
+      disposable — erase the test phones before 1.0; no code).** Round 1
       stops importers adding them, but a dev-device vault that imported from Aegis/2FAS/CXF/Proton
       earlier still carries those keys in `ext`, indistinguishable from a future Ferrum field of
       the same name. Since nothing has been released: are pre-release vaults disposable (recreate
@@ -322,7 +357,7 @@ iOS
       privacy cover.
 - [ ] A lock that lands during an in-flight unlock isn't sticky: nothing after the `await` in
       `VaultSession.unlock` (`Vault/VaultSession.swift:148-164`) checks whether `lock()` ran.
-- [ ] **(decision)** Round 1 excuses a resign-active caused by the app's own prompt for up to 300
+- [ ] **(decided: 2 minutes)** Round 1 excuses a resign-active caused by the app's own prompt for up to 300
       seconds while the prompt is on screen (`AutoLockController.maximumPromptSuppression`). A
       phone put down with the passcode sheet up stays unlocked behind it for that long unless the
       device locks or the app is backgrounded. Shorten to 60–120 s?
@@ -370,7 +405,7 @@ Android
 - [ ] With a 1- or 5-minute setting the open vault stays in memory for as long as the process is
       backgrounded (the timeout is only evaluated at the next foreground), and under "Immediately"
       a round trip shorter than about 700 ms doesn't lock at all (`AutoLockPolicy.kt`).
-- [ ] **(decision)** Round 1 keeps the vault open behind one of the app's own document pickers
+- [ ] **(decided: 2 minutes)** Round 1 keeps the vault open behind one of the app's own document pickers
       for up to five minutes under every auto-lock setting
       (`AutoLockPolicy.OWN_PICKER_GRACE_MILLIS`). Android gives the app no signal for "Home was
       pressed while the picker was on top", so unlike iOS the grace cannot be cut short by
@@ -385,7 +420,7 @@ Android
 - [ ] Light theme, noticed and left: the hero mark animation has fixed colours; the code-list
       countdown ring's track uses `Border` where iOS uses its track colour; the scanner's corner
       marks are now the dark-green accent over the camera image.
-- [ ] **(decision)** A held `otpauth://` link (`AppViewModel.pendingDeepLinkUri`) is kept across
+- [x] **(decided: keep it)** A held `otpauth://` link (`AppViewModel.pendingDeepLinkUri`) is kept across
       a lock, raw, secret included — deliberately, so a link opened while locked still works
       after the unlock — while the Confirm-entry draft is dropped on lock for exactly that reason.
       Keep it, or drop it on lock and ask the user to open the link again?
@@ -482,10 +517,10 @@ Android
 
 ### Store listing
 
-- [ ] **(decision)** The Xcode project builds for iPhone and iPad (`TARGETED_DEVICE_FAMILY =
+- [ ] **(decided: iPhone only for 1.0)** The Xcode project builds for iPhone and iPad (`TARGETED_DEVICE_FAMILY =
       "1,2"`). Nothing was designed or tested for iPad, and App Store Connect will require iPad
       screenshots. Ship iPhone-only, or design and test the iPad layout.
-- [ ] **(decision)** The design's demo accounts use real company names (GitHub, AWS, Cloudflare,
+- [x] **(done: renamed in the design, images regenerated)** The design's demo accounts use real company names (GitHub, AWS, Cloudflare,
       Paddle), so the store images in `docs/stores/` do too. Rename them in the Quar file and
       re-export, or keep them.
 - [ ] The rest of the pre-submission list is in `docs/stores/README.md` (that folder is
