@@ -134,6 +134,12 @@ fun EntryDetailScreen(
             // for the back-stack corruption that calling `onBack()` unconditionally once caused.
             // Gate on the vault still being open so this screen only ever acts when it's
             // genuinely its own business to.
+            //
+            // After this screen's own delete, this branch runs *as well as* the delete handler's
+            // `onBack()` below: the screen stays composed for its exit animation, the ticker
+            // recomputes `entry`, and it is null. That is harmless only because `onBack` pops
+            // this destination and nothing else (NavExits.kt's `leave`) — with a bare
+            // `popBackStack()` the second call popped the code list and left a blank screen.
             if (com.ferrumsec.authenticator.ScreenExitGuard.shouldPopBackForVanishedState(vaultRepository.isOpen())) {
                 androidx.compose.runtime.LaunchedEffect(Unit) { onBack() }
             }
@@ -369,7 +375,8 @@ fun EntryDetailScreen(
                                     if (deleted) {
                                         // The entry is gone from a subsequent listEntries() —
                                         // nothing left on this screen to show, so leave rather
-                                        // than wait for `entry == null`'s own pop-and-bail branch.
+                                        // than wait for `entry == null`'s own pop-and-bail branch
+                                        // (which will fire too; `onBack` is idempotent).
                                         onBack()
                                     }
                                 } catch (e: FfiVaultException) {

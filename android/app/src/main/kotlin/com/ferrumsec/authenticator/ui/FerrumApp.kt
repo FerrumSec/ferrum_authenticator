@@ -155,6 +155,10 @@ private fun UnlockedApp(activity: FragmentActivity, viewModel: AppViewModel) {
         }
     }
 
+    // Exits: a screen's "go back" is `navController.leave(backStackEntry)`, never a bare
+    // `popBackStack()` — see NavExits.kt. A bare pop removes whatever is on top *now*, so a
+    // screen that asks twice (Entry detail after a delete did; a double-tapped back arrow does)
+    // also closes the screen underneath it, down to an empty host.
     NavHost(navController = navController, startDestination = startDestination) {
         composable(Routes.ONBOARDING_1) {
             OnboardingStep1(
@@ -209,112 +213,112 @@ private fun UnlockedApp(activity: FragmentActivity, viewModel: AppViewModel) {
                 vaultRepository = viewModel.vaultRepository,
                 settingsRepository = viewModel.settingsRepository,
                 entryId = entryId,
-                onBack = { navController.popBackStack() },
+                onBack = { navController.leave(backStackEntry) },
             )
         }
-        composable(Routes.SETTINGS) {
+        composable(Routes.SETTINGS) { backStackEntry ->
             SettingsScreen(
                 viewModel = viewModel,
                 onExport = { navController.navigate(Routes.EXPORT) },
                 onImport = { navController.navigate(Routes.IMPORT) },
-                onDone = { navController.popBackStack() },
+                onDone = { navController.leave(backStackEntry) },
                 onAbout = { navController.navigate(Routes.ABOUT) },
                 onOfflineExplanation = { navController.navigate(Routes.OFFLINE_EXPLANATION) },
                 onClockDriftHelp = { navController.navigate(Routes.CLOCK_DRIFT_HELP) },
             )
         }
-        composable(Routes.ABOUT) {
-            AboutScreen(onBack = { navController.popBackStack() })
+        composable(Routes.ABOUT) { backStackEntry ->
+            AboutScreen(onBack = { navController.leave(backStackEntry) })
         }
-        composable(Routes.OFFLINE_EXPLANATION) {
-            OfflineExplanationScreen(onBack = { navController.popBackStack() })
+        composable(Routes.OFFLINE_EXPLANATION) { backStackEntry ->
+            OfflineExplanationScreen(onBack = { navController.leave(backStackEntry) })
         }
-        composable(Routes.CLOCK_DRIFT_HELP) {
-            ClockDriftHelpScreen(onBack = { navController.popBackStack() })
+        composable(Routes.CLOCK_DRIFT_HELP) { backStackEntry ->
+            ClockDriftHelpScreen(onBack = { navController.leave(backStackEntry) })
         }
-        composable(Routes.EXPORT) {
+        composable(Routes.EXPORT) { backStackEntry ->
             ExportScreen(
                 activity = activity,
                 vaultRepository = viewModel.vaultRepository,
                 settingsRepository = viewModel.settingsRepository,
                 ownPickerAutoLock = viewModel.ownPickerAutoLock,
-                onBack = { navController.popBackStack() },
-                onExported = { navController.popBackStack() },
+                onBack = { navController.leave(backStackEntry) },
+                onExported = { navController.leave(backStackEntry) },
                 onPlaintextExport = { navController.navigate(Routes.PLAINTEXT_EXPORT) },
             )
         }
-        composable(Routes.PLAINTEXT_EXPORT) {
+        composable(Routes.PLAINTEXT_EXPORT) { backStackEntry ->
             PlaintextExportScreen(
                 activity = activity,
                 vaultRepository = viewModel.vaultRepository,
                 ownPickerAutoLock = viewModel.ownPickerAutoLock,
-                onBack = { navController.popBackStack() },
-                onExported = { navController.popBackStack() },
+                onBack = { navController.leave(backStackEntry) },
+                onExported = { navController.leave(backStackEntry) },
             )
         }
-        composable(Routes.IMPORT) {
+        composable(Routes.IMPORT) { backStackEntry ->
             ImportScreen(
                 vaultRepository = viewModel.vaultRepository,
                 ownPickerAutoLock = viewModel.ownPickerAutoLock,
                 lastImportOutcome = viewModel.lastImportOutcome,
-                onBack = { navController.popBackStack() },
+                onBack = { navController.leave(backStackEntry) },
                 onGoogleAuth = { navController.navigate(Routes.IMPORT_GOOGLE_AUTH) },
                 onPlainList = { navController.navigate(Routes.IMPORT_PLAIN_LIST) },
                 onOtherApps = { navController.navigate(Routes.IMPORT_OTHER_APPS) },
                 onImported = { outcome -> viewModel.recordImportOutcome(outcome) },
             )
         }
-        composable(Routes.IMPORT_GOOGLE_AUTH) {
+        composable(Routes.IMPORT_GOOGLE_AUTH) { backStackEntry ->
             ImportGoogleAuthScreen(
                 vaultRepository = viewModel.vaultRepository,
-                onBack = { navController.popBackStack() },
+                onBack = { navController.leave(backStackEntry) },
                 onDone = { outcome ->
                     viewModel.recordImportOutcome(outcome)
-                    navController.popBackStack()
+                    navController.leave(backStackEntry)
                 },
             )
         }
-        composable(Routes.IMPORT_PLAIN_LIST) {
+        composable(Routes.IMPORT_PLAIN_LIST) { backStackEntry ->
             ImportPlainListScreen(
                 vaultRepository = viewModel.vaultRepository,
-                onBack = { navController.popBackStack() },
+                onBack = { navController.leave(backStackEntry) },
                 onDone = { outcome ->
                     viewModel.recordImportOutcome(outcome)
-                    navController.popBackStack()
+                    navController.leave(backStackEntry)
                 },
             )
         }
-        composable(Routes.IMPORT_OTHER_APPS) {
+        composable(Routes.IMPORT_OTHER_APPS) { backStackEntry ->
             ImportOtherAppsScreen(
                 vaultRepository = viewModel.vaultRepository,
                 ownPickerAutoLock = viewModel.ownPickerAutoLock,
-                onBack = { navController.popBackStack() },
+                onBack = { navController.leave(backStackEntry) },
                 onDone = { outcome ->
                     viewModel.recordImportOutcome(outcome)
-                    navController.popBackStack()
+                    navController.leave(backStackEntry)
                 },
             )
         }
-        composable(Routes.ADD_ACCOUNT) {
+        composable(Routes.ADD_ACCOUNT) { backStackEntry ->
             AddAccountScreen(
-                onBack = { navController.popBackStack() },
+                onBack = { navController.leave(backStackEntry) },
                 onScanQr = { navController.navigate(Routes.SCAN_QR) },
                 onManualEntry = { navController.navigate(Routes.MANUAL_ENTRY) },
                 onImport = { navController.navigate(Routes.IMPORT) },
             )
         }
-        composable(Routes.SCAN_QR) {
+        composable(Routes.SCAN_QR) { backStackEntry ->
             ScanQrScreen(
-                onBack = { navController.popBackStack() },
+                onBack = { navController.leave(backStackEntry) },
                 onParsed = { draft ->
                     viewModel.setPendingDraftFrom(draft)
                     navController.navigate(Routes.CONFIRM_ENTRY)
                 },
             )
         }
-        composable(Routes.MANUAL_ENTRY) {
+        composable(Routes.MANUAL_ENTRY) { backStackEntry ->
             ManualEntryScreen(
-                onBack = { navController.popBackStack() },
+                onBack = { navController.leave(backStackEntry) },
                 onValidated = { draft ->
                     viewModel.setPendingDraftFrom(draft)
                     navController.navigate(Routes.CONFIRM_ENTRY)
