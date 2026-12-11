@@ -21,7 +21,7 @@ Every row below was a working assumption this document was written on; all eight
 | D1 | Name | Ferrum Authenticator | Ferrum Auth, Ferrum Key | Release |
 | D2 | Platforms in v1 | iOS and Android together | One platform first | Roadmap |
 | D3 | Stack | Rust core, SwiftUI and Kotlin/Compose shells, UniFFI bindings | One cross-platform shell over the same core | Architecture, Roadmap |
-| D4 | Minimum OS | iOS 17 and Android 9 (API 28) | Lower minimums for reach | Platform |
+| D4 | Minimum OS | iOS 17 and Android 11 (API 30) — re-decided 2026-12-11; was Android 9 (API 28) | Lower minimums for reach; a second, biometric-only key design for Android 9–10 | Platform |
 | D5 | Licence | Whole app open source, MIT | Apache-2.0, open core only, or GPL-3.0 | Release |
 | D6 | Price | Free, no ads, no in-app purchases | Paid app | Release |
 | D7 | OS backups | Seeds never ride iCloud or Google backups; export is the only way out | Let seeds follow OS device transfer | Security, UX |
@@ -325,7 +325,7 @@ If a desktop app or a single UI codebase becomes a goal, Slint is the first cand
 
 ## Data model and vault format
 
-One format serves three jobs: the vault at rest, the export file and the future sync blob. Only the way the vault key is protected differs between them.
+One format serves three jobs: the vault at rest, the export file and the future sync blob. The file's shape is the same in all three; what differs is the key that encrypts the payload and how that key is protected.
 
 ### Entry
 
@@ -363,9 +363,9 @@ This layout is a proposal. The byte-level specification, `FORMAT.md`, is frozen 
 }
 ```
 
-- The payload is one JSON document, `{ "schema": 1, "entries": [...] }`, encrypted with a random 256-bit vault key.
+- The payload is one JSON document, `{ "schema": 1, "entries": [...] }`, encrypted with a random 256-bit key: the vault key for the vault at rest, a separate key for each export.
 - At rest the slot list is empty: the vault key lives in the platform key store, not in the file.
-- An export adds one `passphrase` slot that wraps the vault key. Phase 3 adds `recovery` and per-device slots without touching the payload.
+- An export's payload is encrypted under a random key generated for that export alone, and the export adds one `passphrase` slot that wraps that key. The device's vault key is never written into an export. (A writer-side decision of 2026-12-11, recorded in `FORMAT.md`; the file's shape and its readers are unchanged, and earlier exports still open.) Phase 3 adds `recovery` and per-device slots without touching the payload.
 - Header fields are authenticated together with the payload, so slots and parameters cannot be swapped unnoticed.
 - Argon2id runs at 64 MiB, 3 passes and 4 lanes, the memory-constrained profile in RFC 9106. The parameters are stored in the file so they can rise later.
 - Every write uses a fresh nonce, and every export a fresh salt.
@@ -473,11 +473,11 @@ Version 1 collects no data, because it has no way to send any. The store paperwo
 
 ## Platform and non-functional requirements
 
-v1 targets iOS 17 and Android 9 or later, built to the store rules in force today.
+v1 targets iOS 17 and Android 11 or later, built to the store rules in force today.
 
 | Item | iOS | Android |
 | --- | --- | --- |
-| Minimum OS | iOS 17 | Android 9 (API 28) |
+| Minimum OS | iOS 17 | Android 11 (API 30) |
 | Store build rule | Xcode 26 with the iOS 26 SDK, [required since 28 April 2026](https://developer.apple.com/support/upcoming-requirements/) | Target API 36 (Android 16), [required for new apps since 31 August 2026](https://support.google.com/googleplay/android-developer/answer/11926878?hl=en) |
 | Language and UI | Swift 6, SwiftUI | Kotlin, Jetpack Compose |
 | Key store | Keychain with Secure Enclave | Android Keystore, StrongBox where present |
@@ -485,7 +485,7 @@ v1 targets iOS 17 and Android 9 or later, built to the store rules in force toda
 | Form factors | iPhone, with an iPad layout | Phones, tablets and foldables |
 | Distribution | App Store | Google Play, plus a signed APK and F-Droid for the offline build |
 
-**Why these minimums.** iOS 17 is the first version that lets third-party apps provide passkeys, which phase 5 needs. Android 9 introduced StrongBox and the system biometric prompt. Both points are from general platform knowledge and should be re-checked when D4 is confirmed.
+**Why these minimums.** iOS 17 is the first version that lets third-party apps provide passkeys, which phase 5 needs. Android 11 (API 30) is the first version on which one Keystore key can be authorised per use by either a strong biometric or the device credential, which the app lock's passcode fallback (FR-LK-1) and its `BiometricPrompt` crypto binding both depend on. Android 9 was the original floor (StrongBox and the system biometric prompt arrived there), but on Android 9–10 the `androidx.biometric` prompt rejects that combination outright, so the app could not be set up or unlocked there at all; supporting those versions would have needed a second, biometric-only key design. D4 was re-decided on 2026-12-11 to raise the floor instead.
 
 **Yearly upkeep.** Both stores raise their build rules every year. Plan one maintenance release each spring for Apple and one each summer for Google.
 
@@ -725,7 +725,7 @@ These are cited from general knowledge. Only the CXF specification was opened.
 | TOTP, HOTP | Time-based and counter-based one-time codes |
 | Vault | The encrypted set of entries on the device |
 | Vault key | The random 256-bit key that encrypts the vault |
-| Slot | A wrapped copy of the vault key for one way of unlocking it |
+| Slot | A wrapped copy of the key that encrypts a file's payload, for one way of unlocking it |
 | KDF | Key derivation function; here Argon2id |
 | AEAD | Authenticated encryption with associated data |
 | CXF | Credential Exchange Format |

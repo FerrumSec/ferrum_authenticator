@@ -4,26 +4,43 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Current state
 
-Sprint S0 ("Foundations") is done; S1 ("Codes and URIs") is in progress. The repo now has:
+Sprints S0–S6 are done and the app is feature-complete on both platforms. Still open: S7's
+fuzz gate (24 CPU-hours **per target**, on the final code, with the Mac to itself — see the
+`fuzz-gate-machine-contention` memory) and S8 (release). A whole-app code and security review on
+2026-12-11 found the app **not yet store-ready**; `docs/FIXPLAN.md` tracks what it found. Round 1,
+the release blockers, was fixed the same day, but its lock, cover and scanning fixes are **not
+yet confirmed on the real phones** — the checklist is in that file — and a long list of deferred
+security and correctness items is still open. Read it before starting any fix work, and tick items
+off there as they land. The repo has:
 
-- `core/` — the Cargo workspace: `otp`, `uri`, `vault`, `crypto`, `import` crates (stubs until their
-  own sprints land real logic — `otp`/`uri` are S1's job) and the real `ffi` crate (UniFFI, proc-macro
-  "library mode", no `.udl`). Build: `cd core && cargo build`. Test: `cargo test --workspace`. Lint:
-  `cargo clippy --workspace --all-targets`. Regenerate bindings: `core/generate-bindings.sh`. See
-  `core/README.md`, including the iOS linking recipe (direct static-lib link, not an XCFramework yet).
-- `ios/FerrumAuthenticator/` — a minimal SwiftUI scaffold proving the UniFFI call works
-  end-to-end, with a passing XCTest. `xcodebuild build`/`test` work from a plain Terminal; **running
-  `xcodebuild test` through Claude Code's own Bash-tool sandbox hangs on this machine** (a sandbox
-  limitation, confirmed root-caused — see the `xcodebuild-test-sandbox-limitation` memory) — ask the
-  user to run it themselves rather than retrying it here.
-- `android/` — a minimal Compose scaffold, same proof, with a passing instrumented test run against
-  a real emulator (AVD `ferrum_test`, API 34, `google_apis/x86_64`). `core/ffi` cross-compiles via
-  `cargo-ndk` as a Gradle task (`./gradlew build` reproduces the `.so` from Rust source). See
-  `android/README.md`.
-- `docs/Ferrum Authenticator PRD.md`, a screens reference image, `docs/SPRINTPLAN.md`, the
-  subagents/skills below, and `assets/` — graphics exported from the project's Quar Animator design
-  file, the real UI source of truth; see `assets/README.md` and `quar-design-source` before building
-  any screen.
+- `core/` — the Cargo workspace: the `otp`, `uri`, `vault`, `crypto`, `import` crates and the `ffi`
+  crate (UniFFI, proc-macro "library mode", no `.udl`). Build: `cd core && cargo build`. Test:
+  `cargo test --workspace`. Lint: `cargo clippy --workspace --all-targets`. Regenerate bindings:
+  `core/generate-bindings.sh`. See `core/README.md`, including the iOS linking recipe (direct
+  static-lib link, not an XCFramework yet). Fuzz targets live in `core/fuzz/`; on this machine build
+  them with `--sanitizer none` (see the `asan-macos-fuzz-crash` memory).
+- `ios/FerrumAuthenticator/` — the SwiftUI app and its XCTest target. The Debug configuration links
+  `core/target/<triple>/debug/libferrum_ffi.a` and the **Release configuration links
+  `…/release/`**, so an archive needs `cargo build -p ferrum-ffi --release --target <triple>`
+  first — never point Release back at the debug library. `xcodebuild build`/`test` work from a
+  plain Terminal; **running `xcodebuild test` through Claude Code's own Bash-tool sandbox hangs on
+  this machine** (a sandbox limitation, confirmed root-caused — see the
+  `xcodebuild-test-sandbox-limitation` memory) — ask the user to run it themselves rather than
+  retrying it here.
+- `android/` — the Compose app (`minSdk` 30) and its instrumented tests, run against a real emulator
+  (AVD `ferrum_test`, API 34, `google_apis/x86_64`). `core/ffi` cross-compiles via `cargo-ndk` as a
+  Gradle task, **in release profile** (`./gradlew build` reproduces the `.so` from Rust source). See
+  `android/README.md`. **Never run a `connected…AndroidTest` Gradle task, or any instrumented
+  test, with a real phone attached** — it uninstalls the app and deletes that phone's vault; pin
+  the run to the emulator's serial.
+- `docs/Ferrum Authenticator PRD.md`, a screens reference image, `docs/SPRINTPLAN.md`,
+  `docs/FIXPLAN.md`, `FORMAT.md` (the vault file format), the subagents/skills below, and `assets/`
+  — graphics exported from the project's Quar Animator design file, the real UI source of truth;
+  see `assets/README.md` and `quar-design-source` before building any screen.
+
+A Simulator or emulator pass does not verify lock, privacy-cover, biometric or camera behaviour —
+those need the real iPhone and the real Samsung (see the `test-devices` memory) before a fix is
+called done.
 
 **No CI pipeline, by explicit user decision** — not GitHub Actions, not any other provider. The
 invariant-gates checks are run manually, every time, by whichever agent makes a change and again by
@@ -40,6 +57,10 @@ SDK + NDK r27c + `cargo-ndk`.
 - **`docs/SPRINTPLAN.md`** breaks phase 1 into its nine sprints (S0–S8), each with the PRD
   requirements it covers, which agents/skills apply, and a ready-to-paste kickoff prompt. Start
   here for "what do I work on next."
+- **`docs/FIXPLAN.md`** is the open-defect list from the 2026-12-11 review, in rounds. Its line
+  references are as of the commit it names and drift — re-locate each item in the current code.
+  Items marked "(decision)" need the user's call first; items marked "(device)" need a check on
+  real hardware first.
 - **Agents** (`.claude/agents/`): `rust-core-engineer` (the `otp`/`uri`/`vault`/`crypto`/`import`/
   `ffi` crates), `ios-shell-engineer` (Swift/SwiftUI shell), `android-shell-engineer` (Kotlin/
   Compose shell), `security-invariant-reviewer` (read-only review against the invariants below —
@@ -100,24 +121,36 @@ explicit decision, not a quiet workaround:
 - **Only reviewed primitives, fixed parameters.** Argon2id (64 MiB, 3 passes, 4 lanes per RFC 9106),
   XChaCha20-Poly1305. No custom crypto schemes.
 - **The vault key is hardware-backed** (Secure Enclave / Android Keystore+StrongBox) and released
-  only after user authentication; both core and shell wipe it on lock.
+  only after user authentication; both core and shell wipe it on lock. It is never written into an
+  export, not even wrapped: every `.ferrumvault` export is sealed under its own fresh random key
+  (decided 2026-12-11, `FORMAT.md` §10).
 - **No telemetry, no third-party SDKs, no analytics/crash SDKs, no ads.**
 - **Seeds never ride OS backups** (excluded from iCloud/Google backup) — export is the only way to
   move a vault between devices.
 - **Vault/export file format is versioned and forward-compatible**: files from every released
   version must stay readable (I9). An unknown `version` is rejected; unknown fields elsewhere are
-  preserved on round-trip, not dropped.
+  preserved on round-trip, not dropped. That rule is about Ferrum's own format only: fields this
+  app doesn't recognise in a **third-party import** (CXF, Aegis, 2FAS, Proton, …) are dropped, never
+  kept in `Entry::ext` (decided 2026-12-11) — a kept key named like one of Ferrum's own entry
+  fields made the saved vault impossible to reopen.
+- **A save must never be able to destroy the vault.** There are no OS backups by design, so the
+  vault file is the only copy: writes are atomic (temp file, fsync, rename) and the core reads back
+  what it sealed before it writes. Don't replace either with something simpler.
 - **Seeds cross the shell/core boundary only** on add, import, export, or show-as-QR — never
   through logs, and the clipboard/share-sheet are touched only by those explicit flows.
 
 ## Vault file format
 
-One format serves the on-device vault, the export file, and (later) the sync blob — only how the
-vault key is protected differs. See the PRD's "Data model and vault format" section for the full
-JSON layout, the `Entry` field table, and merge rules on import (match by `id`, newer `updated_at`
-wins, tombstones, new IDs for externally-imported entries). `FORMAT.md` is meant to be frozen in
-sprint S2 and published alongside the source — check for it once it exists before changing the
-format.
+One file shape serves the on-device vault, the export file, and (later) the sync blob. What differs
+is which key encrypts the payload and how that key is protected: the on-device file uses the
+hardware-backed vault key and carries no key slots; an export uses a random key generated for that
+one export, wrapped under the user's passphrase in a `passphrase` slot. See the PRD's "Data model
+and vault format" section for the full JSON layout, the `Entry` field table, and merge rules on
+import (match by `id`, newer `updated_at` wins, tombstones, new IDs for externally-imported
+entries). `FORMAT.md` at the repo root is the frozen, authoritative byte-level spec, published
+alongside the source — read it before changing anything about the format. A change to it needs an
+explicit decision from the user and gets a dated entry in its "recorded decisions" section (§10),
+never a silent edit.
 
 ## Scope discipline
 
@@ -130,4 +163,7 @@ explicitly asking for it — the PRD's phase gates are deliberate.
 The PRD's decision table (D1–D8: name, platforms, stack, OS minimums, licence, price, OS backups,
 network) was confirmed final on 2026-12-10 — all eight read as settled decisions now, not working
 assumptions. If a future task seems to depend on reopening one of them, treat that as a deliberate
-re-decision, not a default, and confirm with the user before changing it.
+re-decision, not a default, and confirm with the user before changing it. One has been re-decided
+that way since: on 2026-12-11 the user raised D4's Android minimum from Android 9 (API 28) to
+**Android 11 (API 30)**, because the app lock's biometric-or-passcode prompt cannot work below API
+30; iOS 17 is unchanged.

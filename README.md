@@ -10,7 +10,8 @@ substitute for it.
 
 Licensed under MIT (see `LICENSE`). All of the PRD's "decisions to confirm" (D1–D8) are now
 settled: name "Ferrum Authenticator" (D1), iOS + Android together (D2), Rust core with SwiftUI/
-Kotlin-Compose shells over UniFFI (D3), iOS 17 / Android 9 (API 28) minimums (D4), MIT licence
+Kotlin-Compose shells over UniFFI (D3), iOS 17 / Android 11 (API 30) minimums (D4, raised from
+Android 9 on 2026-12-11), MIT licence
 (D5), free with no ads or in-app purchases (D6), seeds never ride OS backups (D7), no network in
 v1 (D8).
 

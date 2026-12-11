@@ -281,7 +281,8 @@ download and exchange icons come from `assets/`).
 > issuer/account already exist, offering Keep both or Cancel (FR-AC-6); and opening `otpauth://`
 > links from other apps into the same confirmation screen a scan uses (FR-AC-7). Close with
 > `security-invariant-reviewer` checking I2 on the show-QR flow specifically (re-auth, no capture)
-> and I9 on the new import formats (fixtures present, unknown fields preserved).
+> and I9 on the new import formats (fixtures present; third-party unknown fields are dropped, not
+> kept in `Entry::ext` — owner's decision of 2026-12-11, see `docs/FIXPLAN.md`).
 
 ---
 

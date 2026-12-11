@@ -26,9 +26,13 @@ Before writing code, load whichever of these skills bears on the task, if not al
   wipes.
 - **Never log a secret.** Not even at debug level, not even behind a feature flag — release builds
   strip logging, but debug builds are still a channel seeds must never cross (I2).
-- **Preserve unknown fields.** Any struct deserialized from vault JSON, an `otpauth://` URI, or a
-  third-party import format must round-trip fields it doesn't understand rather than drop them —
-  this is what keeps old files openable (I9) as the schema grows.
+- **Preserve unknown fields — in Ferrum's own formats only.** Any struct deserialized from vault
+  JSON or an `otpauth://` URI must round-trip fields it doesn't understand rather than drop them —
+  this is what keeps old files openable (I9) as the schema grows. This does **not** apply to
+  third-party import formats (CXF, Aegis, 2FAS, Proton, …): their unknown fields are dropped, never
+  copied into `vault::Entry::ext` (owner's decision, 2026-12-11). Kept there, a key named like one
+  of `Entry`'s own fields made the saved vault impossible to reopen, and any kept key could collide
+  with a field a later Ferrum version adds.
 - **The `ffi` crate's surface is the contract.** Keep it small and typed (see the PRD's interface
   sketch: `parse_otpauth`, `generate`, `open_vault`, `seal_vault`, `export_vault`, `import_file`).
   Don't leak internal crate types across it if a shell has no legitimate use for them.
