@@ -205,7 +205,7 @@ struct SettingsView: View {
     /// every other "leaves the app" affordance here (the share sheet in
     /// Export) behaves.
     private var sourceCodeURL: URL {
-        URL(string: "https://github.com/FunwayHQ/ferrum_authenticator")!
+        URL(string: "https://github.com/FerrumSec/ferrum_authenticator")!
     }
 
     // MARK: TROUBLESHOOTING (FR-CD-5)

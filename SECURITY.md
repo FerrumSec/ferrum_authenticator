@@ -10,7 +10,7 @@ it seriously and will respond as quickly as we can.
 Use GitHub's private vulnerability reporting instead: go to this repository's **Security** tab →
 **Report a vulnerability**, or use this direct link:
 
-`https://github.com/FunwayHQ/ferrum_authenticator/security/advisories/new`
+`https://github.com/FerrumSec/ferrum_authenticator/security/advisories/new`
 
 This opens a private draft advisory visible only to the maintainers until a fix is ready, so a
 report never discloses an exploitable issue before it's fixed.

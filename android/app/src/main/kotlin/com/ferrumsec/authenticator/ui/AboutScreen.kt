@@ -119,7 +119,7 @@ fun AboutScreen(onBack: () -> Unit) {
                             // INTERNET (I1); handing a URL to the system is not this app
                             // connecting to anything.
                             context.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/FunwayHQ/ferrum_authenticator")),
+                                Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/FerrumSec/ferrum_authenticator")),
                             )
                         },
                     )

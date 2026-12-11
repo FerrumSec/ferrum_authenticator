@@ -1,0 +1,265 @@
+# App Store & Google Play listing
+
+Draft store-listing copy and the metadata fields each console asks for, grounded in the PRD's
+confirmed decisions (D1–D8) and "Release, distribution and business model" section. Everything
+marked **[NEEDS INPUT]** is a real decision or asset only the team can supply — it is not
+guessable from the repo, and this file doesn't invent a placeholder value for it. Everything else
+is ready to paste into App Store Connect / Google Play Console as a first draft; adjust tone to
+taste, but keep the factual claims (no account, no network, no data collected, open source, free)
+exactly as worded — they're load-bearing per the PRD's privacy/compliance section and the
+app's own invariants (I1–I9).
+
+Character counts below are the hard limits each console enforces at the time of writing (2026) —
+re-check before submitting, both consoles tighten these without much notice.
+
+---
+
+## Shared facts (both stores)
+
+| Field | Value |
+| --- | --- |
+| App name | Ferrum Authenticator |
+| Developer / publisher | **[NEEDS INPUT]** — the Apple Developer / Google Play Console account name to publish under (repo org is `FerrumSec` on GitHub; confirm if that's also the store-facing developer name) |
+| Bundle ID / Package name | `com.ferrumsec.authenticator` (same on both platforms) |
+| Version | 1.0 (marketing version); Android `versionName` currently `0.1.0` in `build.gradle.kts` — bump to `1.0.0` for the store release build |
+| Category | Primary: Utilities. Secondary (if offered): Productivity |
+| Price | Free — no ads, no in-app purchases, no account (D6) |
+| License | MIT, full source at `https://github.com/FerrumSec/ferrum_authenticator` (D5) |
+| Support URL | **[NEEDS INPUT]** — PRD calls for "in-app help, a public issue tracker and one support address"; the issue tracker is the GitHub repo's Issues tab, but a support *page* (not just a repo) is still needed |
+| Support email | **[NEEDS INPUT]** |
+| Privacy policy URL | **[NEEDS INPUT]** — must be live before either store submission; see "Privacy policy" draft below for the page's required content |
+| Marketing / website URL | **[NEEDS INPUT]** (optional on both stores) |
+
+---
+
+## Description copy
+
+### Short tagline / subtitle
+
+Use verbatim or adapt — this is the one line shown next to the icon on both stores.
+
+> **Your codes never leave your phone.**
+
+Alternates, if a different angle is wanted:
+- "Offline two-factor codes, open source."
+- "No account. No cloud. Just your codes."
+
+### Full description (both stores accept long-form; App Store caps at 4000 characters, Google Play "full description" also caps at 4000)
+
+```
+Ferrum Authenticator generates your two-factor codes without ever needing an account, a network
+connection, or a reason to trust a stranger's server.
+
+YOUR CODES NEVER LEAVE THIS PHONE
+No account. No cloud. No network access. Every code is generated and stored only on your device —
+Ferrum has no server to send anything to, even if it wanted to. The Android build ships without
+the internet permission at all, so this isn't a promise, it's enforced by the operating system.
+
+ADD ACCOUNTS YOUR WAY
+Scan a QR code, type a setup key by hand, or bring your accounts over from Google Authenticator,
+Aegis, 2FAS, Ente, or Proton Pass with a built-in importer.
+
+LOCKED TO YOU
+Face ID, Touch ID, fingerprint, or your device passcode unlocks the app — nothing is visible
+before you authenticate. Codes are hidden in the app switcher, and Android blocks screenshots of
+every screen that shows a code or secret.
+
+BACK UP ON YOUR OWN TERMS
+Export your whole vault to one encrypted file, protected by a passphrase only you know. Your
+codes never ride your phone's automatic cloud backup — the encrypted export is the only way they
+leave the device, and only when you choose to.
+
+BUILT TO BE CHECKED, NOT JUST TRUSTED
+Ferrum Authenticator is free and open source (MIT license). The entire app — the cryptography,
+the parsing, every line that touches your codes — is public and auditable on GitHub. An
+authenticator that can't be inspected is asking for trust it hasn't earned; this one doesn't ask.
+
+FULLY ACCESSIBLE
+Full screen-reader support (VoiceOver and TalkBack), codes read digit by digit, support for your
+system's largest text size and reduced-motion settings.
+
+WHAT IT DOESN'T DO (ON PURPOSE)
+No account to sign up for. No ads. No analytics or crash-reporting SDKs watching you. No paid
+tier. No way for Ferrum to see your codes, your accounts, or that you even use this app.
+
+A note on backups: because Ferrum holds no data at all, we cannot recover a lost code or reset a
+forgotten export passphrase. Export regularly, and keep that file somewhere safe.
+
+Ferrum Authenticator supports standard TOTP and HOTP codes (RFC 6238 / RFC 4226) and works with
+any service that offers two-factor authentication through an authenticator app.
+```
+
+### Keywords (App Store "Keywords" field, 100 characters, comma-separated, no spaces after commas to save room)
+
+```
+2fa,authenticator,totp,hotp,otp,two factor,mfa,security,offline,privacy,open source,backup codes
+```
+(96 characters — fits, with 4 to spare. Recount before submitting if this list changes; App Store
+Connect rejects it outright over the 100-character limit rather than silently truncating.)
+
+### Google Play "short description" (80 characters max)
+
+```
+Offline, open-source two-factor codes. No account, no cloud, no tracking.
+```
+(73 characters — fits with room to spare.)
+
+---
+
+## App Store Connect — fields and where this task leaves them
+
+| Field | Draft value / status |
+| --- | --- |
+| App name (30 char max) | `Ferrum Authenticator` (20 chars — fits) |
+| Subtitle (30 char max) | `Offline 2FA codes, open source` (30 chars — fits exactly; recount before submitting, since the limit is enforced strictly) |
+| Promotional text (170 char, editable without a new build) | Reuse the short tagline + one line, e.g. "Your codes never leave your phone. Free, open source, and offline by design — no account, no ads, no tracking." |
+| Description | See "Full description" above |
+| Keywords | See above — 96/100 chars, fits |
+| Support URL | **[NEEDS INPUT]** |
+| Marketing URL | **[NEEDS INPUT]** (optional) |
+| Primary category | Utilities |
+| Secondary category | Productivity (optional) |
+| Age rating | Answer Apple's questionnaire as "None" for every content category (violence, mature themes, gambling, etc.) — v1 has no such content. Expected result: 4+. |
+| Copyright | `© 2026 Ferrum Authenticator contributors` (matches `LICENSE`'s copyright line) — confirm the legal entity name if publishing under a company rather than the open-source contributor group |
+| App Privacy (privacy "nutrition label") | **Data Not Collected** — per the PRD's privacy/compliance table, nothing is collected or transmitted. Walk through Apple's privacy questionnaire answering "No" to every data-collection category (contact info, identifiers, usage data, diagnostics, etc.) — the app genuinely has no way to collect any of it (D8, no `INTERNET` capability, no analytics SDK) |
+| Encryption / export compliance | The app uses standard encryption (Argon2id, XChaCha20-Poly1305) only to protect the user's own local data and export files — this is the kind of use that typically qualifies for the standard "exempt" self-classification under License Exception ENC / mass-market encryption rules (no custom crypto, publicly available algorithms, no access to key material by anyone but the user). **[NEEDS INPUT]**: confirm this classification holds (and file the annual self-classification report if required) before the first submission — this isn't legal advice, just where to look |
+| Bundle ID | `com.ferrumsec.authenticator` (already set in the Xcode project) |
+| SKU | **[NEEDS INPUT]** — any unique internal string, e.g. `ferrum-authenticator-ios` |
+| Build | Upload via Xcode/`xcodebuild` once a release-signed archive exists — not yet built this session |
+| Screenshots | See "Screenshots and graphics" below |
+| App icon (1024×1024, no alpha, no rounded corners — App Store applies the mask) | Export from the Quar Animator "Ferrum Suite" design file per `assets/README.md` / `quar-design-source` skill, not hand-drawn |
+| TestFlight beta info | PRD calls for a TestFlight beta "two sprints before v1.0" — not yet started |
+
+---
+
+## Google Play Console — fields and where this task leaves them
+
+| Field | Draft value / status |
+| --- | --- |
+| App name (30 char max) | `Ferrum Authenticator` (20 chars) |
+| Short description (80 char max) | See above |
+| Full description (4000 char max) | See "Full description" above |
+| App category | Tools (Play's closest equivalent to Utilities) |
+| Tags | 2FA / Authenticator-adjacent tags as offered by Play Console's own tag picker at submission time |
+| Contact details (email required; website/phone optional) | **[NEEDS INPUT]** |
+| Privacy policy URL | **[NEEDS INPUT]** — required before publishing, same page as the App Store one |
+| Package name | `com.ferrumsec.authenticator` (already set in `build.gradle.kts`) |
+| Content rating questionnaire | Answer every category "No"/"None" — no violence, no user-generated content, no gambling, no location sharing. Expected result: Everyone / PEGI 3 |
+| Target audience | Not designed for children; set minimum age appropriately (PRD has no age-specific content, but this app manages security credentials — an adult-oriented utility is the honest answer, not a children's-app declaration) |
+| Data safety section | **No data collected, no data shared.** Walk through every category (location, personal info, financial info, messages, photos/videos, audio, files, app activity, device/other IDs) and answer "No data collected" for all of them — matches the App Store privacy label and is true per D8 (no `INTERNET` permission at all in the manifest) |
+| Ads | Declare "No, this app does not contain ads" |
+| Government app / COVID-19 app declarations | No (not applicable) |
+| Store listing — Data safety "why collected" exceptions | None needed; nothing is collected |
+| Pricing & distribution | Free; select all countries unless there's a reason to restrict (none identified in the PRD) |
+| App signing | Use Play App Signing (Google-recommended default) |
+| Release track | Start on a closed testing track per the PRD's "two sprints before v1.0" beta plan, then promote to production |
+| Feature graphic (1024×500 JPG/PNG, required) | Not yet created — see "Screenshots and graphics" |
+| App icon (512×512 PNG, 32-bit with alpha) | Same source as the App Store icon, exported from Quar at this size |
+| Screenshots | See below |
+
+---
+
+## Screenshots and graphics
+
+Neither store submission can proceed without real screenshots from the finished app — this task
+only specifies what's needed, not the images themselves (a screenshot has to come from a real
+build on a real or simulated device, not be fabricated).
+
+**Minimum required, both stores**, captured on both platforms:
+
+1. Code list with a few example accounts (use obviously-fake demo entries, e.g. "Demo Service" /
+   "you@example.com" — never a real seed or a real service's QR code in a published screenshot)
+2. Add account (QR scan or manual entry screen)
+3. App lock / unlock screen, showing Face ID / Touch ID / fingerprint prompt framing
+4. Export screen, showing the "encrypted file, passphrase-protected" framing
+5. Settings/About screen, showing the open-source/no-account/no-network messaging if it's visible
+   in the UI copy
+
+**Sizes:**
+
+| Store | Requirement |
+| --- | --- |
+| App Store | iPhone 6.9" display (required), iPhone 6.5" (recommended for older-device coverage), iPad 13" if an iPad layout ships. Apple accepts captures straight from Simulator/device, PNG or JPEG, no alpha channel |
+| Google Play | Phone screenshots: 2–8 images, 16:9 or 9:16, min 320px, max 3840px on the long edge. Feature graphic: exactly 1024×500, no transparency |
+
+`FLAG_SECURE` blocks `adb shell screencap` on every screen of this app, on both the emulator and
+real hardware (it's an OS-level block, not a hardware one — see the `project_test_devices`
+memory). Two ways around it for marketing screenshots only: Android Studio's own "Take Screenshot"
+layout-inspector capture (reads the surface directly, not via `screencap`), or a temporary local
+build with that `FLAG_SECURE` call removed, used only to take screenshots and never shipped or
+distributed.
+
+---
+
+## Privacy policy page
+
+Both stores require a **live, public URL** before submission — this can't be only a file in the
+repo. Suggested minimal content for that page, matching the PRD's privacy/compliance section
+exactly:
+
+```
+Privacy Policy — Ferrum Authenticator
+
+Ferrum Authenticator collects no personal data and transmits none, because version 1 has no
+network connection at all — the Android build does not request the internet permission, and
+nothing in this app can send data anywhere even if it wanted to.
+
+What the app stores: your two-factor account entries (issuer, account name, and secret key),
+encrypted on your device and protected by your device's biometric or passcode lock. This data
+never leaves your device except when you explicitly export it to an encrypted backup file that
+you control, or display it as a QR code to move it elsewhere yourself.
+
+The camera is used only to scan QR codes when adding an account. Camera frames are processed
+on-device and are never stored or transmitted.
+
+We do not use analytics, crash-reporting, or advertising SDKs of any kind.
+
+Because we hold no data, we cannot recover a lost account entry or a forgotten export passphrase.
+Please export and back up your vault regularly.
+
+This app is open source. You can review exactly what it does at:
+https://github.com/FerrumSec/ferrum_authenticator
+
+Questions about this policy: [NEEDS INPUT — support email]
+```
+
+**[NEEDS INPUT]**: where this page is hosted (a GitHub Pages page off this repo is the simplest
+option and keeps it versioned alongside the code, but any stable URL works) and the support email
+to put in it.
+
+---
+
+## Support page
+
+The PRD calls for "in-app help, a public issue tracker and one support address." The issue tracker
+is already public (`https://github.com/FerrumSec/ferrum_authenticator/issues`); still needed:
+
+- **[NEEDS INPUT]** a support email or contact form
+- A short support page (can be a section of the same privacy-policy page, or a separate one) that
+  states plainly, per the PRD's "support boundary": *"Ferrum holds no data, so it cannot recover
+  lost codes or reset a forgotten export passphrase."* This sentence should appear on the support
+  page, the privacy policy, and ideally the in-app About/Export screens too — it protects both the
+  user's expectations and the support burden.
+
+---
+
+## Open items before either store submission
+
+Everything in this list blocks a real submission; nothing else in this file does:
+
+- [ ] **[NEEDS INPUT]** Apple Developer Program account / Google Play Console developer account to
+      publish under, and confirmation of the public-facing developer name on each store
+- [ ] **[NEEDS INPUT]** Support email address
+- [ ] **[NEEDS INPUT]** Privacy policy hosted at a live URL
+- [ ] **[NEEDS INPUT]** Support page hosted at a live URL (or merged into the privacy policy page)
+- [ ] Real screenshots from a finished build, both platforms (see sizes above)
+- [ ] App icon exported at both platforms' required sizes from the Quar Animator source (not
+      hand-drawn) — confirm an icon already exists in `assets/` at the right resolution, or export
+      one
+- [ ] Bump Android `versionName` from `0.1.0` to a real `1.0.0` release version before the first
+      store build
+- [ ] Confirm the export-compliance / encryption self-classification (App Store) before first
+      submission — this file is not a legal opinion on that question
+- [ ] Decide D1's name check against existing trademarks/store listings — the PRD's own launch
+      checklist flags this as still open as of this writing; a store submission under a
+      conflicting name can be rejected or (worse) accepted and then taken down later

@@ -1,5 +1,5 @@
 blank_issues_enabled: true
 contact_links:
   - name: Report a security vulnerability
-    url: https://github.com/FunwayHQ/ferrum_authenticator/security/advisories/new
+    url: https://github.com/FerrumSec/ferrum_authenticator/security/advisories/new
     about: Do not file a public issue for a security vulnerability — use private reporting instead.

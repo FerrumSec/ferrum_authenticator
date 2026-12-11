@@ -18,7 +18,7 @@
     <string name="about_build_hash_label">Build</string>
     <string name="about_source_heading">Source code</string>
     <string name="about_source_body">Ferrum Authenticator is open source. Read every line that runs on this device, or build it yourself from the same commit this build hash names.</string>
-    <string name="about_source_link">github.com/FunwayHQ/ferrum_authenticator</string>
+    <string name="about_source_link">github.com/FerrumSec/ferrum_authenticator</string>
     <string name="about_licences_heading">Open-source licences</string>
     <string name="about_licences_intro">This app is built on these open-source projects, used under their own licences.</string>
 
