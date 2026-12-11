@@ -307,12 +307,12 @@ Android, `e2e3c63..60a9ce8`: nothing blocks the phone build; findings B, C and D
 as reading can show, and nothing added can reach an erase. All 30 UniFFI checksums in the packaged
 library match the committed bindings. Every Android 11 claim rests on AOSP source and fakes.
 
-- [ ] A new handle can open the vault while the old one is still saving: after a lock during a
+- [x] *(`31165af`, `68d0aab`: an unlock, and an erase, wait for every ended session on that file to finish its wipe, across repositories; confirmed closed by the reviewer's third pass)* A new handle can open the vault while the old one is still saving: after a lock during a
       large import's merge-and-save, an unlock builds a new handle without waiting for the old
       session's wipe, reads the pre-import file, and its next save overwrites the import (or the
       reverse). Realistic only for the largest imports. An open must wait for the previous
       session's wipe. (In progress, with an upgrade rehearsal on the emulator.)
-- [ ] Dead ends of the new strictness, none of which can erase: an interrupted first setup
+- [x] *(`a7dde3a` closes the interrupted first setup — a wrapped-key file that holds no key is a first run only where the vault file is positively absent; the corrupt-file-beside-a-vault dead end is left)* Dead ends of the new strictness, none of which can erase: an interrupted first setup
       leaves a partial wrapped-key file that reads "unknown" for ever, so setup refuses for ever
       (no vault at stake; in progress); a corrupt wrapped-key file beside a vault reads
       "couldn't check… try again" for ever with no erase offered (left: it needs a new route to
@@ -335,7 +335,10 @@ takes 12 ms where it took 2.6 s; a vault filled from every importer fixture and 
 back whole from its own backup; a wrong `schema` cannot strand a vault and never reaches the erase
 verdict. To settle **before the format freezes** (one more core batch):
 
-- [ ] **(decision)** One import can still make the vault unexportable through a *known* field:
+- [ ] *(owner, 2026-12-11: limit them everywhere they can enter — issuer and account 255
+      characters, a note 4,096, and — decided the same evening — a secret 1,024 Base32 characters
+      (640 bytes); an over-limit imported account is skipped and reported. Core in
+      progress; the shells' text fields get matching limits in their next round)* **(decision)** One import can still make the vault unexportable through a *known* field:
       `issuer`, `account` and `note` are not bounded (`FORMAT.md` §6), so one account with a
       6 MB note — from a `.ferrumvault` or, with no passphrase, an Aegis file — takes the device
       file past 8 MiB and `export_to_passphrase` then refuses. Bound text fields at every way in
@@ -359,6 +362,78 @@ verdict. To settle **before the format freezes** (one more core batch):
   test checks the known pointers and would not notice a second inline copy of the key added
   later; a `schema` of 2⁶⁴ or more is reported as 0; a future-dated backup re-imported counts as
   "updated" each time until its date passes.
+
+### Third pass and the state at the end of the session (2026-12-12, 00:30)
+
+**On the phones.** iPhone: Release build of `d90152c` (installed 22:45). Samsung: release build of
+`46d42ba` (installed 00:27 over the afternoon's build, vault kept; rehearsed first on the Android
+16 emulator from that exact build — ordinary Lock screen, accounts intact, changes persisted, the
+old backup imported). Both carry the same core, `d90152c`. Suites on that code: core 450, iOS 559
+(owner's Simulator run), Android 405. Pushed: everything up to `46d42ba`.
+
+Android, `60a9ce8..46d42ba` (third pass): nothing blocks the install; the lost update is closed;
+the interrupted-setup change adds no route to an erase.
+
+- [ ] After "Finishing a save from before Ferrum locked…" the Lock screen goes straight to the
+      prompt; if the user left the app during that wait the prompt is requested while the
+      Activity is stopped, `androidx.biometric` drops it silently and the Lock screen stays
+      disabled until rotation, Back or a force-stop. Rare (a save in flight at unlock plus
+      leaving within the wait), no data at risk. Wait for `ON_RESUME` after the wait, as the
+      first automatic attempt already does.
+- Notes: if the core's `lock()` ever threw, the latch is released after `close()` while a call
+  may still be inside the vault; a set-up user with zero accounts whose wrapped key the platform
+  failed to read sees onboarding again (the key is still there and is unwrapped next time).
+
+Core, the limits batch (third pass) — **in the working tree, not committed**: issuer and account
+≤ 255 characters, note ≤ 4,096, secret ≤ 1,024 (640 bytes), a character being one Unicode scalar
+value of the string as stored; enforced at every way in, never on open or save; an HOTP entry
+with no counter imports at 0; `FORMAT.md` §3b and rule 7 agree with the code; 473 tests, bindings
+unchanged. The reviewer found every way in covered, nothing real refused, and:
+
+- [ ] **(decision, asked 2026-12-12)** Accounts kept with "Keep both" are lost when the vault's
+      own backup is restored: an import matches each incoming entry against the ones it has just
+      added, on secret, issuer and account only. A six-account vault with three such pairs came
+      back "3 added, 3 skipped" — losing an 8-digit twin, an HOTP twin and a note. Predates the
+      evening; it is in both phone builds. Proposed: entries of one imported file are never
+      duplicates of each other, and a duplicate must also have the same code settings (type,
+      algorithm, digits, period). The batch's sentence "a backup this version writes is one its
+      own import returns whole" must not be committed until this is settled.
+- [ ] An over-limit secret already on a device blocks every encrypted export and nothing names
+      the account (`FfiEntry` carries no secret). Not creatable by this build. Correct the
+      sentence in `FORMAT.md`; a call that returns the ids blocking an export belongs with the
+      next interface change.
+- Notes: `FORMAT.md` says "an absent member and a present one are different", true for `period`
+  and `counter` and false for `algorithm` and `digits`; one mangled sentence; `add_entry` stores
+  a hand-built draft's secret as passed.
+- [ ] Both shells need field limits that keep the core's refusal unreachable while typing
+      (UTF-16 units ≤ the limit is always inside; Swift's `String.count` is not; a secret field
+      allows at most 1,024 characters that are neither whitespace nor `=`), and a truthful
+      message where the core does refuse (today a too-long name on Android reads "This isn't a
+      valid Ferrum vault file").
+- [ ] **Backups made before this build probably contain the secrets of deleted accounts** (the
+      old writer exported tombstones whole: the rehearsal's old backup of two accounts was
+      1,507 bytes, the new one 1,135). Re-export from each phone and delete the older files —
+      on the Mac and the two copies in the Samsung's Downloads.
+
+### Removing the phone's screen lock destroys the vault key — tell the user (owner, 2026-12-11)
+
+The vault key is bound to the device's own lock (I5). Android permanently invalidates such a key
+when the screen lock is removed (seen on both emulators); on iPhone it is not known whether the
+key survives the passcode being switched off and on (`NoPasscodeKeychainProbeTests` answers it on
+a spare device). It cannot be "fixed" without unbinding the key from the device lock, which the
+owner does not want; an optional recovery passphrase kept as a second key slot in the on-device
+vault would be the real remedy and is a later product decision. For 1.0 the user is told, in
+three places:
+
+- [x] Website FAQ ("What happens if I remove my phone's screen lock?"), its structured data and
+      `llms.txt` — `ferrumauth-web` `55b227f`, deployed 2026-12-11.
+- [x] Store description and support-page notes — `docs/STORES.md`.
+- [x] The Export screen in the Quar design file (version 57): "A backup is the only way to get
+      your accounts back if this phone is lost, reset, or its screen lock is removed."
+- [ ] Both apps, the Export screen: that sentence ("passcode" on iPhone).
+- [ ] Both apps, the lock-setup step of onboarding: "If you remove this phone's screen lock,
+      Ferrum can no longer open your vault. Keep a backup." The design file has an artboard for
+      onboarding's first step only, so this step's wording lives in the apps.
 
 ### Left open by the evening's fixes (2026-12-11)
 

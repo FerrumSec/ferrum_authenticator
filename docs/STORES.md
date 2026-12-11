@@ -83,7 +83,9 @@ No account to sign up for. No ads. No analytics or crash-reporting SDKs watching
 tier. No way for Ferrum to see your codes, your accounts, or that you even use this app.
 
 A note on backups: because Ferrum holds no data at all, we cannot recover a lost code or reset a
-forgotten export passphrase. Export regularly, and keep that file somewhere safe.
+forgotten export passphrase. Export regularly, and keep that file somewhere safe. The key that
+protects your vault is tied to your phone's own screen lock, so removing that lock makes the vault
+unopenable — export a backup before you change it.
 
 Ferrum Authenticator supports standard TOTP and HOTP codes (RFC 6238 / RFC 4226) and works with
 any service that offers two-factor authentication through an authenticator app.
@@ -247,6 +249,13 @@ is already public (`https://github.com/FerrumSec/ferrum_authenticator/issues`); 
   lost codes or reset a forgotten export passphrase."* This sentence should appear on the support
   page, the privacy policy, and ideally the in-app About/Export screens too — it protects both the
   user's expectations and the support burden.
+- The same pages state the screen-lock rule (owner's decision, 2026-12-11): *"If you remove this
+  phone's screen lock, Ferrum can no longer open your vault. Keep a backup."* The vault key is
+  bound to the device lock by design (Android permanently invalidates such keys when the lock is
+  removed; on iPhone it is not yet known whether the key survives). It is in the website's FAQ
+  (deployed 2026-12-11) and in the description above, and goes into both apps on the lock-setup
+  step of onboarding and on the Export screen — "A backup is the only way to get your accounts
+  back if this phone is lost, reset, or its screen lock is removed." — using "passcode" on iPhone.
 
 ---
 
