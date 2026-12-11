@@ -324,6 +324,17 @@ Android
       manifest declares).
 - [ ] Remove the stale duplicate fuzz crate at `core/uri/fuzz`.
 
+### Store listing
+
+- [ ] **(decision)** The Xcode project builds for iPhone and iPad (`TARGETED_DEVICE_FAMILY =
+      "1,2"`). Nothing was designed or tested for iPad, and App Store Connect will require iPad
+      screenshots. Ship iPhone-only, or design and test the iPad layout.
+- [ ] **(decision)** The design's demo accounts use real company names (GitHub, AWS, Cloudflare,
+      Paddle), so the store images in `docs/stores/` do too. Rename them in the Quar file and
+      re-export, or keep them.
+- [ ] The rest of the pre-submission list is in `docs/stores/README.md` (that folder is
+      git-ignored: the store images and reviewer kit live on the owner's Mac only).
+
 ### Documents
 
 - [x] `docs/Ferrum Authenticator PRD.docx` deleted (owner's decision, 2026-12-11): it did not

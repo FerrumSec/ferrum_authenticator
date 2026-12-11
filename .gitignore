@@ -17,3 +17,6 @@
 xcuserdata/
 *.xcuserstate
 *.xcscmblueprint
+
+# Store images and reviewer kit: generated locally (docs/stores/source/), kept out of the repo.
+/docs/stores/

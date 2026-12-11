@@ -33,6 +33,9 @@ off there as they land. The repo has:
   `android/README.md`. **Never run a `connected…AndroidTest` Gradle task, or any instrumented
   test, with a real phone attached** — it uninstalls the app and deletes that phone's vault; pin
   the run to the emulator's serial.
+- `docs/stores/` — **git-ignored, so on this Mac only**: the App Store and Play Store images, the
+  reviewer kit (demo-account QR codes and review notes) and the scripts that generate both.
+  `docs/STORES.md` is the listing text.
 - `docs/Ferrum Authenticator PRD.md`, a screens reference image, `docs/SPRINTPLAN.md`,
   `docs/FIXPLAN.md`, `FORMAT.md` (the vault file format), the subagents/skills below, and `assets/`
   — graphics exported from the project's Quar Animator design file, the real UI source of truth;

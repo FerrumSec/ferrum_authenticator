@@ -161,9 +161,16 @@ Offline, open-source two-factor codes. No account, no cloud, no tracking.
 
 ## Screenshots and graphics
 
-Neither store submission can proceed without real screenshots from the finished app — this task
-only specifies what's needed, not the images themselves (a screenshot has to come from a real
-build on a real or simulated device, not be fabricated).
+**A first set now exists in `docs/stores/`** (2026-12-11; the folder is git-ignored, so it is on the
+owner's Mac and not in the repository): 8 App Store images
+(6.9" and 6.5"), 7 Play phone images, the Play feature graphic, and a reviewer kit with demo
+QR codes and review notes. The screens in it are 3x exports from the Quar design file, at the
+owner's suggestion, not captures from a build — `stores/README.md` lists what has to be checked
+or decided before they are submitted (design-versus-build differences, the real company names in
+the design's demo accounts, iPad, Android wording on two screens).
+
+The original requirement still stands for anything the design and the shipped app disagree on: a
+store screenshot must show what the app really looks like.
 
 **Minimum required, both stores**, captured on both platforms:
 

@@ -50,6 +50,11 @@ placeholder — find the node in the scene graph (see the technique below), expo
 
 - **Icons and the app icon**: `export(format: "svg"|"png", page, node)` works directly on the
   specific group/artboard — these formats accept any node, not just a top-level artboard.
+- **A whole screen at 2x or 3x** (store images, the website): the single `png` export ignores
+  `width` for an artboard and comes back at 1x (390×844). Export a one-frame PNG sequence
+  instead — `export(format: "png_sequence", page: "pg_app", node: "s3", start_frame: 0,
+  end_frame: 0, width: 1170)` — and take `frame_0.png` out of the zip. At most three exports run
+  at once; the rest answer `exports_busy` and have to be asked for again.
 - **Lottie**: the `export` tool's `lottie` format only accepts a top-level **artboard**, not a
   nested group — exporting a group id directly fails with `no artboard <id>`. Since the hero mark
   lives nested inside the Onboarding/Lock artboards (alongside status-bar chrome, headline text,
