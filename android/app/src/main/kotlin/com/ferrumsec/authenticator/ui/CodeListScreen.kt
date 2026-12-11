@@ -111,7 +111,15 @@ fun CodeListScreen(
     val moveUpLabel = androidx.compose.ui.res.stringResource(R.string.reorder_move_up)
     val moveDownLabel = androidx.compose.ui.res.stringResource(R.string.reorder_move_down)
 
-    LaunchedEffectOneSecondTicker { tick = it }
+    // Keyed on the vault's own open/closed state (not just `Unit`) so a lock/unlock cycle always
+    // starts a brand-new ticker coroutine while this screen stays composed, rather than relying
+    // solely on `CodeListScreen`'s own composable instance being torn down and recreated by
+    // navigation. User-reported bug: the countdown sometimes freezes permanently (no crash, the
+    // rest of the screen stays responsive) after a background/foreground + re-auth cycle — this
+    // self-heals regardless of exactly which Compose/Navigation-internal timing produced the
+    // stuck coroutine, at effectively no cost (`tick`'s numeric value itself is never shown; only
+    // `code.validUntil - now()`, computed fresh every tick, drives what's displayed).
+    LaunchedEffectOneSecondTicker(restartKey = vaultRepository.isOpen()) { tick = it }
 
     // Defensive, not just tidy: this screen's own ticker recomposes once a second regardless of
     // lock state, and FR-LK-2's auto-lock can close the vault (ProcessLifecycleOwner's onStop,
@@ -598,33 +606,41 @@ private fun CodeRow(
 
     // Current-period seconds-left (TOTP only) -- shared by the time-left text/ring below and by
     // FR-CD-4's next-code eligibility gate just below that.
-    val secondsLeft = remember(code, entry.otpType) {
-        if (code == null || entry.otpType != FfiOtpType.TOTP) {
-            null
-        } else {
-            val now = System.currentTimeMillis() / 1000L
-            (code.validUntil.toLong() - now).coerceAtLeast(0)
-        }
+    //
+    // Deliberately a plain `val`, NOT `remember(code, ...)` (that was the actual bug behind the
+    // user-reported "countdown freezes permanently" report, confirmed live via logging: `code` is
+    // a UniFFI data class with structural equality, and `currentCode()` returns a *value-equal*
+    // `FfiCode` for the entire ~30s period it's valid for -- not a new value each tick. A
+    // `remember` keyed on it therefore only recomputed once per period, at whatever instant `code`
+    // first took that value, and then returned that one stale snapshot for the rest of the period
+    // no matter how many times `tick` advanced and recomposed this row -- "New code in Ns" so
+    // looked frozen for up to ~30s at a time, jumping to a fresh value only at each period
+    // boundary. `EntryDetailScreen`'s equivalent (`CodeCard`) was never affected because it was
+    // already a plain `val`, recomputed on every recomposition `tick` forces (see its own
+    // `CodeCard` doc comment) -- matching that pattern here, rather than memoizing a cheap
+    // computation that needs to re-run every single tick regardless of whether `code` itself
+    // changed.
+    val secondsLeft = if (code == null || entry.otpType != FfiOtpType.TOTP) {
+        null
+    } else {
+        val now = System.currentTimeMillis() / 1000L
+        (code.validUntil.toLong() - now).coerceAtLeast(0)
     }
 
-    val timeLeftText = remember(code, entry.otpType, secondsLeft) {
-        if (code == null) {
-            ""
-        } else if (entry.otpType == FfiOtpType.HOTP) {
-            "Counter ${entry.counter ?: 0}"
-        } else {
-            "New code in ${secondsLeft ?: 0}s"
-        }
+    val timeLeftText = if (code == null) {
+        ""
+    } else if (entry.otpType == FfiOtpType.HOTP) {
+        "Counter ${entry.counter ?: 0}"
+    } else {
+        "New code in ${secondsLeft ?: 0}s"
     }
 
-    val timeLeftA11y = remember(code, entry.otpType, secondsLeft) {
-        if (code == null) {
-            ""
-        } else if (entry.otpType == FfiOtpType.HOTP) {
-            CodeAccessibility.COUNTER_BASED_CONTENT_DESCRIPTION
-        } else {
-            CodeAccessibility.secondsRemainingContentDescription(secondsLeft ?: 0)
-        }
+    val timeLeftA11y = if (code == null) {
+        ""
+    } else if (entry.otpType == FfiOtpType.HOTP) {
+        CodeAccessibility.COUNTER_BASED_CONTENT_DESCRIPTION
+    } else {
+        CodeAccessibility.secondsRemainingContentDescription(secondsLeft ?: 0)
     }
 
     Column(
@@ -822,15 +838,15 @@ private fun TimeLeftRing(fraction: Float, modifier: Modifier = Modifier) {
     }
 }
 
-/** Ticks once a second so [CodeListScreen] regenerates every visible code (FR-CD-1's "no stale code"). */
+/**
+ * Ticks once a second so [CodeListScreen] regenerates every visible code (FR-CD-1's "no stale
+ * code"). [restartKey] forces a fresh coroutine (and a fresh `counter`, harmless — see the call
+ * site's comment) whenever it changes, on top of the usual "restarts if this composable itself
+ * leaves and re-enters composition" behavior `LaunchedEffect` already gives a fixed key.
+ */
 @Composable
-private fun LaunchedEffectOneSecondTicker(onTick: (Long) -> Unit) {
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        var counter = 0L
-        while (true) {
-            onTick(counter)
-            counter += 1
-            delay(1_000L)
-        }
+private fun LaunchedEffectOneSecondTicker(restartKey: Any? = Unit, onTick: (Long) -> Unit) {
+    androidx.compose.runtime.LaunchedEffect(restartKey) {
+        com.ferrumsec.authenticator.TickerLoop.run(onTick = onTick)
     }
 }

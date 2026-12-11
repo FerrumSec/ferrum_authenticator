@@ -105,7 +105,13 @@ fun PlaintextExportScreen(
     Surface(modifier = Modifier.fillMaxSize(), color = FerrumColors.Background) {
         when {
             authDenied -> {
-                LaunchedEffect(Unit) { onBack() }
+                // See ScreenExitGuard's doc comment / ExportScreen's identical guard: don't race
+                // FerrumApp's own isLocked-driven navigation to Lock with a second, local
+                // back-stack mutation when the auth prompt was cancelled by the same auto-lock
+                // that's already navigating this screen away.
+                if (com.ferrumsec.authenticator.ScreenExitGuard.shouldPopBackForVanishedState(vaultRepository.isOpen())) {
+                    LaunchedEffect(Unit) { onBack() }
+                }
             }
             !authorized -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

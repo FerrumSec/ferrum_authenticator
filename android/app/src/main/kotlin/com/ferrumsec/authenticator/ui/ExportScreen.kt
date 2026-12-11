@@ -107,7 +107,16 @@ fun ExportScreen(
     Surface(modifier = Modifier.fillMaxSize(), color = FerrumColors.Background) {
         when {
             authDenied -> {
-                LaunchedEffect(Unit) { onBack() }
+                // See ScreenExitGuard's doc comment: a BiometricPrompt showing on top of this
+                // screen gets cancelled by the system the instant the whole app backgrounds,
+                // reporting failure here on the exact same frame FR-LK-2's auto-lock flips
+                // `AppViewModel.isLocked` true — which `FerrumApp`'s own effect is *already*
+                // reacting to with its own `popUpTo(0) { inclusive = true }` navigation to Lock.
+                // Only pop locally when the vault is still open; otherwise that other navigation
+                // already owns leaving this screen, and racing it here corrupts the back stack.
+                if (com.ferrumsec.authenticator.ScreenExitGuard.shouldPopBackForVanishedState(vaultRepository.isOpen())) {
+                    LaunchedEffect(Unit) { onBack() }
+                }
             }
             !authorized -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

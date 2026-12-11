@@ -125,10 +125,19 @@ fun EntryDetailScreen(
 
     Surface(modifier = Modifier.fillMaxSize(), color = FerrumColors.Background) {
         if (entry == null) {
-            // The entry vanished out from under this screen (this screen's own delete action, or
-            // a fresh import's merge touching the same id) — pop rather than show a blank detail
-            // screen for an id that no longer resolves.
-            androidx.compose.runtime.LaunchedEffect(Unit) { onBack() }
+            // The entry vanished out from under this screen: either this screen's own delete
+            // action/a fresh import's merge touching the same id (vault still open — this
+            // screen's own job to leave), or the whole app just auto-locked out from under it
+            // (vault closed — FerrumApp's own `LaunchedEffect(viewModel.isLocked)` is *already*
+            // navigating to the Lock screen with its own `popUpTo(0) { inclusive = true }` on
+            // this very same frame). Calling `onBack()` unconditionally here raced that other
+            // navigation — two back-stack mutations landing on the same frame corrupted
+            // NavHostController into a blank, unresponsive screen (see
+            // ScreenExitGuard's doc comment). Gate on the vault still being open so this screen
+            // only ever acts when it's genuinely its own business to.
+            if (com.ferrumsec.authenticator.ScreenExitGuard.shouldPopBackForVanishedState(vaultRepository.isOpen())) {
+                androidx.compose.runtime.LaunchedEffect(Unit) { onBack() }
+            }
             return@Surface
         }
 

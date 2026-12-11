@@ -27,6 +27,45 @@
 //  (`EntryQrSheet` below) since iOS has no capture-blocking API, only
 //  detection.
 //
+//  Sprint S8 bug fix — the Favourite toggle hang, root-caused with a live,
+//  paused-process `sample` capture (not just read statically): the hang
+//  was a genuine main-thread **livelock** (99%+ CPU, thread state
+//  runnable, not blocked) with the main thread continuously re-entering
+//  `body`'s `TimelineView` closure (`content(for:)` -> `codeCard`/
+//  `deleteSection`) via `CA::Transaction::commit()` ->
+//  `GraphHost.runTransaction`, never reaching a settled frame. An initial
+//  fix (deferring `session.setFavorite`'s `@Published entries` mutation
+//  out of the Toggle's own gesture-driven transaction via a
+//  `MainActorDeferral.run` — still in place below, and still worth
+//  keeping: publishing an `ObservableObject` change synchronously from
+//  inside a control's own animated binding setter is a real anti-pattern
+//  regardless) turned out to be necessary but not sufficient — the loop
+//  fired just as reliably one run-loop tick later, proving it wasn't
+//  specific to the Toggle's own transaction timing at all. The actual
+//  structural cause this screen had that `CodeListView`'s own per-second
+//  countdown (a stored `Timer`, not `TimelineView`) and `CodeRowView`'s
+//  own countdown indicator (`CountdownRing`, a fixed-size `Circle` trim)
+//  don't: (1) this screen used to copy `TimelineView`'s `timeline.date`
+//  into `@State var now` via `.onChange`, which also wrote `@State var
+//  code` on every tick — any *other* trigger that caused `body` to
+//  re-evaluate (e.g. `session.entries` changing) sat alongside a
+//  `GeometryReader`-measured progress-bar width in the exact same
+//  render pass, and once any render pass landed while the Toggle's
+//  implicit spring animation was still active, the combination of
+//  continual `@State` writes and a `GeometryReader`'s measured-size
+//  layout dependency stopped converging on a stable frame. The fix:
+//  `codeCard`'s progress bar no longer uses `GeometryReader` at all (a
+//  `scaleEffect` on an already-flexible-width rectangle gets the
+//  identical visual result without ever measuring/reporting a size —
+//  see `codeCard`'s own comment), and a TOTP code is no longer cached
+//  in `@State` at all — `currentCode(for:now:)` recomputes it fresh,
+//  directly from `timeline.date`, on every render, so there is no
+//  `@State` write left in this screen's normal ticking path for
+//  anything to loop on. Both changes together, not either alone, are
+//  what actually stops the livelock — see the regression tests this
+//  sprint added (`EntryDetailLivelockRegressionTests`) for what's
+//  actually verifiable without a live Simulator.
+//
 
 import CoreImage
 import SwiftUI
@@ -43,13 +82,28 @@ struct EntryDetailView: View {
     @EnvironmentObject private var session: VaultSession
     @EnvironmentObject private var settings: AppSettings
 
-    @State private var now = Date()
-    @State private var code: FfiCode?
+    /// Sprint S8 bug fix (the real one — see this file's header for the
+    /// full story): an HOTP entry's code has no "current instant" to
+    /// derive from, so it still needs a persistent mirror — set once on
+    /// `.onAppear` (`refreshHotpCode()`) and again by `generateHotpCode`
+    /// below. A TOTP entry's code is **never** cached in `@State` anymore;
+    /// `currentCode(for:now:)` recomputes it fresh from `timeline.date` on
+    /// every render, so there is nothing here for a `TimelineView` tick to
+    /// write back into and no feedback loop for it to sustain.
+    @State private var hotpCode: FfiCode?
     @State private var justCopied = false
     @State private var showEditSheet = false
     @State private var showDeleteConfirmation = false
     @State private var actionMessage: String?
     @State private var isPerformingAction = false
+    /// Sprint S8 bug fix: the Favourite toggle's optimistic local mirror.
+    /// `nil` means "trust `entry.favorite`"; non-`nil` is the value the
+    /// user just tapped, shown immediately while the real
+    /// `session.setFavorite` call (deferred — see `toggleFavorite`'s doc
+    /// comment) is still in flight. Cleared back to `nil` once that call
+    /// resolves either way, so `entry.favorite` (the source of truth) takes
+    /// back over.
+    @State private var favoriteOverride: Bool?
     @State private var qrUri: String?
     @State private var showQrSheet = false
 
@@ -58,23 +112,27 @@ struct EntryDetailView: View {
     }
 
     var body: some View {
-        // Real bug this session's live testing found: a `Timer.publish(...)
-        // .autoconnect()` stored as a plain `let` (the previous `ticker`)
-        // only fires reliably if the view struct instance holding it
-        // survives long enough to actually receive a tick — but a screen
-        // reached via `.navigationDestination`, like this one, can get
-        // reconstructed by its parent before that first tick lands
-        // (`CodeListView`'s own per-second re-render is a plausible
-        // trigger), silently discarding the timer each time and making the
-        // countdown and progress bar look frozen. `TimelineView` has no
-        // such lifetime dependency — it's driven by SwiftUI's own
-        // scheduler, immune to the hosting view being rebuilt — so `now`
-        // below is now kept in sync with it via `onChange` instead of a
-        // stored Combine timer.
+        // Real bug this session's live testing found (S6): a
+        // `Timer.publish(...).autoconnect()` stored as a plain `let` (the
+        // previous `ticker`) only fires reliably if the view struct
+        // instance holding it survives long enough to actually receive a
+        // tick — but a screen reached via `.navigationDestination`, like
+        // this one, can get reconstructed by its parent before that first
+        // tick lands (`CodeListView`'s own per-second re-render is a
+        // plausible trigger), silently discarding the timer each time and
+        // making the countdown and progress bar look frozen. `TimelineView`
+        // has no such lifetime dependency — it's driven by SwiftUI's own
+        // scheduler, immune to the hosting view being rebuilt.
+        //
+        // A *second* real bug (S8, this file's header has the full story):
+        // `timeline.date` used to be copied into `@State` via `.onChange`
+        // on every tick, which is what actually sustained the Favourite
+        // livelock. `timeline.date` is passed straight into `content(for:
+        // now:)` below instead now — read directly, never cached.
         TimelineView(.periodic(from: .now, by: 1)) { timeline in
             Group {
                 if let entry {
-                    content(for: entry)
+                    content(for: entry, now: timeline.date)
                 } else {
                     // Reached once `listEntries()` stops returning this id —
                     // either this screen's own successful delete (see
@@ -104,11 +162,7 @@ struct EntryDetailView: View {
                     .disabled(entry == nil)
                 }
             }
-            .onAppear(perform: refreshCode)
-            .onChange(of: timeline.date) { _, newDate in
-                now = newDate
-                refreshCode()
-            }
+            .onAppear(perform: refreshHotpCode)
             .sheet(isPresented: $showEditSheet) {
             if let entry {
                 EntryEditSheet(entry: entry)
@@ -137,11 +191,12 @@ struct EntryDetailView: View {
     }
 
     @ViewBuilder
-    private func content(for entry: FfiEntry) -> some View {
+    private func content(for entry: FfiEntry, now: Date) -> some View {
+        let code = currentCode(for: entry, now: now)
         ScrollView {
             VStack(spacing: 20) {
-                codeCard(entry)
-                copyButton
+                codeCard(entry, code: code, now: now)
+                copyButton(code: code)
 
                 if let actionMessage {
                     Text(actionMessage)
@@ -166,7 +221,7 @@ struct EntryDetailView: View {
 
     // MARK: Code card
 
-    private func codeCard(_ entry: FfiEntry) -> some View {
+    private func codeCard(_ entry: FfiEntry, code: FfiCode?, now: Date) -> some View {
         VStack(spacing: 10) {
             Text(code.map { CodeFormatting.grouped($0.code) } ?? "\u{2014}")
                 .font(.system(size: 40, weight: .semibold, design: .monospaced))
@@ -182,14 +237,28 @@ struct EntryDetailView: View {
                 .font(.subheadline)
                 .foregroundStyle(FerrumTheme.secondaryText)
 
-            if entry.otpType == .totp, let secondsRemaining, let periodSecs = entry.periodSecs, periodSecs > 0 {
-                GeometryReader { geometry in
-                    ZStack(alignment: .leading) {
-                        RoundedRectangle(cornerRadius: 2).fill(FerrumTheme.trackBackground)
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(FerrumTheme.accent)
-                            .frame(width: geometry.size.width * CGFloat(secondsRemaining) / CGFloat(periodSecs))
-                    }
+            if entry.otpType == .totp,
+               let secondsRemaining = secondsRemaining(code: code, now: now),
+               let periodSecs = entry.periodSecs, periodSecs > 0 {
+                // Bug fix (live-reproduced hang, see this file's header):
+                // a `GeometryReader` here used to measure the parent's
+                // width to compute the filled rectangle's pixel width.
+                // `scaleEffect` achieves the identical visual result —
+                // scale the already-flexible-width accent rectangle down
+                // to `fraction` of its own width, anchored left — as a
+                // pure render-time transform that never asks for or
+                // reports back a measured size, so it cannot participate
+                // in a layout feedback loop the way `GeometryReader`
+                // could. `CodeRowView`'s own countdown indicator
+                // (`CountdownRing`) similarly avoids `GeometryReader`
+                // entirely, using a fixed-size `Circle` trim instead — this
+                // matches that same discipline.
+                let fraction = CGFloat(secondsRemaining) / CGFloat(periodSecs)
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 2).fill(FerrumTheme.trackBackground)
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(FerrumTheme.accent)
+                        .scaleEffect(x: fraction, y: 1, anchor: .leading)
                 }
                 .frame(height: 4)
 
@@ -230,13 +299,29 @@ struct EntryDetailView: View {
         .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(FerrumTheme.cardStroke, lineWidth: 1))
     }
 
-    private var secondsRemaining: Int? {
+    private func secondsRemaining(code: FfiCode?, now: Date) -> Int? {
         guard let code else { return nil }
         return max(0, Int(code.validUntil) - Int(now.timeIntervalSince1970))
     }
 
-    private var copyButton: some View {
-        Button(action: copy) {
+    /// Resolves "the code to show right now" for either OTP type — the
+    /// pure-computation counterpart `content(for:now:)` calls once per
+    /// render and passes to both `codeCard`/`copyButton`, replacing the
+    /// old `@State var code` this file's header explains was the real
+    /// cause of the hang. A TOTP code is always recomputed fresh from
+    /// `session.currentCode` (cheap, read-only, no persistence) — never
+    /// cached — so there is nothing for a `TimelineView` tick to write
+    /// back into. An HOTP code has no "current instant" to recompute from,
+    /// so it stays whatever `hotpCode` last captured.
+    private func currentCode(for entry: FfiEntry, now: Date) -> FfiCode? {
+        if entry.otpType == .totp {
+            return try? session.currentCode(entryId: entry.id)
+        }
+        return hotpCode
+    }
+
+    private func copyButton(code: FfiCode?) -> some View {
+        Button(action: { copy(code: code) }) {
             HStack {
                 Image(justCopied ? "CheckmarkIcon" : "CopyIcon")
                     .renderingMode(.template)
@@ -290,8 +375,29 @@ struct EntryDetailView: View {
             Toggle(
                 "",
                 isOn: Binding(
-                    get: { entry.favorite },
-                    set: { newValue in toggleFavorite(entry, favorite: newValue) }
+                    // `favoriteOverride` (set synchronously below) wins
+                    // while a toggle is in flight, so the knob always shows
+                    // what the user just tapped rather than the old value
+                    // for however long `session.setFavorite` takes.
+                    get: { favoriteOverride ?? entry.favorite },
+                    set: { newValue in
+                        favoriteOverride = newValue
+                        isPerformingAction = true
+                        actionMessage = nil
+                        // Bug fix (live-reproduced hang) — see
+                        // `MainActorDeferral`'s own header for the full
+                        // mechanism. Only `favoriteOverride`/
+                        // `isPerformingAction`/`actionMessage` — this
+                        // view's own local `@State`, never `session`'s
+                        // `ObservableObject` storage — are touched
+                        // synchronously above; the actual
+                        // `session.setFavorite` call (and the `@Published
+                        // entries` mutation it causes) is deferred past
+                        // this closure's own return.
+                        MainActorDeferral.run {
+                            toggleFavorite(entry, favorite: newValue)
+                        }
+                    }
                 )
             )
             .labelsHidden()
@@ -365,11 +471,17 @@ struct EntryDetailView: View {
 
     // MARK: Actions
 
-    private func refreshCode() {
-        code = try? session.currentCode(entryId: entryID)
+    /// Only ever populates `hotpCode` — the one case that still needs a
+    /// persistent mirror (see `currentCode(for:now:)`'s doc comment). Safe
+    /// to call for a TOTP entry too (it's just never read for one); kept
+    /// unconditional rather than switching on `entry.otpType` for the same
+    /// reason the old code did: `entryID` is available without needing
+    /// `entry` to have resolved yet.
+    private func refreshHotpCode() {
+        hotpCode = try? session.currentCode(entryId: entryID)
     }
 
-    private func copy() {
+    private func copy(code: FfiCode?) {
         guard let code else { return }
         ClipboardCopier.copy(code: code.code, expiryInterval: settings.clipboardExpiry.seconds)
         justCopied = true
@@ -378,39 +490,51 @@ struct EntryDetailView: View {
         }
     }
 
-    /// FR-OR-2: persists the toggle immediately via `VaultSession
-    /// .setFavorite`. `entry.favorite` itself always reflects
-    /// `session.entries`' latest value (see the `Binding`'s `get` above),
-    /// so a successful call needs no local `@State` mirror — the next
-    /// `refreshEntries()` inside `setFavorite` already updates it.
+    /// FR-OR-2: persists the toggle via `VaultSession.setFavorite`, called
+    /// from a freshly scheduled `Task` (see the `favoriteRow` binding's
+    /// `set` above) rather than directly from the Toggle's own gesture
+    /// handler, so the `@Published entries` mutation `setFavorite` triggers
+    /// (via `refreshEntries()`) never lands while SwiftUI is still
+    /// mid-update for the Toggle's own animated transaction.
+    ///
+    /// Either outcome clears `favoriteOverride` back to `nil`: on success
+    /// `entry.favorite` (now re-derived from the refreshed
+    /// `session.entries`) already equals `favorite`, and on failure
+    /// `set_favorite`'s own rollback (see `VaultHandle.set_favorite`'s doc
+    /// comment) means `entry.favorite` is still the pre-tap value — so in
+    /// both cases `entry.favorite` is the correct thing to show again, and
+    /// the toggle visibly snaps back on failure rather than lying about
+    /// what's actually persisted.
     private func toggleFavorite(_ entry: FfiEntry, favorite: Bool) {
-        isPerformingAction = true
-        actionMessage = nil
         do {
             try session.setFavorite(id: entry.id, favorite: favorite)
         } catch {
             actionMessage = VaultSessionError.from(error).message
         }
+        favoriteOverride = nil
         isPerformingAction = false
     }
 
     /// FR-AC-4: the code card's "generate new code" action for an HOTP
     /// entry — the mutating counterpart to this screen's own
-    /// `refreshCode()` above, which only ever reads `currentCode`.
+    /// `refreshHotpCode()` above, which only ever reads `currentCode`.
     /// `VaultSession.generateHotpCode` persists the advanced counter and
     /// refreshes `session.entries` itself (see that method's own doc
     /// comment); `entry` here is a computed property over
     /// `session.entries` (see `body`'s top), so `entry.counter` — and
     /// therefore the Parameters row's "counter N" text — reflects the new
     /// value automatically on the next body evaluation, with no separate
-    /// re-fetch needed. `code` is still updated directly below for the
-    /// same immediacy requirement `CodeRowView`'s own action has: the big
-    /// code display must not wait for the next 1-second `ticker` tick.
+    /// re-fetch needed. `hotpCode` is still updated directly below:
+    /// `generate_hotp_code` returns the code for the counter *before* it
+    /// advances (RFC 4226's "generate, then advance"), so a later read of
+    /// `currentCode` would show the *next* code, not the one just shown —
+    /// this is the one case the display genuinely cannot just recompute
+    /// from scratch, unlike TOTP's.
     private func generateHotpCode(_ entry: FfiEntry) {
         isPerformingAction = true
         actionMessage = nil
         do {
-            code = try session.generateHotpCode(entryId: entry.id)
+            hotpCode = try session.generateHotpCode(entryId: entry.id)
         } catch {
             actionMessage = VaultSessionError.from(error).message
         }

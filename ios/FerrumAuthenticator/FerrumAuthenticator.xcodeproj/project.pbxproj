@@ -20,6 +20,9 @@
 		216FAE9330354E8C913F7D8F /* Import/ImportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21E4B06D8CA42A2B43D3D48 /* Import/ImportView.swift */; };
 		251099233295470B965A3968 /* Lock/PrivacyOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA4ED1476A3247348F11D48C /* Lock/PrivacyOverlayView.swift */; };
 		27DF2A94558D48C89CCC4C54 /* CodeList/HotpGenerateControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EB812F82E8445AB973143F6 /* CodeList/HotpGenerateControl.swift */; };
+		E538A0322B7AF55D50D93BCC /* EntryDetail/MainActorDeferral.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA388107A46D6A84C470F1A1 /* EntryDetail/MainActorDeferral.swift */; };
+		E0EE0AFB1C0D2A1EF7986EB4 /* MainActorDeferralTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF960FC2EA50217DF2C09742 /* MainActorDeferralTests.swift */; };
+		D2B7867824DE61274DC5FD8D /* EntryDetailLivelockRegressionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8A750145D3C94205439FA08 /* EntryDetailLivelockRegressionTests.swift */; };
 		29937F122AE74CF9947992EB /* Settings/SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C83821AEBDA4A6B91AA8957 /* Settings/SettingsView.swift */; };
 		2BE43E7E2AD0B4EA52E3CF97 /* Import/CxfImportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F53532D3B106A107054B67C /* Import/CxfImportView.swift */; };
 		2FE7F8CBB82FF3757D6343BE /* EntryDetail/EntryDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6822D28C8C2705DF0C8722 /* EntryDetail/EntryDetailView.swift */; };
@@ -122,6 +125,9 @@
 		448A2DF8807345F292164E77 /* Settings/AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Settings/AppSettings.swift; sourceTree = "<group>"; };
 		4AA881FEA33047F09667CE34 /* Vault/AppLockCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Vault/AppLockCoordinator.swift; sourceTree = "<group>"; };
 		4EB812F82E8445AB973143F6 /* CodeList/HotpGenerateControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeList/HotpGenerateControl.swift; sourceTree = "<group>"; };
+		AA388107A46D6A84C470F1A1 /* EntryDetail/MainActorDeferral.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntryDetail/MainActorDeferral.swift; sourceTree = "<group>"; };
+		BF960FC2EA50217DF2C09742 /* MainActorDeferralTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainActorDeferralTests.swift; sourceTree = "<group>"; };
+		A8A750145D3C94205439FA08 /* EntryDetailLivelockRegressionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntryDetailLivelockRegressionTests.swift; sourceTree = "<group>"; };
 		5368017BD772DB06ADE35E78 /* AddAccount/ManualEntryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddAccount/ManualEntryView.swift; sourceTree = "<group>"; };
 		552A9EDE09761EDBB1E2A489 /* Export/PlainTextExportWarning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Export/PlainTextExportWarning.swift; sourceTree = "<group>"; };
 		5651296AC4A04ABB9ED16C4D /* Export/ExportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Export/ExportView.swift; sourceTree = "<group>"; };
@@ -262,6 +268,8 @@
 				182B8FD5E86FD141905FA80B /* NextCodePreviewTests.swift */,
 				CF3414AF08EB91742AA8C7B3 /* BuildInfoTests.swift */,
 				83D5EDF8634D4C8BB49A3699 /* HotpGenerateControlTests.swift */,
+				BF960FC2EA50217DF2C09742 /* MainActorDeferralTests.swift */,
+				A8A750145D3C94205439FA08 /* EntryDetailLivelockRegressionTests.swift */,
 			);
 			path = FerrumAuthenticatorTests;
 			sourceTree = "<group>";
@@ -319,6 +327,7 @@
 				5A42E3D77A2A32E283BB3FBE /* Settings/HelpPages.swift */,
 				88B460510947F5D8BF033160 /* Settings/BuildInfo.swift */,
 				4EB812F82E8445AB973143F6 /* CodeList/HotpGenerateControl.swift */,
+				AA388107A46D6A84C470F1A1 /* EntryDetail/MainActorDeferral.swift */,
 			);
 			path = FerrumAuthenticator;
 			sourceTree = "<group>";
@@ -489,6 +498,7 @@
 				5DF71F03EC20647F06E63E25 /* Settings/HelpPages.swift in Sources */,
 				3309896EFCD50CE2A315F13B /* Settings/BuildInfo.swift in Sources */,
 				27DF2A94558D48C89CCC4C54 /* CodeList/HotpGenerateControl.swift in Sources */,
+				E538A0322B7AF55D50D93BCC /* EntryDetail/MainActorDeferral.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -525,6 +535,8 @@
 				739C317F3D020F04A52FA7E5 /* NextCodePreviewTests.swift in Sources */,
 				E9639D63724CE511C7F897DE /* BuildInfoTests.swift in Sources */,
 				77B2DF320F8940F8AF9CE2C2 /* HotpGenerateControlTests.swift in Sources */,
+				E0EE0AFB1C0D2A1EF7986EB4 /* MainActorDeferralTests.swift in Sources */,
+				D2B7867824DE61274DC5FD8D /* EntryDetailLivelockRegressionTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
