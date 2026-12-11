@@ -147,9 +147,9 @@ struct CxfImportView: View {
             // I3: this shell only reads raw bytes off disk and decodes them
             // as UTF-8 text — parsing the CXF JSON happens entirely inside
             // `importCxf`, in Rust. The read refuses a file over the import
-            // limit before loading it (`ImportSizeLimit`).
-            let data = try ImportSizeLimit.read(contentsOf: url)
-            guard let text = String(data: data, encoding: .utf8) else {
+            // limit before loading it, and overwrites the bytes it read
+            // once they are decoded (`ImportSizeLimit.readText`).
+            guard let text = try ImportSizeLimit.readText(contentsOf: url) else {
                 isImporting = false
                 errorMessage = "That file isn't readable text."
                 return

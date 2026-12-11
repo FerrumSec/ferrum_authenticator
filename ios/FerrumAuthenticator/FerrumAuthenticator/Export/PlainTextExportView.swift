@@ -24,6 +24,19 @@
 //  caller itself. The warning is on screen before either row can be
 //  tapped.
 //
+//  2026-12-11: what the core hands back here is every account's secret in
+//  the clear, so it is held in a `SecretBytes` — a buffer of this app's
+//  own that is *overwritten*, not just released — from the moment it
+//  arrives until the save sheet has finished with it (saved or cancelled)
+//  or the vault locks, whichever comes first; and should this sheet go
+//  away with bytes still held, they are overwritten when the holder is
+//  released with it. The document handed to the save sheet shares that
+//  buffer rather than copying it. What stays out of reach, and is said
+//  plainly: the `otpauth://` list arrives from the core as a Swift
+//  `String`, which can only be dropped; and once the save sheet has the
+//  document, the system writes it out through buffers — and, as far as is
+//  known, a staging file — of its own.
+//
 
 import SwiftUI
 import UniformTypeIdentifiers
@@ -80,7 +93,7 @@ struct PlainTextExportView: View {
     }
 
     @State private var isExporting = false
-    @State private var exportedData: Data?
+    @StateObject private var exported = SecretBytes()
     @State private var exportedFilename = "ferrum-export.txt"
     @State private var skippedHotpCount: UInt32?
     @State private var errorMessage: String?
@@ -96,7 +109,7 @@ struct PlainTextExportView: View {
         }
         .fileExporter(
             isPresented: $showFileExporter,
-            document: PlainTextExportDocument(data: exportedData ?? Data()),
+            document: PlainTextExportDocument(data: exported.data ?? Data()),
             contentType: .data,
             defaultFilename: exportedFilename,
             onCompletion: handleSaveCompletion
@@ -201,11 +214,18 @@ struct PlainTextExportView: View {
                     // I3: the core already produced the final plaintext;
                     // this view only hands those bytes to the system save
                     // sheet.
+                    //
+                    // The list is a `String`; its bytes are copied once,
+                    // into the buffer `exported` will overwrite, and the
+                    // `String` is dropped at the end of this scope.
                     let text = try await session.exportOtpauthList()
-                    exportedData = Data(text.utf8)
+                    exported.hold(WipeableBytes.utf8(of: text))
                 case .cxf:
-                    let result = try await session.exportCxf()
-                    exportedData = result.data
+                    var result = try await session.exportCxf()
+                    exported.hold(WipeableBytes(copying: result.data))
+                    // The copy the binding handed over is this function's
+                    // alone; overwrite it rather than just let it go.
+                    result.data.overwriteWithZeros()
                     skippedHotpCount = result.skippedHotp
                 }
                 exportedFilename = format.defaultFilename
@@ -227,7 +247,8 @@ struct PlainTextExportView: View {
             }
             errorMessage = "Couldn't save the file (\(error.localizedDescription))."
         }
-        exportedData = nil
+        // Saved or cancelled, the save sheet is finished with the bytes.
+        exported.wipe()
     }
 }
 

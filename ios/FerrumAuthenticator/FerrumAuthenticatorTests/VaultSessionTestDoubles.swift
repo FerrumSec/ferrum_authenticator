@@ -8,8 +8,10 @@
 //
 //  - `FakeVaultKeyProvider` stands in for `VaultKeyStore` behind the
 //    `VaultKeyProviding` seam. It hands back whatever key (or error) the
-//    test set, reports whatever key material the test says the Keychain
-//    holds, and records what the session asked of it.
+//    test set — a fresh copy on every unlock, as the real store does, and
+//    it remembers the last copy it handed out so a test can see what the
+//    session did with it — reports whatever key material the test says
+//    the Keychain holds, and records what the session asked of it.
 //  - `ScriptedReauthenticationProvider` answers each re-authentication in
 //    turn from a list, and counts how often it was asked.
 //  - `VaultSessionSandbox` owns the temporary directory and the defaults
@@ -29,8 +31,8 @@ final class FakeVaultKeyProvider: VaultKeyProviding, @unchecked Sendable {
     private var _presence: KeyMaterialPresence
     private var _unlockResult: Result<ReleasedVaultKey, Error>
     private var _removalError: Error?
+    private var _lastReleased: ReleasedVaultKey?
     private var _unlockCallCount = 0
-    private var _wipeCallCount = 0
     private var _removeCallCount = 0
     private var _baselineClearCount = 0
 
@@ -64,8 +66,11 @@ final class FakeVaultKeyProvider: VaultKeyProviding, @unchecked Sendable {
         set { locked { _removalError = newValue } }
     }
 
+    /// The key most recently handed to the session — the very object, so
+    /// its bytes show whether the session overwrote them.
+    var lastReleased: ReleasedVaultKey? { locked { _lastReleased } }
+
     var unlockCallCount: Int { locked { _unlockCallCount } }
-    var wipeCallCount: Int { locked { _wipeCallCount } }
     var removeCallCount: Int { locked { _removeCallCount } }
     var baselineClearCount: Int { locked { _baselineClearCount } }
 
@@ -74,11 +79,16 @@ final class FakeVaultKeyProvider: VaultKeyProviding, @unchecked Sendable {
             _unlockCallCount += 1
             return _unlockResult
         }
-        return try result.get()
-    }
-
-    func wipeVaultKey() {
-        locked { _wipeCallCount += 1 }
+        // A copy in a buffer of its own for each unlock: the session
+        // overwrites what it is handed, and the key this fake was set up
+        // with must still be there for the next one.
+        let configured = try result.get()
+        let released = ReleasedVaultKey(
+            bytes: WipeableBytes(copying: [UInt8](configured.key)),
+            origin: configured.origin
+        )
+        locked { _lastReleased = released }
+        return released
     }
 
     func keyMaterialPresence() -> KeyMaterialPresence {

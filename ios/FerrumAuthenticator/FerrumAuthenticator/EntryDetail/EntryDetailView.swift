@@ -104,7 +104,12 @@ struct EntryDetailView: View {
     /// resolves either way, so `entry.favorite` (the source of truth) takes
     /// back over.
     @State private var favoriteOverride: Bool?
-    @State private var qrUri: String?
+    /// The `otpauth://` link behind "Show QR code" — the account's secret
+    /// in full. Held where `VaultSession.lock()` drops it at once; dropped
+    /// as well when the sheet is dismissed (`onDismiss` below), and with
+    /// this screen when it goes away, being its `@StateObject`. A
+    /// `String`: dropped, not overwritten.
+    @StateObject private var qrUri = SecretValue<String>()
     @State private var showQrSheet = false
 
     private var entry: FfiEntry? {
@@ -169,9 +174,9 @@ struct EntryDetailView: View {
                     .environmentObject(session)
             }
         }
-        .sheet(isPresented: $showQrSheet, onDismiss: { qrUri = nil }) {
-            if let qrUri, let entry {
-                EntryQrSheet(uri: qrUri, title: displayTitle(entry))
+        .sheet(isPresented: $showQrSheet, onDismiss: { qrUri.wipe() }) {
+            if let uri = qrUri.value, let entry {
+                EntryQrSheet(uri: uri, title: displayTitle(entry))
             }
         }
         .alert(
@@ -544,9 +549,10 @@ struct EntryDetailView: View {
     /// FR-OR-5/FR-LK-5: re-authenticates first (same action-scoped gate as
     /// Export/Show-QR elsewhere in this shell), then reads the one
     /// sanctioned seed-exit URI back out and hands it to `EntryQrSheet` to
-    /// render — `qrUri` is cleared again as soon as that sheet is
-    /// dismissed (invariant I2: no incidental caching beyond what's needed
-    /// to render the one QR image this action asked for).
+    /// render — `qrUri` is dropped again as soon as that sheet is
+    /// dismissed, and at once if the vault locks while it is up
+    /// (invariant I2: no incidental caching beyond what's needed to render
+    /// the one QR image this action asked for).
     private func showQrTapped(_ entry: FfiEntry) {
         isPerformingAction = true
         actionMessage = nil
@@ -557,7 +563,7 @@ struct EntryDetailView: View {
                 ) {
                     try session.entryOtpauthUri(id: entry.id)
                 }
-                qrUri = uri
+                qrUri.hold(uri)
                 showQrSheet = true
             } catch {
                 actionMessage = VaultSessionError.from(error).message

@@ -38,6 +38,14 @@
 //  of its own to push onto (unlike the Import screen's sub-screens, which
 //  share one).
 //
+//  2026-12-11: the passphrase and its repeat are held in `SecretText`s
+//  rather than plain `@State`, and are cleared once they have done their
+//  job — when a backup has actually been saved — as well as when this
+//  screen goes away and, through `VaultSession.lock()`, the moment the
+//  vault locks. They are `String`s: cleared means dropped, not
+//  overwritten. A cancelled save sheet keeps them, so the export can be
+//  tried again without retyping.
+//
 
 import SwiftUI
 import UniformTypeIdentifiers
@@ -46,8 +54,8 @@ struct ExportView: View {
     @EnvironmentObject private var session: VaultSession
     @EnvironmentObject private var settings: AppSettings
 
-    @State private var passphrase = ""
-    @State private var repeatPassphrase = ""
+    @StateObject private var passphrase = SecretText()
+    @StateObject private var repeatPassphrase = SecretText()
     @State private var exportErrorMessage: String?
     @State private var isExporting = false
     @State private var exportedData: Data?
@@ -63,6 +71,15 @@ struct ExportView: View {
             .background(FerrumTheme.background.ignoresSafeArea())
             .navigationTitle("Export backup")
             .navigationBarTitleDisplayMode(.inline)
+            // Gone for good: popped, or dismissed with the sheet that
+            // hosts it. (Presenting the save sheet or the plain-text sheet
+            // over this screen does not count as disappearing.) Only the
+            // passphrases are cleared here — never the sealed bytes a save
+            // sheet may be working from.
+            .onDisappear {
+                passphrase.wipe()
+                repeatPassphrase.wipe()
+            }
             .fileExporter(
                 isPresented: $showFileExporter,
                 document: FerrumVaultDocument(data: exportedData ?? Data()),
@@ -148,7 +165,7 @@ struct ExportView: View {
                 .font(.caption2.weight(.bold))
                 .foregroundStyle(FerrumTheme.labelText)
 
-            SecureField("At least 12 characters", text: $passphrase)
+            SecureField("At least 12 characters", text: $passphrase.text)
                 .textContentType(.newPassword)
                 .focused($focusedField, equals: .passphrase)
                 .padding(16)
@@ -162,9 +179,9 @@ struct ExportView: View {
                 )
                 .accessibilityLabel("Passphrase")
 
-            let strength = passphraseStrength(passphrase: passphrase)
-            let display = PassphraseStrengthDisplay.display(for: strength, passphraseLength: passphrase.count)
-            if !passphrase.isEmpty {
+            let strength = passphraseStrength(passphrase: passphrase.text)
+            let display = PassphraseStrengthDisplay.display(for: strength, passphraseLength: passphrase.text.count)
+            if !passphrase.text.isEmpty {
                 HStack(spacing: 10) {
                     ForEach(0..<display.totalSegments, id: \.self) { index in
                         RoundedRectangle(cornerRadius: 2)
@@ -178,8 +195,8 @@ struct ExportView: View {
                     .accessibilityLabel("Passphrase strength: \(display.caption)")
             }
 
-            if passphrase.count < ExportPassphraseValidation.minimumLength {
-                Text(ExportPassphraseValidation.tooShort(min: ExportPassphraseValidation.minimumLength, got: passphrase.count).message ?? "")
+            if passphrase.text.count < ExportPassphraseValidation.minimumLength {
+                Text(ExportPassphraseValidation.tooShort(min: ExportPassphraseValidation.minimumLength, got: passphrase.text.count).message ?? "")
                     .font(.footnote)
                     .foregroundStyle(FerrumTheme.secondaryText)
             }
@@ -192,7 +209,7 @@ struct ExportView: View {
                 .font(.caption2.weight(.bold))
                 .foregroundStyle(FerrumTheme.labelText)
 
-            SecureField("Enter it again", text: $repeatPassphrase)
+            SecureField("Enter it again", text: $repeatPassphrase.text)
                 .textContentType(.newPassword)
                 .focused($focusedField, equals: .repeatPassphrase)
                 .padding(16)
@@ -206,8 +223,8 @@ struct ExportView: View {
                 )
                 .accessibilityLabel("Repeat passphrase")
 
-            if !repeatPassphrase.isEmpty {
-                if passphrase == repeatPassphrase {
+            if !repeatPassphrase.text.isEmpty {
+                if passphrase.text == repeatPassphrase.text {
                     HStack(spacing: 6) {
                         Image("CheckmarkIcon")
                             .renderingMode(.template)
@@ -249,7 +266,9 @@ struct ExportView: View {
 
         // Checked before the prompt — there is no reason to ask for Face
         // ID over a passphrase that will be refused anyway.
-        let validation = ExportPassphraseValidation.validate(passphrase: passphrase, repeated: repeatPassphrase)
+        let validation = ExportPassphraseValidation.validate(
+            passphrase: passphrase.text, repeated: repeatPassphrase.text
+        )
         guard validation == .ok else {
             exportErrorMessage = validation.message
             return
@@ -258,7 +277,9 @@ struct ExportView: View {
         isExporting = true
         exportErrorMessage = nil
         saveConfirmationMessage = nil
-        let passphrase = passphrase
+        // This task's own copy, for the one call below; it goes when the
+        // task ends.
+        let passphrase = passphrase.text
         Task {
             defer { isExporting = false }
             do {
@@ -283,6 +304,10 @@ struct ExportView: View {
             // as freshly backed up.
             settings.lastExportTimestamp = Date()
             saveConfirmationMessage = "Backup saved."
+            // The passphrase has done its job: the backup it protects
+            // exists. Nothing on this screen needs it again.
+            passphrase.wipe()
+            repeatPassphrase.wipe()
         case .failure(let error):
             // The system save sheet reports the user tapping Cancel as a
             // failure too (`NSUserCancelledError`) — that's not a real

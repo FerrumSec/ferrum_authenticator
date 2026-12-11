@@ -110,7 +110,16 @@ final class VaultKeyStoreKeyMaterialTests: XCTestCase {
 
         XCTAssertEqual(released.origin, .newlyGenerated)
         XCTAssertEqual(released.key.count, 32)
+        XCTAssertFalse(released.key.allSatisfy { $0 == 0 }, "a real key, not a zeroed buffer")
         XCTAssertEqual(store.keyMaterialPresence(), .complete)
+
+        // The key store keeps no copy of its own any more; what it handed
+        // out is the only one in the shell, and it can be overwritten.
+        released.wipe()
+
+        XCTAssertTrue(released.bytes.isWiped)
+        XCTAssertEqual(released.key, Data(count: 32))
+        XCTAssertEqual(store.keyMaterialPresence(), .complete, "wiping the released copy removes nothing from the Keychain")
     }
 
     // MARK: The inconsistent state is refused every time, and nothing is created

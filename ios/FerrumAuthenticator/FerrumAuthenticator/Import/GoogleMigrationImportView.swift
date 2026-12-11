@@ -12,10 +12,15 @@
 //  provided them (a single-code export has neither, so the progress line
 //  is omitted rather than showing a nonsensical "1 of nil").
 //
-//  Repeat suppression is keyed on the *raw scanned string itself*
-//  (`processedRawCodes`), checked *before* calling into the core — not on
-//  `batchIndex`, which is only known after the call returns, and which a
-//  single-code (non-batched) export never has at all. Camera frames of
+//  Repeat suppression is keyed on the *raw scanned string itself*,
+//  checked *before* calling into the core — not on `batchIndex`, which is
+//  only known after the call returns, and which a single-code
+//  (non-batched) export never has at all. Since 2026-12-11 what is kept
+//  for that is a hash of each string (`processedCodeHashes`), not the
+//  string: a migration code *is* the accounts' secrets, and every one
+//  scanned used to stay in memory for as long as this screen was open.
+//  The hash is Swift's own `Hashable` value — per-process, not reversible,
+//  and all a "seen this one already" check needs. Camera frames of
 //  the same physical QR code arrive many times a second for as long as
 //  it's in view; without this, the same code would be re-imported on
 //  every frame (the core's own duplicate-detection merge rule would catch
@@ -45,7 +50,7 @@ struct GoogleMigrationImportView: View {
     @State private var totals = FfiMergeReport(added: 0, updated: 0, skipped: 0)
     @State private var unsupportedTotal: UInt32 = 0
     @State private var scannedBatchIndexes: Set<UInt32> = []
-    @State private var processedRawCodes: Set<String> = []
+    @State private var processedCodeHashes: Set<Int> = []
     @State private var batchSize: UInt32?
     @State private var scannedAnyCode = false
 
@@ -191,11 +196,12 @@ struct GoogleMigrationImportView: View {
         // in view — check the raw string itself *before* calling into the
         // core, so a code the user is still holding in frame is never
         // re-imported (see file header).
-        guard !processedRawCodes.contains(raw) else { return }
+        let codeHash = raw.hashValue
+        guard !processedCodeHashes.contains(codeHash) else { return }
 
         isProcessingScan = true
         defer { isProcessingScan = false }
-        processedRawCodes.insert(raw)
+        processedCodeHashes.insert(codeHash)
 
         do {
             // I3: the raw scanned string goes straight to the core; this

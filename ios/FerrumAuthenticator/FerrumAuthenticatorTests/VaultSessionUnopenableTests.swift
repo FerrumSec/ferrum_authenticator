@@ -226,7 +226,7 @@ final class VaultSessionUnopenableTests: XCTestCase {
         XCTAssertEqual(session.lastError, .vaultUnopenable(.keyRejected))
         XCTAssertEqual(session.deviceAssessment, .unopenable(.keyRejected))
         XCTAssertEqual(keys.unlockCallCount, 1)
-        XCTAssertGreaterThanOrEqual(keys.wipeCallCount, 1, "the shell's copy of the rejected key is wiped")
+        XCTAssertEqual(keys.lastReleased?.bytes.isWiped, true, "the shell's copy of the rejected key is overwritten")
         XCTAssertEqual(sandbox.vaultFilePresence, .present, "reporting it removes nothing")
     }
 

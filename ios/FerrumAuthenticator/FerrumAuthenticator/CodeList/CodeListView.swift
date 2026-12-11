@@ -49,6 +49,10 @@ struct CodeListView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var path = NavigationPath()
+    /// The accounts waiting on Confirm entry. They carry secrets, so they
+    /// are kept here — where `VaultSession.lock()` drops them at once —
+    /// and `path` only ever holds their tokens (see `AddAccountRoute`).
+    @StateObject private var pendingDrafts = PendingEntryDrafts()
     @State private var showSettings = false
     @State private var codesByEntryID: [String: FfiCode] = [:]
     @State private var now = Date()
@@ -119,8 +123,8 @@ struct CodeListView: View {
                     AddAccountView(path: $path, systemPrompts: session.systemPrompts)
                 case .manualEntry:
                     ManualEntryView(path: $path)
-                case .confirm(let draft):
-                    ConfirmEntryView(draft: draft, path: $path)
+                case .confirm(let token):
+                    ConfirmEntryView(token: token, path: $path)
                 }
             }
             .navigationDestination(for: BackupFlowRoute.self) { route in
@@ -162,6 +166,7 @@ struct CodeListView: View {
                 Text(hotpGenerateErrorMessage ?? "")
             }
         }
+        .environmentObject(pendingDrafts)
         .onAppear {
             session.refreshEntries()
             syncDisplayOrder()
@@ -197,7 +202,7 @@ struct CodeListView: View {
     private func consumePendingDeepLink() {
         if let draft = deepLink.pendingDraft {
             deepLink.consumePendingDraft()
-            path.append(AddAccountRoute.confirm(draft))
+            path.append(AddAccountRoute.confirm(pendingDrafts.hold(draft)))
         } else if let message = deepLink.pendingErrorMessage {
             deepLink.consumePendingErrorMessage()
             deepLinkErrorMessage = message

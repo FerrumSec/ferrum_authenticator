@@ -288,6 +288,35 @@ final class VaultFilePresenceTests: XCTestCase {
         XCTAssertEqual(presence(), .unknown)
     }
 
+    func testAVaultFileThatExistsButCannotBeReadIsStillPresent() throws {
+        // The nearest a test can get to a vault file whose contents are
+        // locked away by its protection class: one whose permissions
+        // forbid reading it. The lookup reads attributes, not contents.
+        let url = try writeVaultFile()
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: url.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path) }
+        XCTAssertThrowsError(try Data(contentsOf: url), "test set-up: the file must really be unreadable")
+
+        XCTAssertEqual(presence(), .present)
+    }
+
+    func testALookupThatIsItselfRefusedIsUnknownNeverAbsent() throws {
+        // The directory cannot be searched, so nothing can be said about
+        // what is in it. "No vault here" is exactly what must not be said.
+        let url = try writeVaultFile()
+        let vaultDirectory = url.deletingLastPathComponent()
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: vaultDirectory.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: vaultDirectory.path)
+        }
+
+        XCTAssertEqual(presence(), .unknown)
+        XCTAssertNotEqual(
+            DeviceVaultFacts(vaultFile: presence(), keyMaterial: .none).assessment, .firstRun,
+            "and so it can never be taken for a first run"
+        )
+    }
+
     func testOnlyNoSuchFileErrorsCountAsAbsent() {
         XCTAssertTrue(VaultPaths.isNoSuchFile(NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoSuchFileError)))
         XCTAssertTrue(VaultPaths.isNoSuchFile(NSError(domain: NSCocoaErrorDomain, code: NSFileNoSuchFileError)))

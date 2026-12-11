@@ -10,15 +10,25 @@
 //  checked in Swift (invariant I3); a failure is shown inline, right on
 //  this form, and nothing is saved (FR-AC-2's acceptance test).
 //
+//  2026-12-11: the typed secret key is held in a `SecretText`, not in plain
+//  `@State`, so the vault locking drops it at once (`VaultSession.lock()`).
+//  It is deliberately *not* cleared when Confirm entry is pushed on top of
+//  this form — going back to correct a typo must not mean typing the key
+//  again — and goes with this screen when the flow ends, whichever way.
+//  The validated draft, which carries the same secret, is handed on
+//  through `PendingEntryDrafts`, never through the navigation path.
+//
 
 import SwiftUI
 
 struct ManualEntryView: View {
     @Binding var path: NavigationPath
 
+    @EnvironmentObject private var pendingDrafts: PendingEntryDrafts
+
     @State private var issuer = ""
     @State private var account = ""
-    @State private var secret = ""
+    @StateObject private var secret = SecretText()
     @State private var otpType: FfiOtpType = .totp
     @State private var algorithm: FfiAlgorithm = .sha1
     @State private var digits = 6
@@ -38,7 +48,7 @@ struct ManualEntryView: View {
                 TextField("Account (e.g. alex-dev)", text: $account)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                TextField("Secret key", text: $secret)
+                TextField("Secret key", text: $secret.text)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .font(.body.monospaced())
@@ -106,14 +116,14 @@ struct ManualEntryView: View {
                 otpType: otpType,
                 issuer: issuer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : issuer,
                 account: account,
-                secretBase32: secret,
+                secretBase32: secret.text,
                 algorithm: algorithm,
                 digits: UInt32(digits),
                 periodSecs: otpType == .totp ? UInt64(period) : nil,
                 counter: otpType == .hotp ? UInt64(counter) : nil
             )
             inlineErrorMessage = nil
-            path.append(AddAccountRoute.confirm(draft))
+            path.append(AddAccountRoute.confirm(pendingDrafts.hold(draft)))
         } catch let error as FfiParseError {
             // Rejected inline, right here — nothing is saved.
             inlineErrorMessage = AddAccountErrorMessage.message(for: error)
@@ -127,4 +137,5 @@ struct ManualEntryView: View {
     NavigationStack {
         ManualEntryView(path: .constant(NavigationPath()))
     }
+    .environmentObject(PendingEntryDrafts())
 }

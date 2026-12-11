@@ -74,10 +74,15 @@ enum CameraAuthorizationState: Equatable {
 /// `CodeListView`, so Confirm entry's Save/Cancel can pop all the way back
 /// to the Code list in one step regardless of which path (scan or manual)
 /// got there.
+///
+/// `confirm` carries a token, not the account. The draft it names holds
+/// the account's secret, and a navigation path is not somewhere a lock
+/// can reach: it is SwiftUI's own storage, kept for as long as SwiftUI
+/// likes. The draft itself waits in `PendingEntryDrafts`.
 enum AddAccountRoute: Hashable {
     case addAccount
     case manualEntry
-    case confirm(FfiEntryDraft)
+    case confirm(SecretToken)
 }
 
 struct AddAccountView: View {
@@ -88,6 +93,8 @@ struct AddAccountView: View {
     /// read from the session in the environment: this screen never reads
     /// or writes the vault itself and has no reason to observe it.
     let systemPrompts: SelfInitiatedPromptTracker
+
+    @EnvironmentObject private var pendingDrafts: PendingEntryDrafts
 
     @State private var cameraAuthorization: CameraAuthorizationState = .checking
     @State private var scanErrorMessage: String?
@@ -257,7 +264,9 @@ struct AddAccountView: View {
             // parses it first.
             let draft = try parseOtpauth(uri: raw)
             scanErrorMessage = nil
-            path.append(AddAccountRoute.confirm(draft))
+            // The draft carries the scanned secret: it waits where a lock
+            // can drop it, and only its token goes into the path.
+            path.append(AddAccountRoute.confirm(pendingDrafts.hold(draft)))
         } catch let error as FfiParseError {
             scanErrorMessage = AddAccountErrorMessage.message(for: error)
         } catch {
@@ -352,4 +361,5 @@ struct FerrumPrimaryButtonStyle: ButtonStyle {
     NavigationStack {
         AddAccountView(path: .constant(NavigationPath()), systemPrompts: SelfInitiatedPromptTracker())
     }
+    .environmentObject(PendingEntryDrafts())
 }

@@ -134,6 +134,47 @@ final class ImportSizeLimitTests: XCTestCase {
         XCTAssertNoThrow(try ImportSizeLimit.check(text: String(repeating: line, count: 500)))
     }
 
+    // MARK: Reading a third-party export as text
+
+    func testReadTextReturnsTheFilesTextUnderTheSameLimit() throws {
+        let url = directory.appendingPathComponent("aegis.json")
+        let contents = "{\"entries\":[{\"secret\":\"JBSWY3DPEHPK3PXP\",\"name\":\"Zoë\"}]}"
+        try Data(contents.utf8).write(to: url)
+
+        XCTAssertEqual(try ImportSizeLimit.readText(contentsOf: url), contents)
+        XCTAssertThrowsError(try ImportSizeLimit.readText(contentsOf: url, maximumBytes: 10)) { error in
+            XCTAssertTrue(error is ImportSizeLimit.TooLarge, "\(error)")
+        }
+    }
+
+    func testReadTextReportsAFileThatIsNotTextAsNoText() throws {
+        let url = directory.appendingPathComponent("not-text.bin")
+        try Data([0xFF, 0xFE, 0x00, 0xC3, 0x28]).write(to: url)
+
+        XCTAssertNil(try ImportSizeLimit.readText(contentsOf: url))
+    }
+
+    func testTheBytesReadAreOverwrittenOnceTheyHaveBeenDecoded() {
+        // A third-party export is that app's secrets in the clear. The
+        // decoded `String` can only be dropped; the bytes it was decoded
+        // from are zeroed.
+        let secret = "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP"
+        var data = Data(secret.utf8)
+
+        let text = ImportSizeLimit.decodeUTF8(overwriting: &data)
+
+        XCTAssertEqual(text, secret, "the text is a copy of its own and survives")
+        XCTAssertEqual(data.count, secret.utf8.count)
+        XCTAssertTrue(data.allSatisfy { $0 == 0 })
+    }
+
+    func testBytesThatAreNotTextAreOverwrittenToo() {
+        var data = Data([0xFF, 0xFE, 0x00, 0xC3, 0x28])
+
+        XCTAssertNil(ImportSizeLimit.decodeUTF8(overwriting: &data))
+        XCTAssertEqual(data, Data(count: 5))
+    }
+
     // MARK: The message
 
     func testThereIsOneFixedMessageAndItNamesTheLimit() {

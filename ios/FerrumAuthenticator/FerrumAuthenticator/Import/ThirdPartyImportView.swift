@@ -233,9 +233,9 @@ struct ThirdPartySourceImportView: View {
             // I3: this shell only reads raw bytes off disk and decodes them
             // as UTF-8 text — parsing the Aegis/2FAS/Proton JSON happens
             // entirely inside the core. The read refuses a file over the
-            // import limit before loading it (`ImportSizeLimit`).
-            let data = try ImportSizeLimit.read(contentsOf: url)
-            guard let text = String(data: data, encoding: .utf8) else {
+            // import limit before loading it, and overwrites the bytes it
+            // read once they are decoded (`ImportSizeLimit.readText`).
+            guard let text = try ImportSizeLimit.readText(contentsOf: url) else {
                 isImporting = false
                 errorMessage = "That file isn't readable text."
                 return
@@ -384,10 +384,10 @@ struct EnteImportView: View {
         defer { if didStartAccessing { url.stopAccessingSecurityScopedResource() } }
 
         do {
-            // Refuses a file over the import limit before loading it
-            // (`ImportSizeLimit`).
-            let data = try ImportSizeLimit.read(contentsOf: url)
-            guard let text = String(data: data, encoding: .utf8) else {
+            // Refuses a file over the import limit before loading it, and
+            // overwrites the bytes it read once they are decoded
+            // (`ImportSizeLimit.readText`).
+            guard let text = try ImportSizeLimit.readText(contentsOf: url) else {
                 isImporting = false
                 errorMessage = "That file isn't readable text."
                 return

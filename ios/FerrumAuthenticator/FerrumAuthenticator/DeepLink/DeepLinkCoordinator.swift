@@ -31,6 +31,20 @@
 //  .pendingDraft)`), rather than being parsed-and-discarded if the Code
 //  list isn't on screen yet.
 //
+//  A held link stays held across a lock (owner's decision, 2026-12-11,
+//  the same on Android). The pending draft carries the link's secret, and
+//  everything else of that kind is given up the moment the vault locks
+//  (`VaultSession.lock()`, `SecretHolders.swift`) — this is the one
+//  deliberate exception, and this type is deliberately *not* a
+//  `SecretHolder`. A link opened while Ferrum is locked has to lead to
+//  Confirm entry after the next unlock, also when the user cancels Face
+//  ID, leaves and comes back first — and under "Immediately" every one of
+//  those departures locks again. So the draft is dropped in exactly two
+//  ways: it is consumed (handed to Confirm entry, or replaced by an error
+//  for a link that does not parse), or the process ends. Once consumed it
+//  is an account waiting on Confirm entry like any other
+//  (`PendingEntryDrafts`), and that *is* dropped by a lock.
+//
 
 import Foundation
 

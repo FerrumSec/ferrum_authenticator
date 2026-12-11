@@ -80,6 +80,22 @@
 //    Keychain and baseline halves of `VaultEraser`. They delete; they do
 //    not weaken anything about how a key is created or released (I5).
 //
+//  2026-12-11 (seeds and keys do not outlive their use in the shell):
+//
+//  - This type no longer keeps the vault key. It used to hold a second
+//    copy (`sessionKey`) for the whole unlocked session — a copy nothing
+//    ever read: the core has had the key since `VaultHandle` was opened.
+//    `wipeVaultKey()`, which only ever cleared that copy, went with it.
+//  - What an unlock hands back (`ReleasedVaultKey`) holds the key in a
+//    buffer that is overwritten, not merely released, as soon as
+//    `VaultSession` has passed it to the core (`WipeableBytes`), and the
+//    byte arrays this file works with on the way — the unwrapped key, a
+//    freshly generated one, the copy handed to the wrap — are zeroed
+//    before `unlockVaultKey` returns, however it returns.
+//  - What cannot be overwritten from here: the `CFData` in which the
+//    Security framework returns the unwrapped key. It is released as soon
+//    as its bytes have been copied out; its memory is the system's.
+//
 
 import Foundation
 import Security
@@ -209,8 +225,30 @@ struct ReleasedVaultKey: Sendable {
         case newlyGenerated
     }
 
-    let key: Data
+    /// The 32 key bytes, in a buffer that `wipe()` overwrites.
+    let bytes: WipeableBytes
     let origin: Origin
+
+    /// The key as the core's constructor takes it. Shares `bytes`' buffer
+    /// rather than copying it, so it reads as zeros once `wipe()` has run.
+    var key: Data { bytes.data }
+
+    init(bytes: WipeableBytes, origin: Origin) {
+        self.bytes = bytes
+        self.origin = origin
+    }
+
+    /// Copies `key` into a wipeable buffer. The `Data` passed in stays the
+    /// caller's.
+    init(key: Data, origin: Origin) {
+        self.init(bytes: WipeableBytes(copying: key), origin: origin)
+    }
+
+    /// Overwrites the key. `VaultSession` calls this as soon as the core
+    /// has taken its own copy — and when the unlock fails instead.
+    func wipe() {
+        bytes.wipe()
+    }
 }
 
 // MARK: - The seam `VaultSession` uses
@@ -221,7 +259,6 @@ struct ReleasedVaultKey: Sendable {
 /// real core without a device's authentication.
 protocol VaultKeyProviding: AnyObject, Sendable {
     func unlockVaultKey(reason: String, acknowledgingEnrollmentChange: Bool) async throws -> ReleasedVaultKey
-    func wipeVaultKey()
     func keyMaterialPresence() -> KeyMaterialPresence
     func removeKeyMaterial() throws
     func clearBiometryEnrollmentBaseline()
@@ -231,14 +268,13 @@ protocol VaultKeyProviding: AnyObject, Sendable {
 
 /// Wraps the one hardware-backed vault key this device ever has. Knows
 /// nothing about what a vault *is* (see `FORMAT.md` / `core/vault` for
-/// that) — it only produces and guards 32 raw bytes for the unlocked
-/// session.
+/// that) — it only produces 32 raw bytes for whoever unlocks, and keeps
+/// none of them itself.
 ///
-/// Not an `actor`: `wipeVaultKey()` must be callable synchronously from
-/// `deinit`, so the in-memory session key is instead guarded by a plain
-/// `NSLock`. `@unchecked Sendable` reflects that this type's own mutable
-/// state is manually synchronized; everything it hands to Security/
-/// LocalAuthentication APIs is otherwise ordinary value data.
+/// It has no mutable state of its own: everything it holds is set once in
+/// `init`, and everything else lives in the Keychain or in `UserDefaults`,
+/// both of which are safe to use from any thread. `@unchecked Sendable`
+/// only because two of those constants are protocol-typed seams.
 final class VaultKeyStore: VaultKeyProviding, @unchecked Sendable {
 
     /// Tag identifying this app's Secure Enclave wrapping key in the
@@ -251,9 +287,6 @@ final class VaultKeyStore: VaultKeyProviding, @unchecked Sendable {
     private let authenticationAvailability: DeviceAuthenticationAvailability
     private let biometryEnrollmentState: BiometryEnrollmentState
     private let defaults: UserDefaults
-
-    private let lock = NSLock()
-    private var sessionKey: [UInt8]?
 
     init(
         keyTagSuffix: String = "vaultWrappingKey",
@@ -268,10 +301,6 @@ final class VaultKeyStore: VaultKeyProviding, @unchecked Sendable {
         self.authenticationAvailability = authenticationAvailability
         self.biometryEnrollmentState = biometryEnrollmentState
         self.defaults = defaults
-    }
-
-    deinit {
-        wipeVaultKey()
     }
 
     // MARK: Public API
@@ -325,16 +354,21 @@ final class VaultKeyStore: VaultKeyProviding, @unchecked Sendable {
 
         let wrappingKey = try existingWrappingKey ?? generateWrappingKey()
 
-        let plaintext: [UInt8]
+        // The key in the clear, for as long as this call runs and no
+        // longer: overwritten on every way out, including the throwing
+        // ones. What is returned is a copy in a buffer of its own
+        // (`ReleasedVaultKey`), which the caller overwrites in turn.
+        var plaintext: [UInt8] = []
+        defer { plaintext.overwriteWithZeros() }
+
         let origin: ReleasedVaultKey.Origin
         if let wrapped = existingWrapped {
             plaintext = try await unwrap(wrapped, using: wrappingKey, reason: reason)
             origin = .unwrappedExisting
         } else {
-            let fresh = try Self.generateRandomVaultKeyBytes()
-            let wrapped = try wrapForStorage(fresh, using: wrappingKey)
+            plaintext = try Self.generateRandomVaultKeyBytes()
+            let wrapped = try wrapForStorage(plaintext, using: wrappingKey)
             try storeWrappedVaultKey(wrapped)
-            plaintext = fresh
             origin = .newlyGenerated
         }
 
@@ -348,15 +382,7 @@ final class VaultKeyStore: VaultKeyProviding, @unchecked Sendable {
         // longer reports one, until biometrics change again.
         recordCurrentBiometryEnrollmentState()
 
-        setSessionKey(plaintext)
-        return ReleasedVaultKey(key: Data(plaintext), origin: origin)
-    }
-
-    /// Overwrites and releases the shell's in-memory copy of the vault key.
-    /// Call this on lock — the key must not outlive the unlocked session
-    /// (I2/I5).
-    func wipeVaultKey() {
-        setSessionKey(nil)
+        return ReleasedVaultKey(bytes: WipeableBytes(copying: plaintext), origin: origin)
     }
 
     /// Which of the two Keychain items exist. Looks; never creates,
@@ -379,13 +405,12 @@ final class VaultKeyStore: VaultKeyProviding, @unchecked Sendable {
         }
     }
 
-    /// Deletes the wrapped vault key and the Secure Enclave wrapping key,
-    /// and drops the in-memory copy. For `VaultEraser` only: after this,
-    /// whatever the vault key sealed can never be opened again. An item
-    /// that is already gone is not an error; any other Keychain failure is
-    /// thrown, and leaves whatever was not yet deleted in place.
+    /// Deletes the wrapped vault key and the Secure Enclave wrapping key.
+    /// For `VaultEraser` only: after this, whatever the vault key sealed
+    /// can never be opened again. An item that is already gone is not an
+    /// error; any other Keychain failure is thrown, and leaves whatever
+    /// was not yet deleted in place.
     func removeKeyMaterial() throws {
-        wipeVaultKey()
         try deleteKeychainItems(matching: wrappedVaultKeyQuery)
         try deleteKeychainItems(matching: wrappingKeyQuery)
     }
@@ -588,9 +613,14 @@ final class VaultKeyStore: VaultKeyProviding, @unchecked Sendable {
         guard SecKeyIsAlgorithmSupported(publicKey, .encrypt, Self.wrapAlgorithm) else {
             throw VaultKeyStoreError.cryptoOperationFailed(errSecUnimplemented)
         }
+        // The copy of the key handed to the Security framework is this
+        // function's own, and is overwritten before it returns.
+        var input = Data(plaintext)
+        defer { input.overwriteWithZeros() }
+
         var error: Unmanaged<CFError>?
         guard let ciphertext = SecKeyCreateEncryptedData(
-            publicKey, Self.wrapAlgorithm, Data(plaintext) as CFData, &error
+            publicKey, Self.wrapAlgorithm, input as CFData, &error
         ) else {
             throw VaultKeyStoreError.cryptoOperationFailed(Self.osStatus(from: error))
         }
@@ -634,6 +664,9 @@ final class VaultKeyStore: VaultKeyProviding, @unchecked Sendable {
         ) else {
             throw VaultKeyStoreError.authenticationFailed(Self.osStatus(from: error, fallback: errSecAuthFailed))
         }
+        // Copied out into an array the caller overwrites. The `CFData` the
+        // Security framework returned is released here; its memory is the
+        // system's and is not ours to overwrite.
         return [UInt8](plaintext as Data)
     }
 
@@ -689,19 +722,6 @@ final class VaultKeyStore: VaultKeyProviding, @unchecked Sendable {
             throw VaultKeyStoreError.cryptoOperationFailed(status)
         }
         return bytes
-    }
-
-    // MARK: In-memory session key
-
-    private func setSessionKey(_ bytes: [UInt8]?) {
-        lock.lock()
-        defer { lock.unlock() }
-        if sessionKey != nil {
-            for index in sessionKey!.indices {
-                sessionKey![index] = 0
-            }
-        }
-        sessionKey = bytes
     }
 
     private static func osStatus(from error: Unmanaged<CFError>?, fallback: OSStatus = errSecParam) -> OSStatus {

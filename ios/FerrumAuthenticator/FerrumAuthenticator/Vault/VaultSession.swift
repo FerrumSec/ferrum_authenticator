@@ -57,6 +57,22 @@
 //    themselves, each time, before anything is sealed — the session no
 //    longer has an export call that does not.
 //
+//  2026-12-11, seeds and keys do not outlive their use in the shell:
+//
+//  - `lock()` is the one place in the shell where "the vault is locking"
+//    is handled. It first has every seed-, passphrase- or key-bearing
+//    value the shell holds given up (`SecretHolderRegistry.wipeAll()` —
+//    see `SecretHolders.swift` for what holds them and what "given up"
+//    can mean for each type), then lets go of the core's handle. When the
+//    core gains an explicit "wipe now" call on that handle, `lock()` is
+//    where it goes; the spot is marked. The one seed-bearing value a lock
+//    leaves alone, by the owner's decision, is an `otpauth://` link that
+//    was opened and is still waiting to reach Confirm entry
+//    (`DeepLinkCoordinator`).
+//  - The vault key is in the shell only for the length of `unlock()`: it
+//    is overwritten as soon as the core has been handed it, and equally
+//    when the unlock fails.
+//
 
 import Foundation
 import LocalAuthentication
@@ -265,18 +281,23 @@ final class VaultSession: ObservableObject {
     private let keyStore: any VaultKeyProviding
     private let reauthProvider: ReauthenticationProvider
     private let storage: VaultStorage
+    /// Everything outside this object that holds a seed, a passphrase or
+    /// key bytes while the vault is open. Wiped in `lock()`.
+    private let secrets: SecretHolderRegistry
     private var handle: VaultHandle?
 
     init(
         keyStore: any VaultKeyProviding = VaultKeyStore(),
         reauthProvider: ReauthenticationProvider = SystemReauthenticationProvider(),
         systemPrompts: SelfInitiatedPromptTracker = SelfInitiatedPromptTracker(),
-        storage: VaultStorage = .system()
+        storage: VaultStorage = .system(),
+        secrets: SecretHolderRegistry = .shared
     ) {
         self.keyStore = keyStore
         self.reauthProvider = reauthProvider
         self.systemPrompts = systemPrompts
         self.storage = storage
+        self.secrets = secrets
     }
 
     // MARK: What is on this device
@@ -336,7 +357,6 @@ final class VaultSession: ObservableObject {
         guard handle == nil, !isUnlocked, case .vaultUnopenable(let reason) = lastError else {
             return false
         }
-        keyStore.wipeVaultKey()
         let eraser = VaultEraser(
             facts: { [unowned self] in self.currentFacts() },
             removeKeyMaterial: { [keyStore] in try keyStore.removeKeyMaterial() },
@@ -406,29 +426,34 @@ final class VaultSession: ObservableObject {
             break
         }
 
+        // The vault key is in the shell for the length of this call and no
+        // longer. Whichever way the call ends — the core took its copy, the
+        // core refused the key, the vault file could not be found — the
+        // bytes the key store released are overwritten on the way out.
+        var released: ReleasedVaultKey?
+        defer { released?.wipe() }
+
         var keyOrigin: ReleasedVaultKey.Origin?
         do {
             // The unwrap is what raises Face ID/the passcode sheet; counted
             // as a self-initiated prompt only for as long as that call
             // takes, whichever way it ends.
-            let released = try await systemPrompts.withPrompt {
+            let key = try await systemPrompts.withPrompt {
                 try await self.keyStore.unlockVaultKey(
                     reason: "Unlock your Ferrum vault",
                     acknowledgingEnrollmentChange: acknowledgingEnrollmentChange
                 )
             }
-            keyOrigin = released.origin
+            released = key
+            keyOrigin = key.origin
             let path = try storage.vaultFilePath()
-            let handle = try VaultHandle(path: path, vaultKey: released.key)
+            let handle = try VaultHandle(path: path, vaultKey: key.key)
             self.handle = handle
             self.isUnlocked = true
             self.deviceAssessment = .openable
             refreshEntries()
             return true
         } catch {
-            // The key store keeps a copy of whatever it released; a failed
-            // unlock must not leave it behind.
-            keyStore.wipeVaultKey()
             self.handle = nil
             self.isUnlocked = false
             let failure = VaultSessionError.forUnlockFailure(error, keyOrigin: keyOrigin)
@@ -440,13 +465,38 @@ final class VaultSession: ObservableObject {
         }
     }
 
-    /// Drops this session's copy of the vault key and handle. Nothing
-    /// sensitive should survive this call (I2/I5) — there is no timer-based
-    /// auto-lock calling this yet (S4), but anything that does call it must
-    /// find a clean slate.
+    /// **The one place in the shell where "the vault is locking" is
+    /// handled.** Everything that locks the vault — the auto-lock policy
+    /// through `AppLockCoordinator`, and anything added later — calls
+    /// this, and nothing else in the shell reacts to a lock by clearing
+    /// state of its own. Nothing sensitive survives it (I2/I5/I8):
+    ///
+    /// 1. Every seed, passphrase and key-bearing value the shell holds
+    ///    outside the core is given up, synchronously, before anything is
+    ///    published: passphrase fields, the secret being typed, a pasted
+    ///    list, an account waiting on Confirm entry, the link behind an
+    ///    open QR sheet, the bytes of a plain-text export
+    ///    (`SecretHolderRegistry`). The screens holding them are about to
+    ///    be torn down as well, but the wipe does not wait for that.
+    ///    One thing is deliberately not among them: an `otpauth://` link
+    ///    that has been opened and not yet reached Confirm entry stays
+    ///    held across a lock (`DeepLinkCoordinator`; owner's decision,
+    ///    2026-12-11).
+    /// 2. The core's handle is let go, which today is what makes the core
+    ///    drop the vault key and the decrypted entries.
+    /// 3. The published state goes back to "locked", which is what swaps
+    ///    the screens for the Lock screen.
+    ///
+    /// It is called on every resign-active under "Immediately", also when
+    /// the vault is locked already; that is harmless.
     func lock() {
-        keyStore.wipeVaultKey()
+        secrets.wipeAll()
+
+        // The core's explicit "wipe now" call on the handle belongs here,
+        // on the handle that is about to be released, once the core has
+        // one. Until then, dropping the last reference is the wipe.
         handle = nil
+
         entries = []
         isUnlocked = false
     }

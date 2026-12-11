@@ -15,6 +15,12 @@
 //  `VaultHandle.importFerrumvault`'s own doc comment that a failed import
 //  never mutates state at all.
 //
+//  2026-12-11: the passphrase is held in a `SecretText` — cleared once the
+//  import has succeeded, when this screen goes away, and (through
+//  `VaultSession.lock()`) the moment the vault locks. A `String`: cleared
+//  means dropped, not overwritten. A wrong passphrase leaves it in the
+//  field to be corrected.
+//
 
 import SwiftUI
 import UniformTypeIdentifiers
@@ -27,7 +33,7 @@ struct FerrumVaultImportView: View {
 
     @State private var pickedFileURL: URL?
     @State private var showFileImporter = false
-    @State private var passphrase = ""
+    @StateObject private var passphrase = SecretText()
     @State private var errorMessage: String?
     @State private var isImporting = false
 
@@ -64,7 +70,7 @@ struct FerrumVaultImportView: View {
 
             if pickedFileURL != nil {
                 Section("Passphrase") {
-                    SecureField("The passphrase this file was exported with", text: $passphrase)
+                    SecureField("The passphrase this file was exported with", text: $passphrase.text)
                         .textContentType(.password)
                         .accessibilityLabel("Passphrase")
                 }
@@ -89,7 +95,7 @@ struct FerrumVaultImportView: View {
                         }
                     }
                     .buttonStyle(FerrumPrimaryButtonStyle())
-                    .disabled(passphrase.isEmpty || isImporting)
+                    .disabled(passphrase.text.isEmpty || isImporting)
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
                 }
@@ -97,6 +103,7 @@ struct FerrumVaultImportView: View {
         }
         .navigationTitle("Ferrum vault file")
         .navigationBarTitleDisplayMode(.inline)
+        .onDisappear { passphrase.wipe() }
         .fileImporter(
             isPresented: $showFileImporter,
             // Scoped to just `.ferrumvault` now that it's a real declared
@@ -138,8 +145,10 @@ struct FerrumVaultImportView: View {
             // inside `importFerrumvault`, in Rust. The read refuses a file
             // over the import limit before loading it (`ImportSizeLimit`).
             let data = try ImportSizeLimit.read(contentsOf: pickedFileURL)
-            let report = try session.importFerrumvault(bytes: data, passphrase: passphrase)
+            let report = try session.importFerrumvault(bytes: data, passphrase: passphrase.text)
             isImporting = false
+            // Its one use is over.
+            passphrase.wipe()
             onImported(report)
             // Pop exactly one level — back to Import's own root list, not
             // past it (see `ImportView`'s header comment: this path is now

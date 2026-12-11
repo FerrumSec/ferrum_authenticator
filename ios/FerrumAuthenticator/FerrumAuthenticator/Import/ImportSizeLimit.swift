@@ -63,6 +63,26 @@ enum ImportSizeLimit {
         return data
     }
 
+    /// Reads the file at `url` as UTF-8 text, under the same limit —
+    /// what the third-party importers do with a picked export file, whose
+    /// contents are that app's secrets in the clear. `nil` when the bytes
+    /// are not UTF-8.
+    ///
+    /// The bytes read are overwritten before this returns. The `String`
+    /// they were decoded into is the caller's: it can only be dropped, and
+    /// is, when the import function that asked for it returns.
+    static func readText(contentsOf url: URL, maximumBytes: Int = maximumBytes) throws -> String? {
+        var data = try read(contentsOf: url, maximumBytes: maximumBytes)
+        return decodeUTF8(overwriting: &data)
+    }
+
+    /// Decodes `data` as UTF-8 and overwrites it with zeros, whether or
+    /// not it decoded.
+    static func decodeUTF8(overwriting data: inout Data) -> String? {
+        defer { data.overwriteWithZeros() }
+        return String(data: data, encoding: .utf8)
+    }
+
     /// The same limit for text the user pasted, measured as the UTF-8 the
     /// core will receive.
     static func check(text: String, maximumBytes: Int = maximumBytes) throws {

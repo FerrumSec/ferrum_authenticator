@@ -35,10 +35,44 @@
 //  one. "Keep both" runs the exact same `addEntry` call a non-duplicate
 //  save does.
 //
+//  2026-12-11: the draft — which carries the account's secret — no longer
+//  travels inside the navigation path. This screen is pushed with a token
+//  and looks the draft up in `PendingEntryDrafts`, where `VaultSession
+//  .lock()` can drop it at once. It is the draft's last use, so when this
+//  screen goes away (saved, cancelled, or backed out of) the draft is
+//  released; if the vault locks underneath it, the draft is gone and the
+//  screen has nothing left to show.
+//
 
 import SwiftUI
 
 struct ConfirmEntryView: View {
+    let token: SecretToken
+    @Binding var path: NavigationPath
+
+    @EnvironmentObject private var pendingDrafts: PendingEntryDrafts
+
+    var body: some View {
+        Group {
+            if let draft = pendingDrafts.value(for: token) {
+                ConfirmEntryContent(draft: draft, path: $path)
+            } else {
+                // The draft was dropped under this screen — the vault
+                // locked. There is nothing left to confirm, and the Lock
+                // screen is about to replace this one.
+                FerrumTheme.background.ignoresSafeArea()
+            }
+        }
+        .navigationTitle("Confirm account")
+        .navigationBarTitleDisplayMode(.inline)
+        // After the pop has finished, not before: releasing the draft
+        // while this screen is still sliding away would blank it mid-way.
+        .onDisappear { pendingDrafts.release(token) }
+    }
+}
+
+/// The screen itself, for a draft that is there.
+private struct ConfirmEntryContent: View {
     let draft: FfiEntryDraft
     @Binding var path: NavigationPath
 
@@ -104,8 +138,6 @@ struct ConfirmEntryView: View {
             .padding()
         }
         .background(FerrumTheme.background.ignoresSafeArea())
-        .navigationTitle("Confirm account")
-        .navigationBarTitleDisplayMode(.inline)
         .onAppear(perform: refreshPreview)
         .onReceive(previewTimer) { _ in refreshPreview() }
         .alert(

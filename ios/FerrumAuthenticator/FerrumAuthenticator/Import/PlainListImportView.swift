@@ -14,6 +14,14 @@
 //  card, so the bad-line detail is shown once, prominently, rather than
 //  only as a count on a screen the user has already left.
 //
+//  2026-12-11: the pasted list is every secret on it, in the clear. It is
+//  held in a `SecretText` and cleared as soon as the import has taken it —
+//  it used to stay in memory behind the result until "Done" — as well as
+//  when this screen goes away and, through `VaultSession.lock()`, the
+//  moment the vault locks. A `String`: cleared means dropped, not
+//  overwritten. The editor also no longer offers the list to the
+//  keyboard's autocorrection and capitalisation.
+//
 
 import SwiftUI
 
@@ -23,7 +31,7 @@ struct PlainListImportView: View {
 
     let onImported: (ImportOutcome) -> Void
 
-    @State private var text = ""
+    @StateObject private var pasted = SecretText()
     @State private var errorMessage: String?
     @State private var isImporting = false
     @State private var result: FfiPlainListImportResult?
@@ -39,6 +47,7 @@ struct PlainListImportView: View {
         .navigationTitle("Plain otpauth:// list")
         .navigationBarTitleDisplayMode(.inline)
         .background(FerrumTheme.background.ignoresSafeArea())
+        .onDisappear { pasted.wipe() }
     }
 
     private var inputView: some View {
@@ -47,8 +56,12 @@ struct PlainListImportView: View {
                 .font(.subheadline)
                 .foregroundStyle(FerrumTheme.secondaryText)
 
-            TextEditor(text: $text)
+            TextEditor(text: $pasted.text)
                 .font(.footnote.monospaced())
+                // Links, not prose: nothing here should be "corrected",
+                // capitalised, or learned by the keyboard.
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
                 .scrollContentBackground(.hidden)
                 .frame(minHeight: 200)
                 .padding(8)
@@ -76,7 +89,7 @@ struct PlainListImportView: View {
                 }
             }
             .buttonStyle(FerrumPrimaryButtonStyle())
-            .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isImporting)
+            .disabled(pasted.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isImporting)
         }
         .padding()
     }
@@ -142,9 +155,12 @@ struct PlainListImportView: View {
             // I3: the pasted text goes straight to the core; nothing here
             // splits lines or parses a URI itself. Its size is checked
             // first, against the same limit as an imported file.
-            try ImportSizeLimit.check(text: text)
-            let imported = try session.importPlainOtpauthList(text: text)
+            try ImportSizeLimit.check(text: pasted.text)
+            let imported = try session.importPlainOtpauthList(text: pasted.text)
             isImporting = false
+            // The core has taken it, and the result screen that follows
+            // is built from the core's report, not from the list.
+            pasted.wipe()
             result = imported
         } catch let error as FfiVaultError {
             isImporting = false
