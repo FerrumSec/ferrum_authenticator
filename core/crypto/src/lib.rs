@@ -53,18 +53,39 @@
 //! `poly1305` are on, so their password- and key-derived state is
 //! overwritten when it goes out of use.
 //!
+//! # A secret has one address
+//!
+//! Overwriting a value on drop wipes the place the value is in *when it is
+//! dropped*. If the value was moved before that — returned from a function,
+//! stored in a struct, taken out of an `Option` — the place it was moved
+//! *from* still holds its bytes, and nothing wipes them. For a key held
+//! inline (a `[u8; 32]` inside a struct) every such move is a copy the wipe
+//! never reaches; that is how a locked handle came to keep its vault key
+//! (found by review, 2026-12-11).
+//!
+//! So no secret in this crate is stored inline. Key bytes live in one heap
+//! allocation ([`KeyBytes`]) from the moment they exist until they are
+//! overwritten; [`VaultKey`] and [`DerivedKey`] own a pointer to it, and
+//! moving either moves the pointer. [`Secret`] is used with `String` and
+//! `Vec<u8>`, which are pointers to their bytes in the same way. Keys are
+//! written into their allocation in place — by the random generator, by
+//! Argon2id, by a copy from a slice — never built somewhere else first.
+//!
 //! What this does **not** cover is stated where it applies: a wrapper wipes
-//! the allocation it ends up owning, not copies made on the way to it — a
-//! buffer that was reallocated while it grew, a value that was moved on the
-//! stack, a copy inside a parser. The core avoids the first by sizing
-//! secret buffers once; the others are outside what Rust code can promise.
+//! the allocation it owns, not copies made on the way to it — a buffer that
+//! was reallocated while it grew, a copy inside a parser, and what the
+//! cipher and hash implementations do with a key once it is handed to them
+//! (the AEAD keeps its own copy of the key inside the cipher object, which
+//! it overwrites when that object is dropped, but the object is returned to
+//! this crate by value). The core avoids the first by sizing secret buffers
+//! once; the others are outside what this crate's code can promise.
 
 use aead::Payload;
 use argon2::{Algorithm as Argon2Algorithm, Argon2, Params as Argon2RawParams, Version as Argon2Version};
-use chacha20poly1305::{aead, KeyInit, XChaCha20Poly1305, XNonce};
+use chacha20poly1305::{aead, Key as AeadKey, KeyInit, XChaCha20Poly1305, XNonce};
 use icu_normalizer::ComposingNormalizerBorrowed;
 use rand_core::{OsRng, TryRngCore};
-use zeroize::{ZeroizeOnDrop, Zeroizing};
+use zeroize::ZeroizeOnDrop;
 
 /// `zeroize`'s trait, re-exported so that the rest of the core wipes
 /// through this crate and nowhere declares a wiping dependency of its own.
@@ -101,8 +122,13 @@ pub const ARGON2ID_MAX_P_COST: u32 = 16;
 /// The one message for Argon2id parameters outside
 /// [`Argon2Params::check_limits`]. Fixed text: it names no value from the
 /// file being read.
+/// Argon2id's own minimum: 8 KiB of memory for each lane (RFC 9106 §3.1).
+/// Parameters with `m_kib` below `8 × p_cost` are not Argon2id parameters
+/// at all, and [`Argon2Params::check_limits`] refuses them.
+pub const ARGON2ID_MIN_M_KIB_PER_LANE: u32 = 8;
+
 pub const KDF_PARAMS_REFUSED: &str =
-    "the Argon2id parameters are outside the limits this app accepts (at most 256 MiB, 10 passes, 16 lanes; none zero)";
+    "the Argon2id parameters are outside the limits this app accepts (at most 256 MiB, 10 passes, 16 lanes; none zero; at least 8 KiB of memory per lane)";
 
 /// Recommended salt length for [`derive_key`] and passphrase wrapping.
 pub const SALT_LEN: usize = 16;
@@ -296,13 +322,19 @@ impl Argon2Params {
     /// ([`Self::STANDARD`]), leaving room for a later version to raise its
     /// own parameters and still be readable here.
     ///
-    /// There is deliberately no *floor* beyond "not zero": parameters weaker
-    /// than the standard ones are a weakness of whoever wrote the file, not
-    /// a way to exhaust the device reading it.
+    /// There is deliberately no *floor* of this crate's own beyond "not
+    /// zero": parameters weaker than the standard ones are a weakness of
+    /// whoever wrote the file, not a way to exhaust the device reading it.
+    /// The one floor there is, is Argon2id's: the algorithm is not defined
+    /// for less than 8 KiB of memory per lane (RFC 9106 §3.1: `m ≥ 8p`), so
+    /// `m_kib < 8 × p_cost` is refused here too — with the same error as
+    /// every other refusal, rather than with whatever the implementation
+    /// says when it is handed such parameters.
     pub fn check_limits(&self) -> Result<(), CryptoError> {
         let within = (1..=ARGON2ID_MAX_M_KIB).contains(&self.m_kib)
             && (1..=ARGON2ID_MAX_T_COST).contains(&self.t_cost)
-            && (1..=ARGON2ID_MAX_P_COST).contains(&self.p_cost);
+            && (1..=ARGON2ID_MAX_P_COST).contains(&self.p_cost)
+            && self.m_kib >= ARGON2ID_MIN_M_KIB_PER_LANE * self.p_cost;
         if within {
             Ok(())
         } else {
@@ -317,19 +349,58 @@ impl Default for Argon2Params {
     }
 }
 
+/// Thirty-two secret bytes in one heap allocation, which is where they are
+/// from the moment they exist until they are overwritten.
+///
+/// Whatever owns a `KeyBytes` can be moved — returned, stored, put in an
+/// `Option`, taken out of one — and the bytes stay where they are: a move
+/// copies the pointer. They are overwritten when this is dropped, and can
+/// be overwritten earlier, in place, with [`Zeroize::zeroize`]. See "A
+/// secret has one address" in this module's documentation.
+struct KeyBytes(Box<[u8; KEY_LEN]>);
+
+impl KeyBytes {
+    /// Thirty-two zero bytes, to be filled in place. (The array that is
+    /// moved into the allocation here is all zeros; no key is ever built
+    /// outside it.)
+    fn zeroed() -> Self {
+        KeyBytes(Box::new([0u8; KEY_LEN]))
+    }
+}
+
+impl Zeroize for KeyBytes {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl Drop for KeyBytes {
+    fn drop(&mut self) {
+        self.zeroize();
+        #[cfg(test)]
+        tests::note_key_bytes_dropped(&self.0);
+    }
+}
+
+impl ZeroizeOnDrop for KeyBytes {}
+
 /// The random 256-bit vault key that encrypts the vault payload. Never
 /// derived from anything predictable — see [`VaultKey::generate`]. Wiped on
 /// drop; never `Debug`/`Display` so it can't be logged by accident (I2).
-#[derive(Clone, ZeroizeOnDrop)]
-pub struct VaultKey([u8; KEY_LEN]);
+///
+/// The key's bytes are in one heap allocation of their own and are never
+/// anywhere else (see "A secret has one address"): moving a `VaultKey`
+/// moves a pointer. [`Zeroize::zeroize`] overwrites them where they are
+/// without waiting for the key to be dropped — which is what a lock does.
+pub struct VaultKey(KeyBytes);
 
 impl VaultKey {
     /// Generates a fresh, random vault key from the OS CSPRNG. This is the
     /// only way a new on-device vault's key should ever be created.
     pub fn generate() -> Self {
-        // Filled in place: there is no second array holding the key.
-        let mut key = Self([0u8; KEY_LEN]);
-        fill_os_random(&mut key.0);
+        // Filled where it will stay.
+        let mut key = Self(KeyBytes::zeroed());
+        fill_os_random(&mut key.0 .0[..]);
         key
     }
 
@@ -337,30 +408,56 @@ impl VaultKey {
     /// or unwrapped from a passphrase slot). Does not validate the bytes
     /// are "good" randomness — the caller is responsible for that.
     ///
-    /// The array is passed by value, so the caller's own copy of it is the
-    /// caller's to wipe. Code that has the key in a buffer it will wipe
-    /// should use [`Self::from_slice`], which copies straight out of it.
-    pub fn from_bytes(bytes: [u8; KEY_LEN]) -> Self {
-        Self(bytes)
+    /// The array is passed by value, which makes a copy of the key that is
+    /// not this type's: this function overwrites its own copy before it
+    /// returns, and the caller's is the caller's to wipe. Code that has the
+    /// key in a buffer it will wipe should use [`Self::from_slice`], which
+    /// copies straight out of it; nothing but tests uses this one.
+    pub fn from_bytes(mut bytes: [u8; KEY_LEN]) -> Self {
+        let mut key = Self(KeyBytes::zeroed());
+        key.0 .0.copy_from_slice(&bytes);
+        bytes.zeroize();
+        key
     }
 
     /// The key whose bytes are `bytes`, or `None` unless there are exactly
-    /// [`KEY_LEN`] of them. Copies directly from the slice into the key —
-    /// no intermediate array — so wiping the slice's owner afterwards
-    /// leaves this as the only copy.
+    /// [`KEY_LEN`] of them. Copies directly from the slice into the key's
+    /// own allocation — no array in between — so wiping the slice's owner
+    /// afterwards leaves this as the only copy.
     pub fn from_slice(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != KEY_LEN {
             return None;
         }
-        let mut key = Self([0u8; KEY_LEN]);
-        key.0.copy_from_slice(bytes);
+        let mut key = Self(KeyBytes::zeroed());
+        key.0 .0.copy_from_slice(bytes);
         Some(key)
     }
 
     pub fn as_bytes(&self) -> &[u8; KEY_LEN] {
-        &self.0
+        &self.0 .0
     }
 }
+
+/// A second key with the same bytes, in an allocation of its own, written
+/// there directly.
+impl Clone for VaultKey {
+    fn clone(&self) -> Self {
+        let mut copy = Self(KeyBytes::zeroed());
+        copy.0 .0.copy_from_slice(&self.0 .0[..]);
+        copy
+    }
+}
+
+/// Overwrites the key where it is. The key is all zeros afterwards and is
+/// no key; this is for the moment a vault is locked, when waiting for the
+/// drop is not good enough.
+impl Zeroize for VaultKey {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for VaultKey {}
 
 impl std::fmt::Debug for VaultKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -370,20 +467,24 @@ impl std::fmt::Debug for VaultKey {
 
 impl PartialEq for VaultKey {
     fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0
+        self.0 .0 == other.0 .0
     }
 }
 impl Eq for VaultKey {}
 
 /// A key derived from a passphrase (via [`derive_key`]). Wiped on drop;
-/// never `Debug`/`Display` so it can't be logged by accident (I2).
-pub struct DerivedKey(Zeroizing<[u8; KEY_LEN]>);
+/// never `Debug`/`Display` with its bytes visible (I2). Like [`VaultKey`],
+/// its bytes are in one heap allocation and nowhere else: Argon2id writes
+/// its output straight into it.
+pub struct DerivedKey(KeyBytes);
 
 impl DerivedKey {
     pub fn as_bytes(&self) -> &[u8; KEY_LEN] {
-        &self.0
+        &self.0 .0
     }
 }
+
+impl ZeroizeOnDrop for DerivedKey {}
 
 impl std::fmt::Debug for DerivedKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -437,13 +538,25 @@ pub fn random_nonce() -> [u8; NONCE_LEN] {
 /// than three times longer in UTF-8), so the passphrase is not left behind
 /// in a buffer that was outgrown.
 pub fn normalize_passphrase(passphrase: &str) -> SecretString {
-    const NFC: ComposingNormalizerBorrowed<'static> = ComposingNormalizerBorrowed::new_nfc();
-
-    let room = passphrase.len().saturating_mul(3).saturating_add(4);
-    let mut normalized = SecretString::new(String::with_capacity(room));
-    // Writing into a `String` cannot fail.
-    let _ = NFC.normalize_to(passphrase, normalized.expose_mut());
+    let mut normalized = SecretString::new(String::with_capacity(room_for_normalized(passphrase)));
+    normalize_into(passphrase, normalized.expose_mut());
     normalized
+}
+
+/// How many bytes are reserved for the NFC form of `passphrase`: three
+/// times its own length — the most NFC can lengthen UTF-8 text — and a
+/// little.
+fn room_for_normalized(passphrase: &str) -> usize {
+    passphrase.len().saturating_mul(3).saturating_add(4)
+}
+
+/// Appends the NFC form of `passphrase` to `buffer`. The whole of
+/// [`normalize_passphrase`] but the reservation, so that a test can hand it
+/// a buffer and see that the buffer was not replaced by a larger one.
+fn normalize_into(passphrase: &str, buffer: &mut String) {
+    const NFC: ComposingNormalizerBorrowed<'static> = ComposingNormalizerBorrowed::new_nfc();
+    // Writing into a `String` cannot fail.
+    let _ = NFC.normalize_to(passphrase, buffer);
 }
 
 /// Derives a 256-bit key from `passphrase` and `salt` using Argon2id at
@@ -498,16 +611,18 @@ pub fn derive_key(
     let argon2 = Argon2::new(Argon2Algorithm::Argon2id, Argon2Version::V0x13, argon2_params);
     let normalized = normalize_passphrase(passphrase);
 
-    let mut out = Zeroizing::new([0u8; KEY_LEN]);
+    // The key's own allocation, which Argon2id writes into directly: the
+    // derived key is never anywhere else.
+    let mut out = DerivedKey(KeyBytes::zeroed());
     argon2
         .hash_password_into_with_memory(
             normalized.expose().as_bytes(),
             salt,
-            out.as_mut_slice(),
+            &mut out.0 .0[..],
             memory.0.as_mut_slice(),
         )
         .map_err(|e| CryptoError::Kdf(e.to_string()))?;
-    Ok(DerivedKey(out))
+    Ok(out)
 }
 
 /// The memory one Argon2id derivation works in, overwritten before it is
@@ -544,6 +659,22 @@ impl Drop for WorkingMemory {
     }
 }
 
+/// The cipher for one seal or one open under `key`.
+///
+/// The cipher object holds a copy of the key — the only copy this crate
+/// causes to be made — and overwrites it when it is dropped (the `zeroize`
+/// features of `chacha20poly1305` and `chacha20`). It is made from a
+/// *reference* to the key, viewed as the cipher's key type without being
+/// copied, and bound where it is returned: this crate does not move it
+/// through a `Result`, an `Option` or anything else afterwards. Whether the
+/// constructor's own return leaves a copy behind is the compiler's doing
+/// and cannot be ruled out from here.
+#[inline]
+fn cipher_for(key: &[u8; KEY_LEN]) -> XChaCha20Poly1305 {
+    let key: &AeadKey = key.into();
+    XChaCha20Poly1305::new(key)
+}
+
 /// Seals `plaintext` under `key` with `nonce`, authenticating `aad` (the
 /// vault file's header fields, per `FORMAT.md`) alongside it. Returns
 /// ciphertext with the 16-byte Poly1305 tag appended — the standard
@@ -555,10 +686,7 @@ pub fn seal(
     plaintext: &[u8],
 ) -> Result<Vec<u8>, CryptoError> {
     use aead::Aead;
-    // From the slice, not from a copy of the array: the cipher's own copy
-    // of the key (wiped when `cipher` is dropped) is then the only one made
-    // here.
-    let cipher = XChaCha20Poly1305::new_from_slice(key).map_err(|_| CryptoError::Seal)?;
+    let cipher = cipher_for(key);
     let nonce = XNonce::from(*nonce);
     cipher
         .encrypt(&nonce, Payload { msg: plaintext, aad })
@@ -582,7 +710,7 @@ pub fn open(
     ciphertext: &[u8],
 ) -> Result<SecretBytes, CryptoError> {
     use aead::Aead;
-    let cipher = XChaCha20Poly1305::new_from_slice(key).map_err(|_| CryptoError::Open)?;
+    let cipher = cipher_for(key);
     let nonce = XNonce::from(*nonce);
     cipher
         .decrypt(&nonce, Payload { msg: ciphertext, aad })
@@ -622,6 +750,24 @@ pub fn wrap_key_with_passphrase_params(
     passphrase: &str,
     params: Argon2Params,
 ) -> Result<PassphraseSlot, CryptoError> {
+    wrap_key_keeping_the_derived_key(vault_key, passphrase, params).map(|(slot, _derived)| slot)
+}
+
+/// [`wrap_key_with_passphrase_params`], also handing back the key that was
+/// derived from the passphrase to do the wrapping.
+///
+/// For a caller that is about to write the slot into a file and wants to
+/// check, before the file is let go, that the slot *in the file* unwraps to
+/// the right key ([`unwrap_key_with_derived_key`]) — the whole of what a
+/// reader will do with the passphrase, except the derivation itself, which
+/// would take as long again. The derived key is as good as the passphrase
+/// for this one slot: it is wiped when it is dropped, and must not be kept
+/// longer than that check needs.
+pub fn wrap_key_keeping_the_derived_key(
+    vault_key: &VaultKey,
+    passphrase: &str,
+    params: Argon2Params,
+) -> Result<(PassphraseSlot, DerivedKey), CryptoError> {
     let salt = random_salt();
     let derived = derive_key(passphrase, &salt, params)?;
     let nonce = random_nonce();
@@ -631,11 +777,7 @@ pub fn wrap_key_with_passphrase_params(
     wrapped_key.extend_from_slice(&nonce);
     wrapped_key.extend_from_slice(&ciphertext);
 
-    Ok(PassphraseSlot {
-        params,
-        salt,
-        wrapped_key,
-    })
+    Ok((PassphraseSlot { params, salt, wrapped_key }, derived))
 }
 
 /// Unwraps a [`PassphraseSlot`] back into a [`VaultKey`] using `passphrase`.
@@ -656,6 +798,21 @@ pub fn unwrap_key_from_passphrase(
     // the answer for such a slot the same whatever else is wrong with it.
     slot.params.check_limits()?;
 
+    // Before the derivation, as it always was: a slot too short to hold a
+    // wrapped key is refused without spending a second on it.
+    if slot.wrapped_key.len() < NONCE_LEN + KEY_LEN + TAG_LEN {
+        return Err(CryptoError::InvalidWrappedKeyLength);
+    }
+
+    let derived = derive_key(passphrase, &slot.salt, slot.params)?;
+    unwrap_key_with_derived_key(slot, &derived)
+}
+
+/// The second half of [`unwrap_key_from_passphrase`]: opens `slot`'s wrapped
+/// key under a key that has already been derived. `derived` must have been
+/// derived for this slot — from its salt and parameters — or this fails the
+/// same way a wrong passphrase does.
+pub fn unwrap_key_with_derived_key(slot: &PassphraseSlot, derived: &DerivedKey) -> Result<VaultKey, CryptoError> {
     if slot.wrapped_key.len() < NONCE_LEN + KEY_LEN + TAG_LEN {
         return Err(CryptoError::InvalidWrappedKeyLength);
     }
@@ -663,9 +820,8 @@ pub fn unwrap_key_from_passphrase(
     let mut nonce = [0u8; NONCE_LEN];
     nonce.copy_from_slice(nonce_bytes);
 
-    let derived = derive_key(passphrase, &slot.salt, slot.params)?;
     // The recovered key, in a buffer that is wiped when this returns; it is
-    // copied from there straight into the `VaultKey`, which wipes itself.
+    // copied from there straight into the `VaultKey`'s own allocation.
     let plaintext = open(derived.as_bytes(), &nonce, b"", ciphertext)?;
     VaultKey::from_slice(plaintext.expose()).ok_or(CryptoError::InvalidWrappedKeyLength)
 }
@@ -843,7 +999,7 @@ mod tests {
 
         let fast = Argon2Params { m_kib: 8, t_cost: 1, p_cost: 1 };
         let derived: DerivedKey = derive_key("a passphrase", &[0u8; SALT_LEN], fast).unwrap();
-        let _: &Zeroizing<[u8; KEY_LEN]> = &derived.0;
+        wiped_on_drop(&derived);
 
         let slot = wrap_key_with_passphrase_params(&key, "a passphrase", fast).unwrap();
         let unwrapped: VaultKey = unwrap_key_from_passphrase(&slot, "a passphrase").unwrap();
@@ -864,6 +1020,188 @@ mod tests {
         // A generated key is not left all zero by being filled in place.
         assert_ne!(VaultKey::generate().as_bytes(), &[0u8; KEY_LEN]);
         assert_ne!(VaultKey::generate(), VaultKey::generate());
+    }
+
+    // ---- A key's bytes are in one place, and are wiped there ----------------
+
+    thread_local! {
+        /// Where the last `KeyBytes` dropped on this thread had its bytes,
+        /// and whether they were all zero at that moment — after the wipe,
+        /// before the allocation is freed.
+        static LAST_KEY_DROPPED: Cell<Option<(*const u8, bool)>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn note_key_bytes_dropped(bytes: &[u8; KEY_LEN]) {
+        LAST_KEY_DROPPED.with(|last| last.set(Some((bytes.as_ptr(), bytes.iter().all(|byte| *byte == 0)))));
+    }
+
+    fn last_key_dropped() -> Option<(*const u8, bool)> {
+        LAST_KEY_DROPPED.with(|last| last.take())
+    }
+
+    /// Something a key is stored in, with enough else in it that moving it
+    /// is a real copy.
+    struct Holder {
+        _before: [u8; 48],
+        key: VaultKey,
+        _after: [u8; 48],
+    }
+
+    #[inline(never)]
+    fn hold(key: VaultKey) -> Holder {
+        Holder { _before: [1; 48], key, _after: [2; 48] }
+    }
+
+    #[inline(never)]
+    fn through_a_result(holder: Holder) -> Result<Option<Holder>, ()> {
+        Ok(Some(holder))
+    }
+
+    #[test]
+    fn a_keys_bytes_stay_at_one_address_however_its_owner_is_moved_and_are_wiped_at_that_address() {
+        // This is the test for the defect found on 2026-12-11: a locked
+        // handle still held its vault key, because the key was stored
+        // inline, taking it out of an `Option` copied it, and the wipe on
+        // drop overwrote the copy. A key whose bytes are behind a pointer
+        // cannot be copied by moving it.
+        let bytes: Vec<u8> = (0..32u8).map(|i| 0xA0 ^ i.wrapping_mul(7)).collect();
+        let key = VaultKey::from_slice(&bytes).unwrap();
+        let address = key.as_bytes().as_ptr();
+        let _ = last_key_dropped();
+
+        // Into a struct; through a function's return, a `Result` and an
+        // `Option`; onto the heap and back; into a mutex and out of it with
+        // `take` — the very move that left the key behind.
+        let holder = through_a_result(hold(key)).unwrap().unwrap();
+        let boxed = Box::new(holder);
+        let shared = std::sync::Mutex::new(Some(*boxed));
+        let mut slot = shared.lock().unwrap();
+        let taken = slot.take().expect("the key was put there");
+        assert!(slot.is_none());
+
+        assert_eq!(taken.key.as_bytes().as_ptr(), address, "the key's bytes have not moved");
+        assert_eq!(taken.key.as_bytes().as_slice(), bytes.as_slice());
+        assert_eq!(last_key_dropped(), None, "nothing has been dropped yet");
+
+        // Dropped at the end of all that, it is wiped *where it has been
+        // all along* — the one place its bytes ever were.
+        drop(taken);
+        assert_eq!(last_key_dropped(), Some((address, true)));
+
+        // A key is a pointer to its bytes, and nothing more: there is no
+        // room in one for the bytes themselves.
+        assert_eq!(std::mem::size_of::<VaultKey>(), std::mem::size_of::<usize>());
+        assert_eq!(std::mem::size_of::<Option<VaultKey>>(), std::mem::size_of::<usize>());
+        assert_eq!(std::mem::size_of::<DerivedKey>(), std::mem::size_of::<usize>());
+        assert_eq!(std::mem::size_of::<Result<DerivedKey, CryptoError>>(), std::mem::size_of::<CryptoError>());
+    }
+
+    #[test]
+    fn every_way_of_making_a_key_puts_its_bytes_in_one_place_that_is_wiped_when_it_is_dropped() {
+        let fast = Argon2Params { m_kib: 8, t_cost: 1, p_cost: 1 };
+        let wiped_where_it_was = |address: *const u8| {
+            assert_eq!(last_key_dropped(), Some((address, true)));
+        };
+
+        let generated = VaultKey::generate();
+        let address = generated.as_bytes().as_ptr();
+        assert_ne!(generated.as_bytes(), &[0u8; KEY_LEN]);
+        drop(generated);
+        wiped_where_it_was(address);
+
+        let from_an_array = VaultKey::from_bytes([0x42; KEY_LEN]);
+        let address = from_an_array.as_bytes().as_ptr();
+        drop(from_an_array);
+        wiped_where_it_was(address);
+
+        // A clone is another key, in a place of its own.
+        let original = VaultKey::from_slice(&[7u8; KEY_LEN]).unwrap();
+        let copy = original.clone();
+        let (first, second) = (original.as_bytes().as_ptr(), copy.as_bytes().as_ptr());
+        assert_ne!(first, second);
+        assert_eq!(original, copy);
+        drop(original);
+        wiped_where_it_was(first);
+        assert_eq!(copy.as_bytes(), &[7u8; KEY_LEN], "wiping one does not touch the other");
+        drop(copy);
+        wiped_where_it_was(second);
+
+        // The key Argon2id derives: written by the derivation into the
+        // place it is returned in (through a `Result`), and wiped there.
+        let derived = derive_key("a passphrase", &[3u8; SALT_LEN], fast).unwrap();
+        let address = derived.as_bytes().as_ptr();
+        assert_ne!(derived.as_bytes(), &[0u8; KEY_LEN]);
+        let moved = Some(derived);
+        assert_eq!(moved.as_ref().unwrap().as_bytes().as_ptr(), address);
+        drop(moved);
+        wiped_where_it_was(address);
+
+        // The key recovered from a passphrase slot.
+        let key = VaultKey::generate();
+        let (slot, wrapping_key) = wrap_key_keeping_the_derived_key(&key, "a passphrase", fast).unwrap();
+        let _ = last_key_dropped();
+        let unwrapped = unwrap_key_from_passphrase(&slot, "a passphrase").unwrap();
+        // (Unwrapping derived a key of its own and dropped it.)
+        assert!(matches!(last_key_dropped(), Some((_, true))));
+        let address = unwrapped.as_bytes().as_ptr();
+        assert_eq!(unwrapped, key);
+        drop(unwrapped);
+        wiped_where_it_was(address);
+
+        // The same without deriving again, from the key that did the
+        // wrapping — and not from any other.
+        assert_eq!(unwrap_key_with_derived_key(&slot, &wrapping_key).unwrap(), key);
+        let another = derive_key("a passphrase", &[9u8; SALT_LEN], fast).unwrap();
+        assert_eq!(unwrap_key_with_derived_key(&slot, &another), Err(CryptoError::Open));
+        let mut cut_short = slot.clone();
+        cut_short.wrapped_key.truncate(NONCE_LEN + KEY_LEN);
+        assert_eq!(unwrap_key_with_derived_key(&cut_short, &wrapping_key), Err(CryptoError::InvalidWrappedKeyLength));
+    }
+
+    #[test]
+    fn a_key_can_be_overwritten_where_it_is_without_waiting_for_it_to_be_dropped() {
+        // What a lock does. The key is still there to be looked at
+        // afterwards — this reads live memory — and it is all zeros, at the
+        // address it has always had.
+        let mut key = VaultKey::from_slice(&[0xC3u8; KEY_LEN]).unwrap();
+        let address = key.as_bytes().as_ptr();
+
+        key.zeroize();
+
+        assert_eq!(key.as_bytes(), &[0u8; KEY_LEN]);
+        assert_eq!(key.as_bytes().as_ptr(), address);
+        // Wiping it again, and dropping it, are harmless.
+        key.zeroize();
+        drop(key);
+        assert_eq!(last_key_dropped(), Some((address, true)));
+    }
+
+    #[test]
+    fn the_crates_named_only_for_their_zeroize_feature_are_the_ones_the_ciphers_use() {
+        // `blake2` and `poly1305` are in this crate's manifest for one
+        // reason: to switch on the `zeroize` feature of the copy `argon2`
+        // and `chacha20poly1305` use. That works only while there is one
+        // copy. If a later bump of either cipher crate moved it to a new
+        // major version of its dependency, the feature would be switched on
+        // for a second copy nobody uses, and nothing would say so — except
+        // this.
+        let lock = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.lock")).unwrap();
+        for (named_here, used_by) in [("blake2", "argon2"), ("poly1305", "chacha20poly1305")] {
+            let versions: Vec<&str> = lock
+                .split("[[package]]")
+                .filter(|package| package.contains(&format!("\nname = \"{named_here}\"\n")))
+                .collect();
+            assert_eq!(versions.len(), 1, "there must be exactly one `{named_here}` in Cargo.lock");
+
+            let user = lock
+                .split("[[package]]")
+                .find(|package| package.contains(&format!("\nname = \"{used_by}\"\n")))
+                .unwrap_or_else(|| panic!("`{used_by}` is in Cargo.lock"));
+            assert!(
+                user.contains(&format!("\n \"{named_here}\",\n")),
+                "`{used_by}` must depend on the one `{named_here}` there is: {user}"
+            );
+        }
     }
 
     // What the tests above do not show, and no test here can:
@@ -1321,16 +1659,50 @@ mod tests {
 
     #[test]
     fn the_normalized_passphrase_is_built_in_one_buffer_that_is_never_outgrown() {
-        // The buffer is reserved before anything is written into it, for
-        // the worst case (three times the input). A character that NFC
-        // makes longer — U+0958, three bytes, becomes six — is the case
-        // that would outgrow a buffer reserved at the input's own length
-        // and leave the first part of the passphrase behind in it.
-        let grows = "\u{958}".repeat(200);
-        let normalized = normalize_passphrase(&grows);
-        assert_eq!(normalized.expose().len(), 2 * grows.len());
-        assert!(normalized.expose().capacity() >= 3 * grows.len());
-        assert!(normalize_passphrase("").expose().is_empty());
+        // A buffer that is outgrown is replaced by a larger one, and the
+        // one it replaces — with the first part of the passphrase in it —
+        // is freed as it is. Whether that happened shows in the buffer
+        // itself: a replaced buffer is at another address and has another
+        // capacity. (An earlier version of this test asserted only that the
+        // capacity was *at least* three times the input, which a buffer
+        // that had been replaced satisfies just as well.)
+        for (what, passphrase, normalized_len) in [
+            ("nothing", String::new(), 0),
+            ("ASCII, which NFC leaves alone", "correct horse battery staple".to_string(), 28),
+            // U+0958: three bytes, six in NFC.
+            ("a character NFC doubles", "\u{958}".repeat(200), 1_200),
+            // U+1D160: four bytes, twelve in NFC — the most NFC lengthens
+            // anything, and exactly what is reserved for.
+            ("a character NFC triples", "\u{1d160}".repeat(500), 6_000),
+            ("a mixture", format!("caf\u{65}\u{301} \u{1d160}\u{958} {}", "x".repeat(300)), 5 + 1 + 12 + 6 + 1 + 300),
+        ] {
+            let room = room_for_normalized(&passphrase);
+            let mut buffer = String::with_capacity(room);
+            let (address, capacity) = (buffer.as_ptr(), buffer.capacity());
+
+            normalize_into(&passphrase, &mut buffer);
+
+            assert_eq!(buffer.len(), normalized_len, "{what}");
+            assert_eq!(buffer.as_ptr(), address, "{what}: the buffer was replaced");
+            assert_eq!(buffer.capacity(), capacity, "{what}: the buffer was replaced");
+            assert!(buffer.len() <= room, "{what}");
+
+            // And the public function reserves exactly that, once.
+            let normalized = normalize_passphrase(&passphrase);
+            assert_eq!(normalized.expose(), &buffer, "{what}");
+            assert_eq!(normalized.expose().capacity(), room, "{what}");
+        }
+
+        // The reservation is what the worst case needs, and no smaller
+        // reservation would do: tripled text fills three quarters of it
+        // (plus the little that is added), and overflows the input's own
+        // length three times over.
+        let tripled = "\u{1d160}".repeat(500);
+        assert_eq!(room_for_normalized(&tripled), 6_004);
+        let mut too_small = String::with_capacity(tripled.len());
+        let address = too_small.as_ptr();
+        normalize_into(&tripled, &mut too_small);
+        assert!(too_small.as_ptr() != address || too_small.capacity() > tripled.len(), "this is what being outgrown looks like");
     }
 
     #[test]
@@ -1401,12 +1773,42 @@ mod tests {
     }
 
     #[test]
+    fn parameters_argon2id_is_not_defined_for_are_refused_like_any_others_and_nothing_else_is() {
+        // Less than 8 KiB of memory for each lane (RFC 9106 §3.1). These
+        // used to pass `check_limits` and then be refused by the
+        // implementation, in its own words; `FORMAT.md` said only "above
+        // the ceiling, or zero".
+        for (m_kib, p_cost) in [(1, 1), (7, 1), (15, 2), (64, 16), (127, 16)] {
+            assert_eq!(params(m_kib, 1, p_cost).check_limits(), Err(refused()), "{m_kib} KiB, {p_cost} lanes");
+            assert_eq!(
+                derive_key("a passphrase", &[1u8; SALT_LEN], params(m_kib, 1, p_cost)).unwrap_err(),
+                refused(),
+                "{m_kib} KiB, {p_cost} lanes"
+            );
+        }
+
+        // What `check_limits` accepts, the derivation accepts: there is no
+        // third answer. Every boundary of the rule, at the cheapest cost.
+        for (m_kib, t_cost, p_cost) in [(8, 1, 1), (9, 1, 1), (16, 1, 2), (128, 1, 16), (129, 2, 16), (8, 10, 1)] {
+            let accepted = params(m_kib, t_cost, p_cost);
+            assert_eq!(accepted.check_limits(), Ok(()), "{m_kib} KiB, {t_cost} passes, {p_cost} lanes");
+            assert!(
+                derive_key("a passphrase", &[1u8; SALT_LEN], accepted).is_ok(),
+                "{m_kib} KiB, {t_cost} passes, {p_cost} lanes"
+            );
+        }
+    }
+
+    #[test]
     fn check_limits_accepts_everything_up_to_the_ceiling_and_nothing_past_it() {
         // What this version writes, and the ceiling itself, on every axis
         // at once.
         assert_eq!(Argon2Params::STANDARD.check_limits(), Ok(()));
         assert_eq!(params(262_144, 10, 16).check_limits(), Ok(()));
-        assert_eq!(params(1, 1, 1).check_limits(), Ok(()), "there is no floor other than zero");
+        // There is no floor of this app's own. The weakest parameters
+        // Argon2id is defined for — 8 KiB a lane, one pass — are read.
+        assert_eq!(params(8, 1, 1).check_limits(), Ok(()));
+        assert_eq!(params(128, 1, 16).check_limits(), Ok(()));
 
         // One past the ceiling on each axis, the others at the standard
         // values.

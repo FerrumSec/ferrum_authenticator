@@ -26,6 +26,14 @@ argon2 = { version = "0.6", features = ["zeroize"] }
 # crate `argon2` already depends on (no new package). Argon2 hashes the
 # passphrase with BLAKE2b; with this feature the BLAKE2b state, and the
 # block of input it has buffered, are overwritten when it is dropped.
+#
+# THIS ONLY WORKS WHILE THE VERSION HERE IS THE ONE `argon2` USES. If
+# `argon2` moves to another `blake2` and this line is left behind, Cargo
+# builds both: the feature is switched on in a copy nothing uses, and off in
+# the one that hashes the passphrase — with no warning. The same goes for
+# `poly1305` and `chacha20poly1305` below. A test reads `Cargo.lock` and
+# fails when that happens:
+# `the_crates_named_only_for_their_zeroize_feature_are_the_ones_the_ciphers_use`.
 blake2 = { version = "0.11", default-features = false, features = ["zeroize"] }
 # XChaCha20-Poly1305 AEAD for sealing the vault payload and for wrapping the
 # vault key under a passphrase-derived key. RustCrypto implementation, not a
@@ -36,7 +44,8 @@ blake2 = { version = "0.11", default-features = false, features = ["zeroize"] }
 chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
 # Not used directly: named here only to switch on the `zeroize` feature of a
 # crate `chacha20poly1305` already depends on (no new package) — the
-# Poly1305 state is overwritten when it is dropped.
+# Poly1305 state is overwritten when it is dropped. (Same caveat, and the
+# same test, as `blake2` above: the version must stay the cipher's own.)
 poly1305 = { version = "0.9", default-features = false, features = ["zeroize"] }
 # Secret wiping for anything holding a derived key, the vault key, or a
 # passphrase-derived intermediate (invariant: wipe on drop). RustCrypto

@@ -748,6 +748,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "crypto",
+ "icu_properties",
  "otp",
  "serde",
  "serde_json",

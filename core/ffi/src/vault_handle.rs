@@ -31,15 +31,19 @@
 //!
 //! 1. seals the new vault contents in memory;
 //! 2. **reads the sealed bytes back** with the same key
-//!    ([`verify_sealed`]) and refuses to continue unless they open with the
-//!    expected number of entries, the same tombstones and exactly the same
-//!    carried fields — a vault that could not be opened again, or one that
-//!    had lost something a later version stored in it, is never written;
+//!    ([`verify_sealed`]) and refuses to continue unless they open into
+//!    exactly the entries that were meant to be saved — every field of
+//!    every one, in the same order — with the same tombstones and exactly
+//!    the same carried fields. A vault that could not be opened again, one
+//!    in which an account had come out different, or one that had lost
+//!    something a later version stored in it, is never written;
 //! 3. **replaces the file atomically** ([`write_file_atomically`]): the
 //!    bytes go to a temporary file beside the vault, are flushed to stable
 //!    storage, and are then renamed over it. A crash, kill, power loss or
 //!    full disk at any point leaves either the complete previous file or
-//!    the complete new one, never an empty or partial one.
+//!    the complete new one, never an empty or partial one. (The rename
+//!    cannot be reached without the flush having succeeded: see
+//!    [`durable`].)
 //!
 //! If any step fails, nothing on disk has changed and the caller rolls its
 //! in-memory state back, so memory is never ahead of the file.
@@ -47,14 +51,34 @@
 //! # Locking
 //!
 //! [`VaultHandle::lock`] is what the shell calls the moment the app locks.
-//! It takes the open vault out of the handle and drops it: the vault key
-//! and every entry's seed are overwritten (they are held in types that wipe
-//! themselves when dropped — `crypto::VaultKey`, `crypto::SecretString`),
-//! and the handle is left with nothing in it, for good. Every later call
-//! fails with [`FfiVaultError::Locked`] before it reads or writes anything.
+//! It **overwrites the vault key and every entry's seed where they are**
+//! ([`VaultState::wipe`]) — in the handle, under its mutex, before anything
+//! is moved or dropped — and only then empties the handle, for good. Every
+//! later call fails with [`FfiVaultError::Locked`] before it reads or
+//! writes anything.
+//!
+//! The wipe is explicit and in place because the obvious way to write it is
+//! wrong. Until 2026-12-11 `lock` was `drop(guard.take())`: take the vault
+//! out of the handle, and let the types that wipe themselves when dropped
+//! do so. But taking a value out of an `Option` *moves* it, a move is a
+//! copy, and the vault key was then 32 bytes stored inline — so what got
+//! wiped was the copy, and the key stayed in the handle, readable for as
+//! long as the shell kept its reference to it (found by review; in an
+//! optimised build, at a fixed offset inside the handle). Two things now
+//! stand between this code and that class of mistake, and either would be
+//! enough:
+//!
+//! - the wipe does not depend on a drop. It is a call that overwrites the
+//!   state behind the mutex guard, where it lives;
+//! - a key's bytes are not inline anywhere. `crypto::VaultKey` (and every
+//!   other key type) keeps them in one heap allocation that a move of the
+//!   key does not copy — see "A secret has one address" in `crypto`. A
+//!   seed's text has always been held that way (`String`).
+//!
 //! Dropping the last reference to a handle wipes the same things, for a
-//! shell that never calls `lock`; but only `lock` works while another
-//! thread is still inside a call.
+//! shell that never calls `lock` (the types still wipe themselves when
+//! dropped); but only `lock` works while another thread is still inside a
+//! call.
 //!
 //! The handle's mutex is what makes a lock a single point in time. What the
 //! handle holds is `Option<VaultState>` behind that mutex — `None` is
@@ -107,15 +131,24 @@
 //! therefore an interface change like any other: `core/generate-bindings.sh`
 //! has to be run and both bindings recommitted in the same change.
 //!
-//! No doc comment in this crate is currently being held back for that
-//! reason: the ones that were (on [`VaultHandle::new`],
-//! [`VaultHandle::delete_entry`], [`VaultHandle::export_to_passphrase`],
-//! [`VaultHandle::import_ferrumvault`],
-//! [`VaultHandle::import_plain_otpauth_list`], `crate::validate_manual_entry`
-//! and `crate::passphrase_strength`) were brought up to date in the change
-//! that added [`VaultHandle::lock`], which changed the interface anyway.
+//! **Doc comments being held back for that reason** (the interface was
+//! frozen while both shells were being wired to it, 2026-12-11). Each says
+//! nothing false, but less than is now true; the missing part is in a `//`
+//! comment beside the item, and belongs in its doc comment the next time
+//! the bindings are regenerated:
+//!
+//! - [`VaultHandle::import_ferrumvault`]: an entry of the file that could
+//!   not be an account here — or that carries more than 64 KiB of unknown
+//!   fields — is left out and counted in `skipped`; a time later than the
+//!   import is taken as the time of the import (`FORMAT.md` §6, rules 6
+//!   and 7);
+//! - [`VaultHandle::export_to_passphrase`]: the export is opened again and
+//!   compared with the vault before it is returned, and a vault holding an
+//!   account with more than 64 KiB of unknown fields is not exported;
+//! - [`FfiVaultError::UnsupportedVersion`] is also what a payload `schema`
+//!   other than 1 is reported as (`FORMAT.md` §3);
+//! - `FfiMergeReport::skipped` also counts the entries left out above.
 
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -150,7 +183,7 @@ pub enum FfiVaultError {
     #[error("unsupported vault format")]
     UnsupportedFormat(String),
     #[error(
-        "unsupported vault version: {} (this build only reads the current version)",
+        "unsupported vault version or payload schema: {} (this build only reads the current ones)",
         uri::ReportedNumber(u64::from(*.0))
     )]
     UnsupportedVersion(u32),
@@ -235,6 +268,17 @@ pub enum FfiVaultError {
 //   anything larger. `InvalidKeyLength` and `PassphraseTooShort` are counts
 //   of what the shell passed in, not contents.
 //
+// ALSO NOT IN THE DOC COMMENT, for the same reason: `UnsupportedVersion` is
+// what **both** of the format's version numbers are reported as — the
+// file's `version` and the payload's `schema` (`FORMAT.md` §3; the owner's
+// decision of 2026-12-11). They mean the same thing to the person holding
+// the phone — "this was made by a newer Ferrum" — and that is what both
+// shells say for this variant. It is never `Tampered`, which on the
+// on-device vault is what leads to the offer to erase it: a vault this
+// version is too old to read is not a vault that is lost. For a schema the
+// number is the one the payload gave, bounded like every reported number,
+// or 0 if it gave none (or something that is not a whole number).
+//
 // The conversions below pass on only what the inner error types can hold,
 // and those are built so that they cannot hold input (`&'static str`
 // payloads in `uri` and `import::GoogleMigrationError`; `import`'s `Reason`
@@ -311,6 +355,9 @@ impl From<vault::VaultError> for FfiVaultError {
             vault::VaultError::Malformed(s) => FfiVaultError::Malformed(s),
             vault::VaultError::UnsupportedFormat => FfiVaultError::UnsupportedFormat(String::new()),
             vault::VaultError::UnsupportedVersion(v) => FfiVaultError::UnsupportedVersion(v),
+            // "Made by a newer version of Ferrum", like the one above — see
+            // the note under `FfiVaultError`.
+            vault::VaultError::UnsupportedSchema(v) => FfiVaultError::UnsupportedVersion(v),
             vault::VaultError::UnsupportedCipher => FfiVaultError::UnsupportedCipher(String::new()),
             vault::VaultError::NoPassphraseSlot => FfiVaultError::NoPassphraseSlot,
             vault::VaultError::Tampered => FfiVaultError::Tampered,
@@ -328,12 +375,20 @@ impl From<FfiOtpError> for FfiVaultError {
 
 /// An open vault: what a [`VaultHandle`] holds until it is locked.
 ///
-/// **Dropping this wipes it.** `vault_key` is a `crypto::VaultKey` and
-/// every entry's `secret` in `contents` is a `crypto::SecretString`; both
-/// overwrite themselves when dropped. That is all [`VaultHandle::lock`]
-/// relies on, and all dropping the handle relies on. (What is not wiped:
-/// the entries' names and notes, and fields this version does not
+/// **[`VaultState::wipe`] overwrites its secrets where they are**, and that
+/// — not a drop — is what [`VaultHandle::lock`] relies on. Dropping it
+/// wipes it too: `vault_key` is a `crypto::VaultKey` and every entry's
+/// `secret` in `contents` is a `crypto::SecretString`, and both overwrite
+/// themselves when dropped; that is what dropping the handle relies on.
+/// Neither has a byte of secret inline in this struct — the key's 32 bytes
+/// are in a heap allocation of their own, a seed's text in its `String`'s —
+/// so moving a `VaultState` copies pointers, never a secret. (What is not
+/// wiped: the entries' names and notes, and fields this version does not
 /// understand — see `vault`'s module documentation.)
+///
+/// **Nothing secret may be added to this struct inline.** A field holding
+/// key material or a seed as a plain array or integer would be copied by
+/// every move of the struct, and `wipe` would have to know about it.
 ///
 /// `contents` is everything the vault file held when it was opened, as
 /// changed since: the live entries, the markers of deleted ones, and —
@@ -349,6 +404,22 @@ struct VaultState {
     /// keeps a `Weak` to this, which dies with the state.
     #[cfg(test)]
     alive: std::sync::Arc<()>,
+}
+
+impl VaultState {
+    /// Overwrites the vault key and every entry's seed **in place**: the
+    /// bytes this state's key and secrets occupy, not those of a copy.
+    ///
+    /// Takes `&mut self` and nothing by value on purpose — there is no move
+    /// in here for the compiler to turn into a copy. Afterwards the key is
+    /// 32 zero bytes and every secret is an empty string in a zeroed
+    /// buffer; the state is still a valid value, and is good for nothing
+    /// but being dropped.
+    fn wipe(&mut self) {
+        use crypto::Zeroize as _;
+        self.vault_key.zeroize();
+        self.contents.wipe_secrets();
+    }
 }
 
 /// Points in an operation at which a test can make something else happen —
@@ -416,11 +487,17 @@ fn temp_path_for(path: &Path) -> PathBuf {
 
 /// Read-back check on freshly sealed bytes, before they are allowed
 /// anywhere near the disk: they must open with the key they were sealed
-/// under and hold what `expected` holds — as many live entries, the same
-/// tombstones, and exactly the same carried fields (the unknown top-level
-/// fields, the slots, the unknown payload-level fields). A save that would
-/// have dropped or altered something a later version stored in the vault
-/// is refused here rather than written.
+/// under and hold what `expected` holds — the same live entries, field for
+/// field and in the same order (`vault::entries_read_back_as_meant`), the
+/// same tombstones, and exactly the same carried fields (the unknown
+/// top-level fields, the slots, the unknown payload-level fields). A save
+/// that would have changed an account, or dropped or altered something a
+/// later version stored in the vault, is refused here rather than written.
+///
+/// Until 2026-12-11 the entries were only counted. A sealed file with the
+/// right number of accounts and the wrong secret in one of them — the one
+/// failure a read-back exists to catch, since nothing else would notice it
+/// until the codes stopped working — passed.
 ///
 /// `vault::seal_vault` is not supposed to be able to produce anything else
 /// — this is the last line of defence against the class of bug where it
@@ -436,7 +513,7 @@ fn verify_sealed(
     match vault::open_vault(sealed, vault_key) {
         Ok(reopened)
             if reopened.vault_id == expected.vault_id
-                && reopened.entries.len() == expected.entries.len()
+                && vault::entries_read_back_as_meant(&reopened.entries, &expected.entries)
                 && reopened.tombstones == expected.tombstones
                 && reopened.carried == expected.carried =>
         {
@@ -448,12 +525,64 @@ fn verify_sealed(
     }
 }
 
-/// Creates (or truncates a stale) `path`, writes `bytes`, and flushes them
-/// and the file's metadata to stable storage before returning.
-fn write_and_sync(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut file = std::fs::File::create(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
+/// Writing a file so that it is on stable storage before it is allowed to
+/// take the vault file's place.
+///
+/// The order is the whole point of an atomic replacement — write, **flush
+/// to stable storage**, rename — and the flush is the step nothing
+/// notices the absence of: without it every test still passes and every
+/// save still works, until the phone loses power a moment after one and
+/// comes back with a vault file of the right name and no contents. So the
+/// order is held by the types rather than by a comment:
+///
+/// - [`publish`] (the rename) takes a [`Synced`];
+/// - a `Synced` cannot be made outside this module, and inside it only
+///   [`write_then_sync`] makes one, after the file's own `sync_all` has
+///   returned `Ok`.
+///
+/// What a test can pin is that `write_then_sync` calls `sync_all` after the
+/// last byte and gives no `Synced` if it fails — which it does, against a
+/// stand-in for the file. That the operating system then does what `fsync`
+/// promises is not something a test can see.
+mod durable {
+    use std::io::Write;
+    use std::path::Path;
+
+    /// Proof that a file's contents were flushed to stable storage.
+    pub(super) struct Synced(());
+
+    /// The one thing asked of a file besides writing to it.
+    pub(super) trait SyncAll {
+        /// Flushes the file's contents and metadata to stable storage.
+        fn sync_all(&self) -> std::io::Result<()>;
+    }
+
+    impl SyncAll for std::fs::File {
+        fn sync_all(&self) -> std::io::Result<()> {
+            std::fs::File::sync_all(self)
+        }
+    }
+
+    /// Writes all of `bytes` to `file`, then flushes it to stable storage.
+    pub(super) fn write_then_sync<F: Write + SyncAll>(file: &mut F, bytes: &[u8]) -> std::io::Result<Synced> {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(Synced(()))
+    }
+
+    /// Creates (or truncates a stale) `path`, writes `bytes`, and flushes
+    /// them and the file's metadata to stable storage before returning.
+    pub(super) fn create_write_and_sync(path: &Path, bytes: &[u8]) -> std::io::Result<Synced> {
+        let mut file = std::fs::File::create(path)?;
+        write_then_sync(&mut file, bytes)
+    }
+
+    /// Renames the file at `temp_path` — which `synced` says is on stable
+    /// storage — over `path`.
+    pub(super) fn publish(synced: Synced, temp_path: &Path, path: &Path) -> std::io::Result<()> {
+        let Synced(()) = synced;
+        std::fs::rename(temp_path, path)
+    }
 }
 
 /// Best effort: asks the OS to make the rename itself durable by flushing
@@ -489,7 +618,8 @@ fn write_file_atomically(path: &Path, bytes: &[u8]) -> Result<(), FfiVaultError>
     let _guard = FILE_REPLACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
     let temp_path = temp_path_for(path);
-    let replaced = write_and_sync(&temp_path, bytes).and_then(|()| std::fs::rename(&temp_path, path));
+    let replaced = durable::create_write_and_sync(&temp_path, bytes)
+        .and_then(|synced| durable::publish(synced, &temp_path, path));
     if let Err(e) = replaced {
         // Best effort: there may be nothing to remove (the create itself
         // failed), and nothing more useful to do if the removal fails.
@@ -743,13 +873,26 @@ impl VaultHandle {
     /// was finishing as the lock arrived. Those are the shell's to clear,
     /// and to discard if they arrive after it has locked.
     pub fn lock(&self) {
-        // Taken out under the mutex — from this instant the handle is
-        // locked for every other thread — and dropped, which is what wipes
-        // it (see `VaultState`), before the mutex is let go: a second
-        // `lock` racing this one does not return until the wipe is done
-        // either.
+        // Under the mutex — from this instant no other thread can reach the
+        // vault — and all of it before the mutex is let go: a second `lock`
+        // racing this one does not return until the wipe is done either.
         let mut guard = self.guard();
-        drop(guard.take());
+
+        // First: overwrite the key and every seed WHERE THEY ARE, through
+        // the guard. Not `drop(guard.take())`, which is what this was until
+        // 2026-12-11: `take` moves the state out of the handle, the drop
+        // wipes what was moved, and whatever the state held inline stays
+        // behind in the handle — then, the vault key. See "Locking" in this
+        // module's documentation.
+        if let Some(state) = guard.as_mut() {
+            state.wipe();
+            #[cfg(test)]
+            tests::wiped_and_still_in_the_handle(state);
+        }
+
+        // Then: the handle is empty, for good. (This drops the state, which
+        // wipes it once more — of nothing, by now.)
+        *guard = None;
     }
 
     /// Assigns `id`/`created_at`/`updated_at`, appends `draft` as a new
@@ -1241,6 +1384,18 @@ impl VaultHandle {
         // this version does not understand. It leaves out the tombstones,
         // the device file's slots and its unknown top-level fields — see
         // `vault::seal_vault_for_export`.
+        //
+        // NOT IN THE DOC COMMENT ABOVE (frozen interface): before the bytes
+        // are returned they are opened again — the passphrase slot
+        // unwrapped as the person restoring it will unwrap it — and
+        // compared with the vault, entry by entry and field by field. An
+        // export that does not read back is `Malformed` with a fixed text,
+        // never a file (`vault::ExportKey::seal`). And a vault in which
+        // some account carries more than 64 KiB of unknown fields — which
+        // only a later version of the app can have written — is refused
+        // the same way, before anything is sealed: this version's own
+        // import would leave that account out, and a backup that does not
+        // restore everything must not be handed over as one.
         let bytes = export_key.seal(&state.contents)?;
         Ok(bytes)
     }
@@ -1278,12 +1433,33 @@ impl VaultHandle {
         let passphrase = SecretString::new(passphrase);
         self.ensure_unlocked()?;
 
+        // NOT IN THE DOC COMMENT ABOVE (it is part of the frozen interface;
+        // see this module's documentation): what the file holds is checked
+        // before any of it is merged — `import::check_ferrumvault_entries`,
+        // `FORMAT.md` §6 rules 6 and 7. An entry that could not be an
+        // account here (no usable secret, a digit count or period out of
+        // range, no account name, an HOTP entry with no counter), or that
+        // carries more than 64 KiB of fields this version does not know, is
+        // left out — whole: it replaces nothing, restores nothing, and is
+        // counted in the report's `skipped`. The rest of the file is
+        // imported. A `created_at`/`updated_at` later than now is taken as
+        // now.
+        //
+        // The report this method returns has three counts and no rows, so
+        // *which* entries were left out and why — which the check does
+        // work out, as it does for every other format — goes no further
+        // than here until the interface can change.
+
         // Without the mutex: this is the key derivation. What comes back is
         // the file's accounts, decrypted — dropped, and so wiped, when this
         // function returns, whether or not they were merged.
-        let incoming = vault::open_vault_with_passphrase(&bytes, passphrase.expose())?;
-        let report = self.merge_import(&incoming.entries)?;
-        Ok(report.into())
+        let mut incoming = vault::open_vault_with_passphrase(&bytes, passphrase.expose())?;
+        let checked = import::check_ferrumvault_entries(std::mem::take(&mut incoming.entries), now_unix());
+
+        let report = self.merge_import(&checked.entries)?;
+        let mut report = FfiMergeReport::from(report);
+        report.skipped = report.skipped.saturating_add(u32::try_from(checked.skipped.len()).unwrap_or(u32::MAX));
+        Ok(report)
     }
 
     /// Imports one scanned Google Authenticator migration QR code
@@ -4708,15 +4884,22 @@ mod tests {
     //     is made to land there by a hook at a named point in the real
     //     code (`Checkpoint`), on the calling thread — not by racing two
     //     threads and hoping;
-    //   - *wiping*: `lock` (and dropping the handle) drops the
-    //     `VaultState`, observed through a `Weak` that dies with it; and
-    //     the fields of that state are wiping types, checked by the
-    //     compiler. That dropping those types overwrites their memory is
-    //     tested once, in `crypto`.
+    //   - *wiping*: `lock` overwrites the key and every seed where they
+    //     are, in the handle, before it empties it — seen in the still-live
+    //     state through a hook `lock` calls at that point (the tests at the
+    //     end of this module: "The wipe on lock, seen where it happens").
+    //     `lock` (and dropping the handle) also drops the `VaultState`,
+    //     observed through a `Weak` that dies with it; and the fields of
+    //     that state are wiping types, checked by the compiler. That
+    //     dropping those types overwrites their memory is tested once, in
+    //     `crypto`.
     //
     // What they do not show: that no copy of a seed existed anywhere else
     // (in the binding layer, in a parser, on the stack), or what freed
-    // memory holds afterwards. No test here reads freed memory.
+    // memory holds afterwards. No test here reads freed memory. (Until
+    // 2026-12-11 the wiping tests showed only the drop — which is how a
+    // `lock` that dropped a moved-out copy and left the key in the handle
+    // passed all of them.)
 
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -5631,7 +5814,10 @@ mod tests {
         assert_eq!(error, FfiVaultError::UnsupportedFormat(String::new()));
         let error = h.import_ferrumvault(not_quite_a_vault_file("version", json!(234_567_234)), "a passphrase".to_string()).unwrap_err();
         assert_eq!(error, FfiVaultError::UnsupportedVersion(100_000));
-        assert_eq!(error.to_string(), "unsupported vault version: 100000 or more (this build only reads the current version)");
+        assert_eq!(
+            error.to_string(),
+            "unsupported vault version or payload schema: 100000 or more (this build only reads the current ones)"
+        );
         let error = h.import_cxf(json!({ "accounts": seed }).to_string()).unwrap_err();
         assert_eq!(
             error,
@@ -5767,5 +5953,832 @@ mod tests {
         assert_nothing_of_the_seeds("the list", &listed);
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    // ======================================================================
+    // Third security review, and two decisions of the owner's (2026-12-11)
+    // ======================================================================
+
+    // ---- 1. The wipe on lock, seen where it happens --------------------------
+    //
+    // `lock` used to be `drop(guard.take())`, and the vault key — then 32
+    // bytes inline in the state — stayed in the handle: the take moved the
+    // state out, and the wipe hit what was moved. Nothing here failed,
+    // because all any test saw was that the state had been dropped.
+    //
+    // What is looked at now is the state itself, **after `lock` has wiped
+    // it and before it lets go of it** — live memory, still in the handle,
+    // through a hook `lock` calls at that point. No freed memory is read,
+    // and none needs to be.
+
+    use serde_json::json;
+
+    type LockHook = Box<dyn FnMut(&VaultState)>;
+
+    thread_local! {
+        /// What to do when `lock`, called on this thread, has wiped the
+        /// state and not yet emptied the handle.
+        static AFTER_LOCK_WIPED: RefCell<Option<LockHook>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn wiped_and_still_in_the_handle(state: &VaultState) {
+        let hook = AFTER_LOCK_WIPED.with(|slot| slot.borrow_mut().take());
+        if let Some(mut hook) = hook {
+            hook(state);
+            AFTER_LOCK_WIPED.with(|slot| *slot.borrow_mut() = Some(hook));
+        }
+    }
+
+    /// Where a handle's secrets are, read from the open handle.
+    #[derive(Debug, Clone, PartialEq)]
+    struct WhereTheSecretsAre {
+        /// The address of the `VaultState` inside the handle's mutex, and
+        /// its size.
+        state: (usize, usize),
+        /// The address of the vault key's 32 bytes.
+        key: usize,
+        /// Each entry's secret: the address and the capacity of its text.
+        seeds: Vec<(usize, usize)>,
+    }
+
+    fn where_the_secrets_are(state: &VaultState) -> WhereTheSecretsAre {
+        WhereTheSecretsAre {
+            state: (std::ptr::from_ref(state) as usize, std::mem::size_of::<VaultState>()),
+            key: state.vault_key.as_bytes().as_ptr() as usize,
+            seeds: state
+                .contents
+                .entries
+                .iter()
+                .map(|e| (e.secret.expose().as_ptr() as usize, e.secret.expose().capacity()))
+                .collect(),
+        }
+    }
+
+    /// Locks `handle` and returns how many times `lock` showed its wiped
+    /// state — having checked, each time, that the state shown is the one
+    /// in the handle and that every secret in it is zero where `before`
+    /// says it was.
+    fn lock_and_look(handle: &VaultHandle, before: &WhereTheSecretsAre) -> usize {
+        let seen = Rc::new(RefCell::new(0usize));
+        let count = Rc::clone(&seen);
+        let before = before.clone();
+        AFTER_LOCK_WIPED.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |state: &VaultState| {
+                *count.borrow_mut() += 1;
+                let now = where_the_secrets_are(state);
+
+                // The state that was wiped is the one in the handle: not a
+                // copy taken out of it, which is what was wiped before.
+                assert_eq!(now.state, before.state, "the wiped state is not where the handle keeps it");
+
+                // The key: the same 32 bytes as before, and all of them
+                // zero.
+                assert_eq!(now.key, before.key, "the key's bytes have moved");
+                assert_eq!(state.vault_key.as_bytes(), &[0u8; crypto::KEY_LEN], "the key was not overwritten");
+
+                // Every seed: empty, in the buffer it always had, every
+                // byte of which is zero.
+                assert_eq!(now.seeds, before.seeds, "a seed's text has moved, or an entry has gone");
+                for (entry, (address, capacity)) in state.contents.entries.iter().zip(&before.seeds) {
+                    assert!(entry.secret.expose().is_empty(), "a seed was not emptied");
+                    // SAFETY: `address` and `capacity` are those of the
+                    // `String` this live entry still owns (checked just
+                    // above, by `now.seeds == before.seeds`), and `zeroize`
+                    // has written a zero to every one of its `capacity`
+                    // bytes, so all of them are initialized.
+                    let buffer = unsafe { std::slice::from_raw_parts(*address as *const u8, *capacity) };
+                    assert!(buffer.iter().all(|byte| *byte == 0), "a seed was not overwritten: {buffer:?}");
+                }
+            }));
+        });
+        handle.lock();
+        AFTER_LOCK_WIPED.with(|slot| slot.borrow_mut().take());
+        let seen = *seen.borrow();
+        seen
+    }
+
+    #[test]
+    fn lock_overwrites_the_key_and_every_seed_where_they_are_before_it_empties_the_handle() {
+        // A vault opened from its file, with three accounts in it.
+        let dir = unique_temp_dir("lock-wipes-in-place");
+        let path = dir.join(VAULT_FILE_NAME);
+        {
+            let first_session = open_handle(&path, &LOCK_TEST_KEY);
+            first_session.add_entry(sample_draft()).unwrap();
+            first_session.add_entry(another_draft()).unwrap();
+            first_session.add_entry(rfc4226_hotp_draft()).unwrap();
+        }
+        let handle = open_handle(&path, &LOCK_TEST_KEY);
+        let held_elsewhere = Arc::clone(&handle);
+
+        let before = {
+            let mut guard = handle.guard();
+            let state = unlocked(&mut guard).unwrap();
+            assert_eq!(state.vault_key.as_bytes(), &LOCK_TEST_KEY);
+            assert!(state.contents.entries.iter().all(|e| !e.secret.expose().is_empty()));
+            where_the_secrets_are(state)
+        };
+        assert_eq!(before.seeds.len(), 3);
+
+        // No byte of the key is stored in the state itself — which is what
+        // made the old `lock` leave it behind: a move of the state copied
+        // it. The key is a pointer there, and its bytes are somewhere a
+        // move of the state does not touch.
+        assert_eq!(std::mem::size_of::<crypto::VaultKey>(), std::mem::size_of::<usize>());
+        let (state_at, state_size) = before.state;
+        let inside_the_state = |address: usize| (state_at..state_at + state_size).contains(&address);
+        assert!(!inside_the_state(before.key), "the key's bytes are inline in the state");
+        assert!(before.seeds.iter().all(|(address, _)| !inside_the_state(*address)));
+
+        // Locked: the hook ran once, on the state in the handle, and found
+        // the key and every seed overwritten where they had been.
+        assert_eq!(lock_and_look(&handle, &before), 1, "lock must wipe the state in place, and show it");
+        assert!(handle.guard().is_none());
+        assert_eq!(held_elsewhere.list_entries(), Err(FfiVaultError::Locked));
+
+        // A second lock finds nothing to wipe.
+        assert_eq!(lock_and_look(&handle, &before), 0);
+
+        // The same for a handle that never held an account and never wrote
+        // a file: there is still a key in it.
+        let fresh_path = dir.join("never-saved.ferrumvault");
+        let fresh = open_handle(&fresh_path, &LOCK_TEST_KEY);
+        let before = where_the_secrets_are(unlocked(&mut fresh.guard()).unwrap());
+        assert!(before.seeds.is_empty());
+        assert_eq!(lock_and_look(&fresh, &before), 1);
+        assert!(!fresh_path.exists());
+
+        // And the file the first handle was opened from is as it was: a
+        // new session reads all three accounts.
+        assert_eq!(open_handle(&path, &LOCK_TEST_KEY).list_entries().unwrap().len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wiping_an_open_vault_leaves_nothing_of_its_key_or_seeds_and_everything_else() {
+        // `VaultState::wipe` on its own, with no lock around it.
+        let path = unique_temp_path("state-wipe");
+        let handle = open_handle(&path, &LOCK_TEST_KEY);
+        handle.add_entry(sample_draft()).unwrap();
+        let mut guard = handle.guard();
+        let state = unlocked(&mut guard).unwrap();
+        let names: Vec<String> = state.contents.entries.iter().map(|e| e.account.clone()).collect();
+        let vault_id = state.contents.vault_id;
+
+        state.wipe();
+        assert_eq!(state.vault_key.as_bytes(), &[0u8; crypto::KEY_LEN]);
+        assert!(state.contents.entries.iter().all(|e| e.secret.expose().is_empty()));
+        // Names are not secrets, and the state is still a value.
+        assert_eq!(state.contents.entries.iter().map(|e| e.account.clone()).collect::<Vec<_>>(), names);
+        assert_eq!(state.contents.vault_id, vault_id);
+        state.wipe();
+
+        drop(guard);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    // ---- 3. The read-back compares the entries, not their number -------------
+
+    #[test]
+    fn verify_sealed_refuses_bytes_in_which_any_field_of_any_entry_reads_back_different() {
+        let key = crypto::VaultKey::from_bytes([0x63; crypto::KEY_LEN]);
+        let mut meant = vault_of(&["alice@example.com", "bob@example.com", "carol@example.com"]);
+        meant.entries[1].note = Some("a note".to_string());
+        meant.entries[1].ext.insert("later_field".to_string(), json!({ "icon": "bank" }));
+        meant.entries[2].entry_type = vault::EntryType::Hotp;
+        meant.entries[2].period = None;
+        meant.entries[2].counter = Some(4);
+        let rejected = Err(FfiVaultError::Malformed(SEAL_VERIFICATION_FAILED.to_string()));
+
+        assert_eq!(verify_sealed(&vault::seal_vault(&meant, &key).unwrap(), &key, &meant), Ok(()));
+
+        // The same number of entries, the same tombstones, the same carried
+        // fields — and one thing about one account different. Each of these
+        // passed while the entries were only counted.
+        type Change = (&'static str, Box<dyn Fn(&mut vault::VaultContents)>);
+        let changes: Vec<Change> = vec![
+            ("a secret", Box::new(|v| v.entries[0].secret = "KRSXG5CTMVRXEZLU".into())),
+            ("a secret's last character", Box::new(|v| v.entries[1].secret = "JBSWY3DPEHPK3PXQ".into())),
+            ("an account name", Box::new(|v| v.entries[0].account = "mallory@example.com".to_string())),
+            ("an issuer", Box::new(|v| v.entries[0].issuer = Some("Other".to_string()))),
+            ("an issuer removed", Box::new(|v| v.entries[0].issuer = None)),
+            ("an algorithm", Box::new(|v| v.entries[0].algorithm = vault::Algorithm::Sha256)),
+            ("a digit count", Box::new(|v| v.entries[0].digits = 8)),
+            ("a period", Box::new(|v| v.entries[0].period = Some(60))),
+            ("a counter", Box::new(|v| v.entries[2].counter = Some(5))),
+            ("a type", Box::new(|v| v.entries[2].entry_type = vault::EntryType::Totp)),
+            ("a note", Box::new(|v| v.entries[1].note = None)),
+            ("a favourite", Box::new(|v| v.entries[0].favorite = true)),
+            ("a sort position", Box::new(|v| v.entries[0].sort = 9)),
+            ("a creation time", Box::new(|v| v.entries[0].created_at += 1)),
+            ("a modification time", Box::new(|v| v.entries[0].updated_at += 1)),
+            ("an id", Box::new(|v| v.entries[0].id = Uuid::new_v4())),
+            ("an unknown field's value", Box::new(|v| {
+                v.entries[1].ext.insert("later_field".to_string(), json!({ "icon": "shop" }));
+            })),
+            ("an unknown field dropped", Box::new(|v| v.entries[1].ext.clear())),
+            ("an unknown field added", Box::new(|v| {
+                v.entries[0].ext.insert("another".to_string(), json!(1));
+            })),
+            ("two entries in the other order", Box::new(|v| v.entries.swap(0, 1))),
+            ("one account in place of another", Box::new(|v| {
+                let mut twin = v.entries[0].clone();
+                twin.id = v.entries[1].id;
+                v.entries[1] = twin;
+            })),
+        ];
+        for (what, change) in changes {
+            // Sealed with the change, compared with what was meant…
+            let mut written = meant.clone();
+            change(&mut written);
+            let sealed = vault::seal_vault(&written, &key).unwrap();
+            assert_eq!(verify_sealed(&sealed, &key, &meant), rejected, "{what}: written differently");
+            // …and the other way about.
+            assert_eq!(verify_sealed(&vault::seal_vault(&meant, &key).unwrap(), &key, &written), rejected, "{what}");
+            // (The changed vault does read back as itself.)
+            assert_eq!(verify_sealed(&sealed, &key, &written), Ok(()), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_save_that_would_write_a_different_account_than_the_one_in_memory_writes_nothing() {
+        // Through the real save path: what is sealed is not what was meant
+        // (here, simply because the two are given as different vaults), and
+        // the file on disk is not touched.
+        let dir = unique_temp_dir("read-back-entries");
+        let path = dir.join(VAULT_FILE_NAME);
+        let handle = open_handle(&path, &LOCK_TEST_KEY);
+        handle.add_entry(sample_draft()).unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        let guard = handle.guard();
+        let state = guard.as_ref().unwrap();
+        let mut differing = state.contents.clone();
+        differing.entries[0].secret = "KRSXG5CTMVRXEZLU".into();
+        let sealed = vault::seal_vault(&differing, &state.vault_key).unwrap();
+        assert_eq!(
+            verify_then_replace(&state.path, &sealed, &state.vault_key, &state.contents),
+            Err(FfiVaultError::Malformed(SEAL_VERIFICATION_FAILED.to_string()))
+        );
+        drop(guard);
+
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(file_names_in(&dir), vec![VAULT_FILE_NAME.to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- 6. The flush before the rename ---------------------------------------
+
+    /// A stand-in for a file that records what is done to it.
+    struct RecordingFile {
+        events: RefCell<Vec<String>>,
+        fail_write_after: Option<usize>,
+        fail_sync: bool,
+    }
+
+    impl RecordingFile {
+        fn new() -> Self {
+            Self { events: RefCell::new(Vec::new()), fail_write_after: None, fail_sync: false }
+        }
+
+        fn written(&self) -> usize {
+            self.events.borrow().iter().filter_map(|e| e.strip_prefix("write ")).map(|n| n.parse::<usize>().unwrap()).sum()
+        }
+    }
+
+    impl std::io::Write for RecordingFile {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.fail_write_after.is_some_and(|limit| self.written() >= limit) {
+                return Err(std::io::Error::other("the disk is full"));
+            }
+            // A few bytes at a time, as a real file may.
+            let taken = buf.len().min(7);
+            self.events.borrow_mut().push(format!("write {taken}"));
+            Ok(taken)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl durable::SyncAll for RecordingFile {
+        fn sync_all(&self) -> std::io::Result<()> {
+            self.events.borrow_mut().push("sync".to_string());
+            if self.fail_sync {
+                Err(std::io::Error::other("the flush failed"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_is_flushed_to_stable_storage_after_its_last_byte_and_cannot_replace_the_vault_otherwise() {
+        let bytes = [0x5au8; 40];
+
+        // Written in full, then flushed — once, and last.
+        let mut file = RecordingFile::new();
+        let synced: std::io::Result<durable::Synced> = durable::write_then_sync(&mut file, &bytes);
+        assert!(synced.is_ok());
+        assert_eq!(file.written(), bytes.len());
+        let events = file.events.borrow().clone();
+        assert_eq!(events.iter().filter(|e| *e == "sync").count(), 1, "{events:?}");
+        assert_eq!(events.last().map(String::as_str), Some("sync"), "{events:?}");
+
+        // A flush that fails is a failure of the write: there is no proof
+        // of a flushed file, and so — `durable::publish` takes one —
+        // nothing that could be renamed over the vault.
+        let mut file = RecordingFile::new();
+        file.fail_sync = true;
+        let failed = durable::write_then_sync(&mut file, &bytes).err().expect("a failed flush is an error");
+        assert_eq!(failed.to_string(), "the flush failed");
+
+        // A write that fails is not followed by a flush.
+        let mut file = RecordingFile::new();
+        file.fail_write_after = Some(14);
+        assert!(durable::write_then_sync(&mut file, &bytes).is_err());
+        assert!(!file.events.borrow().iter().any(|e| e == "sync"));
+
+        // The real thing: a file that is created, written, flushed, and
+        // then — only with the proof — put in the vault's place.
+        let dir = unique_temp_dir("durable");
+        let (temp, target) = (dir.join("new.tmp"), dir.join("vault"));
+        std::fs::write(&target, b"the old vault").unwrap();
+        let synced = durable::create_write_and_sync(&temp, b"the new vault").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"the old vault", "not yet");
+        durable::publish(synced, &temp, &target).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"the new vault");
+        assert_eq!(file_names_in(&dir), vec!["vault".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- 4b. What a `.ferrumvault` import takes --------------------------------
+
+    const IMPORT_KEY: [u8; 32] = [0x1du8; 32];
+    const IMPORT_PASSPHRASE: &str = "a passphrase for import checks";
+
+    /// A `.ferrumvault` export holding `entries` as they are given — which
+    /// this version's own export would not write, for some of them.
+    fn export_holding(entries: Vec<serde_json::Value>) -> Vec<u8> {
+        foreign_export(IMPORT_PASSPHRASE, &json!({ "schema": 1, "entries": entries }))
+    }
+
+    fn entry_json(account: &str, change: impl FnOnce(&mut serde_json::Value)) -> serde_json::Value {
+        let mut entry = live_entry_json(Uuid::new_v4(), account, "JBSWY3DPEHPK3PXP");
+        change(&mut entry);
+        entry
+    }
+
+    /// The live entries in the vault file at `path`, as they are on disk.
+    fn entries_on_disk(path: &Path, key: &[u8; 32]) -> Vec<vault::Entry> {
+        vault::open_vault(&std::fs::read(path).unwrap(), &crypto::VaultKey::from_bytes(*key)).unwrap().entries
+    }
+
+    #[test]
+    fn an_imported_ferrumvault_entry_must_be_one_a_code_can_come_from_and_the_rest_are_imported() {
+        // The review's file: Ferrum's own format, opened with the right
+        // passphrase, holding entries no link and no manual entry could
+        // have made. They used to be merged as they came.
+        let far_future = entry_json("future@example.com", |e| {
+            e["updated_at"] = json!(i64::MAX);
+            e["created_at"] = json!(i64::MIN);
+            e["sort"] = json!(i64::MIN);
+        });
+        let file = export_holding(vec![
+            entry_json("good@example.com", |_| {}),
+            entry_json("p0", |e| e["period"] = json!(0)),
+            entry_json("pmax", |e| e["period"] = json!(u64::MAX)),
+            entry_json("d0", |e| e["digits"] = json!(0)),
+            entry_json("dmax", |e| e["digits"] = json!(u32::MAX)),
+            entry_json("nb32", |e| e["secret"] = json!("!!! not a secret !!!")),
+            entry_json("empty", |e| e["secret"] = json!("")),
+            entry_json("hotp-no-counter", |e| {
+                e["type"] = json!("hotp");
+                e.as_object_mut().unwrap().remove("period");
+            }),
+            far_future,
+            entry_json("hotp-max@example.com", |e| {
+                e["type"] = json!("hotp");
+                e["counter"] = json!(u64::MAX);
+                e.as_object_mut().unwrap().remove("period");
+            }),
+            // No name of any kind: still an account (see `import::ferrumvault`).
+            entry_json("", |e| {
+                e.as_object_mut().unwrap().remove("issuer");
+            }),
+        ]);
+
+        let dir = unique_temp_dir("import-checks");
+        let path = dir.join(VAULT_FILE_NAME);
+        let handle = open_handle(&path, &IMPORT_KEY);
+        let before = now_unix();
+        let report = handle.import_ferrumvault(file, IMPORT_PASSPHRASE.to_string()).unwrap();
+        let after = now_unix();
+
+        // Seven left out, four taken — and the seven are counted.
+        assert_eq!(report, FfiMergeReport { added: 4, updated: 0, skipped: 7 });
+        let listed = handle.list_entries().unwrap();
+        let mut accounts: Vec<&str> = listed.iter().map(|e| e.account.as_str()).collect();
+        accounts.sort();
+        assert_eq!(accounts, vec!["", "future@example.com", "good@example.com", "hotp-max@example.com"]);
+
+        // Every account that was taken can do what an account is for.
+        for entry in &listed {
+            match entry.otp_type {
+                FfiOtpType::Totp => {
+                    assert_eq!(handle.current_code(entry.id.clone()).unwrap().code.len(), 6, "{}", entry.account);
+                    handle.next_code(entry.id.clone()).unwrap();
+                }
+                FfiOtpType::Hotp => {
+                    handle.generate_hotp_code(entry.id.clone()).unwrap();
+                }
+            }
+            handle.entry_otpauth_uri(entry.id.clone()).unwrap();
+        }
+
+        // A time later than the import was taken as the time of the
+        // import, and one before 1970 as 1970: nothing in the vault is
+        // dated in the future, on disk either.
+        let future = listed.iter().find(|e| e.account == "future@example.com").unwrap();
+        assert!((before..=after).contains(&future.updated_at), "{}", future.updated_at);
+        assert_eq!(future.created_at, 0);
+        for entry in entries_on_disk(&path, &IMPORT_KEY) {
+            assert!(entry.updated_at <= after && entry.created_at <= after && entry.created_at >= 0);
+        }
+        assert_eq!(handle.has_changed_since(after + 1), Ok(false), "nothing claims to have changed after now");
+
+        // What the vault now holds can be written out and read back in
+        // full by every way out: nothing was taken that an export chokes
+        // on, and nothing its own import would then refuse. (The account
+        // with no name is the exception for a plain link, which has to
+        // have one.)
+        let list = handle.export_otpauth_list().unwrap();
+        let read_back = import::parse_plain_otpauth_list(&list, 0).unwrap();
+        assert_eq!((read_back.entries.len(), read_back.bad_lines.len()), (3, 1));
+        let backup = handle.export_to_passphrase(IMPORT_PASSPHRASE.to_string()).unwrap();
+        let restored = open_handle(&dir.join("restored.ferrumvault"), &IMPORT_KEY);
+        assert_eq!(
+            restored.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap(),
+            FfiMergeReport { added: 4, updated: 0, skipped: 0 }
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_entry_dated_in_the_future_is_stored_as_changed_when_it_was_imported() {
+        // The same account, `id` and all, in the vault and in a file that
+        // dates its copy at the end of time. It replaces the one here — a
+        // file's entry that is the newer does — but what is stored is dated
+        // now: not a date nothing could ever be newer than. (What that
+        // buys, with times chosen rather than read from the clock:
+        // `import::ferrumvault`'s own tests.)
+        let dir = unique_temp_dir("import-future");
+        let path = dir.join(VAULT_FILE_NAME);
+        let id = Uuid::new_v4();
+        let mine = json!({ "schema": 1, "entries": [live_entry_json(id, "mine", "JBSWY3DPEHPK3PXP")] });
+        std::fs::write(&path, foreign_file(&IMPORT_KEY, vec![], &mine, &[])).unwrap();
+        let handle = open_handle(&path, &IMPORT_KEY);
+
+        let mut theirs = live_entry_json(id, "from the file", "KRSXG5CTMVRXEZLU");
+        theirs["updated_at"] = json!(i64::MAX);
+        let before = now_unix();
+        let report = handle.import_ferrumvault(export_holding(vec![theirs]), IMPORT_PASSPHRASE.to_string()).unwrap();
+        let after = now_unix();
+        assert_eq!(report, FfiMergeReport { added: 0, updated: 1, skipped: 0 });
+
+        let stored = &entries_on_disk(&path, &IMPORT_KEY)[0];
+        assert_eq!(stored.account, "from the file");
+        assert!((before..=after).contains(&stored.updated_at), "stored as changed at {}", stored.updated_at);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- Decision A: unknown fields on an import, capped at 64 KiB an account --
+
+    /// An entry carrying `size` bytes of unknown fields, as
+    /// `vault::unknown_fields_size` measures them.
+    fn entry_json_with_unknown_bytes(id: Uuid, account: &str, size: usize) -> serde_json::Value {
+        let mut entry = live_entry_json(id, account, "JBSWY3DPEHPK3PXP");
+        // `{"pad":"…"}` is 10 bytes around the padding.
+        entry["pad"] = json!("x".repeat(size - 10));
+        entry
+    }
+
+    #[test]
+    fn an_account_carrying_megabytes_of_unknown_data_is_skipped_and_the_vault_does_not_grow() {
+        // The review's case: one account in a backup file with five
+        // megabytes of fields this version does not know. Imported, it made
+        // the vault file that much longer, every later save rewrote it, and
+        // the next export was over the size a backup may be.
+        let dir = unique_temp_dir("import-bloat");
+        let path = dir.join(VAULT_FILE_NAME);
+        let handle = open_handle(&path, &IMPORT_KEY);
+        for i in 0..10 {
+            let mut draft = sample_draft();
+            draft.account = format!("user{i}@example.com");
+            handle.add_entry(draft).unwrap();
+        }
+        let size_before = std::fs::metadata(&path).unwrap().len();
+        let entries_before = entries_on_disk(&path, &IMPORT_KEY);
+
+        let hostile = export_holding(vec![entry_json_with_unknown_bytes(Uuid::new_v4(), "bloat", 5_000_000)]);
+        assert!(hostile.len() < vault::MAX_IMPORT_BYTES, "within what an import reads: {}", hostile.len());
+        let report = handle.import_ferrumvault(hostile, IMPORT_PASSPHRASE.to_string()).unwrap();
+
+        // Skipped, and counted: not imported, and not imported without its
+        // unknown fields either.
+        assert_eq!(report, FfiMergeReport { added: 0, updated: 0, skipped: 1 });
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), size_before, "the vault file grew");
+        assert_eq!(entries_on_disk(&path, &IMPORT_KEY), entries_before);
+        assert!(handle.list_entries().unwrap().iter().all(|e| e.account != "bloat"));
+
+        // The next export succeeds, is small, and restores all ten.
+        let backup = handle.export_to_passphrase(IMPORT_PASSPHRASE.to_string()).unwrap();
+        assert!(backup.len() < 64 * 1024, "{}", backup.len());
+        let restored = open_handle(&dir.join("restored.ferrumvault"), &IMPORT_KEY);
+        assert_eq!(
+            restored.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap(),
+            FfiMergeReport { added: 10, updated: 0, skipped: 0 }
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unknown_fields_up_to_the_cap_come_in_with_their_account_and_one_byte_more_keeps_the_account_out() {
+        let dir = unique_temp_dir("import-cap");
+        let path = dir.join(VAULT_FILE_NAME);
+        let handle = open_handle(&path, &IMPORT_KEY);
+
+        let (at, over) = (Uuid::new_v4(), Uuid::new_v4());
+        let file = export_holding(vec![
+            entry_json_with_unknown_bytes(at, "at the cap", 65_536),
+            entry_json_with_unknown_bytes(over, "over the cap", 65_537),
+            entry_json("plain@example.com", |e| e["later_field"] = json!({ "icon": "bank", "n": 42 })),
+        ]);
+        let report = handle.import_ferrumvault(file, IMPORT_PASSPHRASE.to_string()).unwrap();
+        assert_eq!(report, FfiMergeReport { added: 2, updated: 0, skipped: 1 });
+
+        // Taken with everything it carried — on disk, and after a relaunch
+        // and another save.
+        handle.add_entry(sample_draft()).unwrap();
+        drop(handle);
+        let handle = open_handle(&path, &IMPORT_KEY);
+        handle.set_favorite(at.to_string(), true).unwrap();
+        let on_disk = entries_on_disk(&path, &IMPORT_KEY);
+        let kept = on_disk.iter().find(|e| e.id == at).expect("the account at the cap was imported");
+        assert_eq!(vault::unknown_fields_size(&kept.ext), 65_536);
+        assert_eq!(kept.ext["pad"].as_str().unwrap().len(), 65_526);
+        let plain = on_disk.iter().find(|e| e.account == "plain@example.com").unwrap();
+        assert_eq!(plain.ext["later_field"], json!({ "icon": "bank", "n": 42 }));
+        assert!(on_disk.iter().all(|e| e.id != over));
+
+        // And it goes out again in a backup, which this version's own
+        // import takes whole: nothing that was let in is refused on the way
+        // back.
+        let backup = handle.export_to_passphrase(IMPORT_PASSPHRASE.to_string()).unwrap();
+        let restored = open_handle(&dir.join("restored.ferrumvault"), &IMPORT_KEY);
+        assert_eq!(
+            restored.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap(),
+            FfiMergeReport { added: 3, updated: 0, skipped: 0 }
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_entry_that_is_left_out_does_not_replace_restore_or_stand_in_for_anything() {
+        let dir = unique_temp_dir("import-skipped-is-inert");
+        let path = dir.join(VAULT_FILE_NAME);
+        let handle = open_handle(&path, &IMPORT_KEY);
+        let kept = handle.add_entry(sample_draft()).unwrap();
+        let deleted = handle.add_entry(another_draft()).unwrap();
+        handle.delete_entry(deleted.id.clone()).unwrap();
+        let (kept_id, deleted_id) = (Uuid::parse_str(&kept.id).unwrap(), Uuid::parse_str(&deleted.id).unwrap());
+
+        let on_disk = |path: &Path| {
+            vault::open_vault(&std::fs::read(path).unwrap(), &crypto::VaultKey::from_bytes(IMPORT_KEY)).unwrap()
+        };
+        let before = on_disk(&path);
+        assert_eq!((before.entries.len(), before.tombstones.len()), (1, 1));
+
+        // In the file, every one of them newer than anything here:
+        let newer = |mut entry: serde_json::Value| {
+            entry["updated_at"] = json!(now_unix() - 1);
+            entry
+        };
+        let twin_id = Uuid::new_v4();
+        let file = export_holding(vec![
+            // the id of an account that is live here, over the cap…
+            newer(entry_json_with_unknown_bytes(kept_id, "replaces the live one", 200_000)),
+            // …and again, with a digit count no code has;
+            newer({
+                let mut entry = live_entry_json(kept_id, "replaces the live one", "KRSXG5CTMVRXEZLU");
+                entry["digits"] = json!(0);
+                entry
+            }),
+            // the id of an account that was deleted here, over the cap;
+            newer(entry_json_with_unknown_bytes(deleted_id, "restores the deleted one", 200_000)),
+            // an over-the-cap account, and after it the same account
+            // (secret, issuer and name) within the cap, under another id.
+            newer(entry_json_with_unknown_bytes(Uuid::new_v4(), "twin@example.com", 200_000)),
+            newer(live_entry_json(twin_id, "twin@example.com", "JBSWY3DPEHPK3PXP")),
+        ]);
+        let report = handle.import_ferrumvault(file, IMPORT_PASSPHRASE.to_string()).unwrap();
+        assert_eq!(report, FfiMergeReport { added: 1, updated: 0, skipped: 4 });
+
+        let after = on_disk(&path);
+        // The live account is exactly as it was: not replaced, not hidden.
+        assert_eq!(after.entries.iter().find(|e| e.id == kept_id), before.entries.iter().find(|e| e.id == kept_id));
+        // The deleted one is still deleted: its marker is there, and it is
+        // not in the list.
+        assert_eq!(after.tombstones, before.tombstones);
+        assert!(after.entries.iter().all(|e| e.id != deleted_id));
+        // The account that could be imported was — the one before it,
+        // which was not, did not make it a duplicate.
+        assert_eq!(after.entries.len(), 2);
+        assert!(after.entries.iter().any(|e| e.id == twin_id && e.ext.is_empty()));
+
+        // The same file without the excess does what such a file does:
+        // replaces the live one and brings the deleted one back.
+        let file = export_holding(vec![
+            newer(live_entry_json(kept_id, "replaces the live one", "KRSXG5CTMVRXEZLU")),
+            newer(live_entry_json(deleted_id, "restores the deleted one", "MZXW6YTBOI")),
+        ]);
+        let report = handle.import_ferrumvault(file, IMPORT_PASSPHRASE.to_string()).unwrap();
+        assert_eq!(report, FfiMergeReport { added: 1, updated: 1, skipped: 0 });
+        let after = on_disk(&path);
+        assert!(after.tombstones.is_empty());
+        assert_eq!(after.entries.iter().find(|e| e.id == kept_id).unwrap().account, "replaces the live one");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_device_vault_with_an_account_over_the_cap_opens_and_saves_as_it_is_and_is_not_exported() {
+        // Only a later version of the app can have put more than 64 KiB of
+        // unknown fields on an account in the on-device vault. This version
+        // does not second-guess that file: it opens, shows codes, saves —
+        // and keeps every byte. What it will not do is write a backup that
+        // its own import would bring back one account short.
+        let dir = unique_temp_dir("device-over-cap");
+        let path = dir.join(VAULT_FILE_NAME);
+        let id = Uuid::new_v4();
+        let payload = json!({ "schema": 1, "entries": [
+            entry_json_with_unknown_bytes(id, "from a later version", 70_000),
+            live_entry_json(Uuid::new_v4(), "ordinary@example.com", "KRSXG5CTMVRXEZLU"),
+        ] });
+        std::fs::write(&path, foreign_file(&IMPORT_KEY, vec![], &payload, &[])).unwrap();
+
+        let handle = open_handle(&path, &IMPORT_KEY);
+        assert_eq!(handle.list_entries().unwrap().len(), 2);
+        handle.current_code(id.to_string()).unwrap();
+        handle.set_favorite(id.to_string(), true).unwrap();
+        let kept = entries_on_disk(&path, &IMPORT_KEY);
+        assert_eq!(vault::unknown_fields_size(&kept.iter().find(|e| e.id == id).unwrap().ext), 70_000);
+
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(
+            handle.export_to_passphrase(IMPORT_PASSPHRASE.to_string()),
+            Err(FfiVaultError::Malformed(vault::EXPORT_ENTRY_UNKNOWN_FIELDS_TOO_LARGE.to_string()))
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        // Without that account the vault is exported as usual.
+        handle.delete_entry(id.to_string()).unwrap();
+        assert!(handle.export_to_passphrase(IMPORT_PASSPHRASE.to_string()).is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- Decision B: a payload schema other than 1 is refused ------------------
+
+    #[test]
+    fn a_device_vault_of_another_payload_schema_is_refused_as_made_by_a_newer_version_and_left_as_it_is() {
+        // The review's case: a device payload that said `schema: 7`, opened
+        // and saved by this version, said `schema: 1` afterwards — a later
+        // version's vault relabelled as this one's.
+        let cases: Vec<(serde_json::Value, u32)> = vec![
+            (json!({ "schema": 7, "entries": [] }), 7),
+            (json!({ "schema": 2, "entries": [live_entry_json(Uuid::new_v4(), "a", "JBSWY3DPEHPK3PXP")], "later": true }), 2),
+            (json!({ "schema": 0, "entries": [] }), 0),
+            (json!({ "schema": 4_000_000_000u64, "entries": [] }), 100_000),
+            // Not there, or not a whole number: refused the same way.
+            (json!({ "entries": [] }), 0),
+            (json!({ "schema": "1", "entries": [] }), 0),
+            (json!({ "schema": 1.5, "entries": [] }), 0),
+            (json!({ "schema": null, "entries": [] }), 0),
+        ];
+        for (payload, reported) in cases {
+            let dir = unique_temp_dir("schema-device");
+            let path = dir.join(VAULT_FILE_NAME);
+            let file = foreign_file(&IMPORT_KEY, vec![], &payload, &[]);
+            std::fs::write(&path, &file).unwrap();
+
+            let error = VaultHandle::new(path.to_string_lossy().to_string(), IMPORT_KEY.to_vec())
+                .err()
+                .unwrap_or_else(|| panic!("{payload} must not open"));
+            // "Made by a newer version of Ferrum" — the same thing an
+            // unknown file `version` is. Above all not `Tampered`, which is
+            // what leads both shells to offer to erase the vault.
+            assert_eq!(error, FfiVaultError::UnsupportedVersion(reported), "{payload}");
+            assert_ne!(error, FfiVaultError::Tampered);
+
+            // No handle, so nothing can save over it: the file is byte for
+            // byte what it was, alone in its directory.
+            assert_eq!(std::fs::read(&path).unwrap(), file, "{payload}");
+            assert_eq!(file_names_in(&dir), vec![VAULT_FILE_NAME.to_string()]);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        // The words, for a log or a test — the shells show their own.
+        assert_eq!(
+            FfiVaultError::UnsupportedVersion(7).to_string(),
+            "unsupported vault version or payload schema: 7 (this build only reads the current ones)"
+        );
+    }
+
+    #[test]
+    fn a_backup_of_another_payload_schema_is_refused_and_nothing_of_it_is_imported() {
+        let vault = LockTestVault::new("schema-import");
+        let entry = live_entry_json(Uuid::new_v4(), "from-a-later-version@example.com", "KRSXG5CTMVRXEZLU");
+        for (payload, reported) in [
+            (json!({ "schema": 7, "entries": [entry.clone()], "later": true }), 7),
+            (json!({ "entries": [entry.clone()] }), 0),
+        ] {
+            let file = foreign_export(IMPORT_PASSPHRASE, &payload);
+            assert_eq!(
+                vault.handle.import_ferrumvault(file, IMPORT_PASSPHRASE.to_string()),
+                Err(FfiVaultError::UnsupportedVersion(reported))
+            );
+            vault.assert_file_untouched("an import of another schema");
+            assert_eq!(vault.handle.list_entries().unwrap().len(), 2);
+        }
+        // The same file saying `schema: 1` is imported.
+        let file = foreign_export(IMPORT_PASSPHRASE, &json!({ "schema": 1, "entries": [entry] }));
+        assert_eq!(
+            vault.handle.import_ferrumvault(file, IMPORT_PASSPHRASE.to_string()),
+            Ok(FfiMergeReport { added: 1, updated: 0, skipped: 0 })
+        );
+    }
+
+    #[test]
+    fn every_save_this_handle_makes_says_schema_one() {
+        let dir = unique_temp_dir("schema-written");
+        let path = dir.join(VAULT_FILE_NAME);
+        let handle = open_handle(&path, &IMPORT_KEY);
+        handle.add_entry(sample_draft()).unwrap();
+        assert_eq!(payload_of(&std::fs::read(&path).unwrap(), &IMPORT_KEY)["schema"], json!(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- 6. An id that means two things in the device file ---------------------
+
+    #[test]
+    fn a_device_file_with_an_id_both_live_and_deleted_opens_into_one_state_and_stays_in_it() {
+        // The review's case: the same id as a live entry and as a
+        // tombstone. It opened, listed the entry, and carried both through
+        // every save; deleting and restoring left the contradiction in
+        // place.
+        let dir = unique_temp_dir("id-twice");
+        let path = dir.join(VAULT_FILE_NAME);
+        let id = Uuid::new_v4();
+        let payload = json!({ "schema": 1, "entries": [
+            live_entry_json(id, "alice@example.com", "JBSWY3DPEHPK3PXP"),
+            { "id": id, "deleted_at": 1_800_000_000 },
+        ] });
+        std::fs::write(&path, foreign_file(&IMPORT_KEY, vec![], &payload, &[])).unwrap();
+        let on_disk = |path: &Path| {
+            let contents =
+                vault::open_vault(&std::fs::read(path).unwrap(), &crypto::VaultKey::from_bytes(IMPORT_KEY)).unwrap();
+            (contents.entries.len(), contents.tombstones.len())
+        };
+
+        // Opened: the account is there — nothing that can show a code is
+        // thrown away on the word of a marker — and it is not also deleted.
+        let handle = open_handle(&path, &IMPORT_KEY);
+        assert_eq!(handle.list_entries().unwrap().len(), 1);
+        handle.current_code(id.to_string()).unwrap();
+        let backup = handle.export_to_passphrase(IMPORT_PASSPHRASE.to_string()).unwrap();
+
+        // The first save writes the one state.
+        handle.set_favorite(id.to_string(), true).unwrap();
+        let payload = payload_of(&std::fs::read(&path).unwrap(), &IMPORT_KEY);
+        assert_eq!(payload["entries"].as_array().unwrap().len(), 1, "{payload}");
+        assert_eq!(on_disk(&path), (1, 0));
+
+        // Deleted: gone, with one marker. Restored from the backup: back,
+        // with none.
+        handle.delete_entry(id.to_string()).unwrap();
+        assert_eq!(on_disk(&path), (0, 1));
+        assert_eq!(
+            handle.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap(),
+            FfiMergeReport { added: 1, updated: 0, skipped: 0 }
+        );
+        assert_eq!(on_disk(&path), (1, 0));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -52,7 +52,17 @@ whole entry with `deleted_at` set) still opens, as its `id` and `deleted_at` onl
 }
 ```
 
-- The payload decrypts to one JSON document: `{ "schema": 1, "entries": [...] }`.
+- The payload decrypts to one JSON document: `{ "schema": 1, "entries": [...] }`. **`schema` is
+  checked like `version`** (owner's decision of 2026-12-11, `FORMAT.md` §3): the reader accepts the
+  JSON integer `1` and nothing else — another number, `1.0`, `"1"`, `null` or no `schema` at all is
+  refused (`VaultError::UnsupportedSchema`) on every open path: the device vault, an import, and
+  the read-backs. A refused payload is never rewritten, so it is never relabelled `schema: 1`.
+  Across the FFI it is `FfiVaultError::UnsupportedVersion` ("made by a newer version of Ferrum") —
+  never `Tampered`, which is what leads the shells to offer to erase the vault.
+- An `id` appears once in a file this version writes. The **device** reader settles a file where
+  one does not (`FORMAT.md` §3b) instead of refusing it or carrying the contradiction: live beats
+  deleted, the same account twice is one account, two different accounts under one `id` are both
+  kept (one re-identified, deterministically), two tombstones are one.
 - At rest on-device, `slots` is empty — the vault key's only stored form is the shell's own copy,
   wrapped under a hardware-bound key in the platform key store (a platform blob, not part of this
   format).
@@ -69,12 +79,17 @@ whole entry with `deleted_at` set) still opens, as its `id` and `deleted_at` onl
 - Argon2id: 64 MiB, 3 passes, 4 lanes (RFC 9106 memory-constrained profile) is what the writer
   uses. The parameters are stored in the file so they can rise later without breaking old files; a
   reader uses what the slot records, up to a ceiling of 256 MiB, 10 passes and 16 lanes, and refuses
-  a slot above that (or with a zero) before deriving anything.
+  a slot above that, or with a zero, or with less than 8 KiB of memory per lane (`m_kib` < 8 × `p`:
+  Argon2id is not defined there), before deriving anything.
 - An import is bounded (reader limits of 2026-12-11, `FORMAT.md` §10): a `.ferrumvault` file — and
   any third-party file — is at most 8 MiB and yields at most 5,000 accounts (live entries;
   tombstones are not counted). The on-device vault is not subject to either limit; it is never
   refused for its size. The export writer refuses to produce a file over either limit, so a backup
   this version writes is one it can read back.
+- What is written is read back first (`FORMAT.md` §5b). A save opens what it sealed and compares
+  every field of every entry, the tombstones and everything carried, before it replaces the file.
+  An export opens the file it made through its own passphrase slot and compares it with the vault
+  before returning it; a failure is an error, never a file.
 - Every write uses a fresh nonce; every export uses a fresh salt.
 - Readers reject an unknown top-level `version`. Unknown fields anywhere else are preserved, not
   dropped — this is what makes I9 ([[invariant-gates]]) possible. "Anywhere else" is four levels:
@@ -85,7 +100,8 @@ whole entry with `deleted_at` set) still opens, as its `id` and `deleted_at` onl
   - unknown **top-level** fields are *not authenticated* (they sit outside the frozen AEAD header
     and outside the payload) — never rely on one;
   - an **export** takes the entries and the payload-level unknown fields, not the device file's
-    slots or top-level fields; an **import** takes entries only;
+    slots or top-level fields; an **import** takes entries only, each with its own unknown fields
+    **up to 64 KiB** of them (see the merge rules below);
   - nothing carried may use a name this version writes itself, at any level — the seal path strips
     such keys (that collision is what once made vaults unopenable).
 
@@ -106,6 +122,25 @@ An import adds and restores; it **never deletes or hides** a live entry (decided
    they're new to this merge graph.
 5. Report counts of added / updated / skipped back to the caller — every import flow (FR-IM-1
    through FR-IM-5) needs this for its result screen. A restored entry counts as added.
+
+Before the merge, the live entries of an imported **`.ferrumvault`** file are checked
+(`import::check_ferrumvault_entries`; `FORMAT.md` §6 rules 6 and 7, both of 2026-12-11). The
+on-device vault is never checked this way.
+
+6. An entry must be one a code can come from: a Base32 `secret` of at least one byte, `digits` 6–8,
+   a TOTP `period` (if given) of 15–300 seconds, a `counter` on an HOTP entry. Names are **not**
+   checked — a vault can hold an account with a blank name, and its own backup must bring it back.
+   `created_at`/`updated_at` are clamped into 0…time-of-import and the entry is taken: a future
+   `updated_at` would otherwise win every later merge against its `id`.
+7. An entry's unknown fields are kept only up to **64 KiB** (owner's decision). Size = bytes of
+   the unknown members as one compact JSON object, **every number counted as 24 bytes** so that any
+   implementation gets the same answer (`vault::unknown_fields_size`; exact rules in `FORMAT.md`).
+   Over the cap the entry is **skipped**, never imported with the fields dropped.
+
+An entry that fails 6 or 7 takes no part in the merge: it replaces nothing, restores nothing, is no
+one's duplicate, and is reported as skipped (position, sanitised name, fixed reason). The writer
+keeps its side: a vault with an entry over the cap — only a later version can have written one —
+is not exported, since this version's import would bring the backup back one account short.
 
 ## Mapping to other formats
 

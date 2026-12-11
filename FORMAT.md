@@ -13,7 +13,7 @@ change to this format after this sprint needs an explicit, deliberate
 decision — see the PRD's invariant I9 ("old files stay readable") and risk R8
 ("the vault format is frozen with a mistake in it").
 
-**Recorded decisions since the freeze.** Five, all dated 2026-12-11.
+**Recorded decisions since the freeze.** Nine, all dated 2026-12-11.
 (1) An export's payload is encrypted under a random key generated for that
 export, and its `passphrase` slot wraps that key — no longer the on-device
 vault key. This is a writer-side change only: the file's shape, every field
@@ -28,9 +28,16 @@ what an export and an import do with them is written down. (4) A deleted
 entry leaves only its `id` and the time of the delete (a *tombstone*), not
 its secret or anything else; importing a backup that still has the entry
 restores it; an import never deletes. (5) An export passphrase is normalised
-to Unicode NFC before the key is derived from it. §10 holds the full record
-of all five; the format is still frozen, and nothing has been released
-under it yet.
+to Unicode NFC before the key is derived from it. (6) A payload whose
+`schema` is not `1` is refused, like a file whose `version` is not `1` — it
+used to be read unchecked. (7) An imported entry keeps its unknown fields,
+up to 64 KiB of them; an entry with more is skipped. (8) An imported entry
+is checked before it is merged: one no code could come from is skipped, and
+a date later than the import is taken as the time of the import. (9) What
+the third review of the code found unwritten: Argon2id's own lower bound on
+memory, the read-back of an export, and what the on-device reader does with
+an `id` that appears more than once. §10 holds the full record of all nine;
+the format is still frozen, and nothing has been released under it yet.
 
 ## 1. Scope: one format, three jobs
 
@@ -127,13 +134,44 @@ document:
 
 `schema` is the payload document's own version number, independent of the
 outer file's `version` — this lets the entry list's shape evolve across
-releases without forcing a bump of the whole file format. This version writes
-and reads `schema: 1` only. (Unlike the outer file's `version`, an unknown
-payload `schema` is not currently rejected by this version's reader — there's
-only one schema that has ever existed. A later version introducing `schema:
-2` must decide, at that point, whether to also bump the outer `version` or to
-handle multiple payload schemas under one file version; this is explicitly
-left open rather than guessed at now.)
+releases without forcing a bump of the whole file format. This version
+writes `schema: 1`, always, and **reads `schema: 1` only**:
+
+- A payload is read only if its `schema` member is the JSON integer `1`.
+- Any other value is refused: another integer, a number that is not written
+  as an integer (`1.0`, `1.5`, `1e0`), a negative number, a string (`"1"`),
+  `true`, `null`, an array or an object. So is a payload with **no**
+  `schema` member. (A payload that is not a JSON object, or that has two
+  `schema` members, is malformed — `VaultError::Malformed` — like any other
+  payload that is not one.)
+- The refusal is `VaultError::UnsupportedSchema(n)`, where `n` is the
+  integer the payload gave if it gave a non-negative one (reported as
+  100,000 if it is that or more), and 0 otherwise. It is the payload-level
+  counterpart of `VaultError::UnsupportedVersion` (§7) and means the same
+  to the person holding the phone: *this was made by a newer version of
+  Ferrum*. It is never reported as a failure to authenticate — the payload
+  did authenticate; this version simply must not guess at what is in it.
+- The check is made on the decrypted payload **before anything else in it
+  is read**, on every path that opens a file: the on-device vault
+  (`vault::open_vault`), an import (`vault::open_vault_with_passphrase`),
+  and the two read-backs of what has just been sealed (a save's, and an
+  export's — §5b).
+- A payload that is refused is **never rewritten**. Nothing is returned
+  from it, so nothing can be saved from it: the on-device file stays byte
+  for byte as it was, and an import of such a file changes nothing. In
+  particular a payload of another schema is never saved again as
+  `schema: 1`.
+
+This is the owner's decision of 2026-12-11 (§10), and it replaces what this
+section said until then — that an unknown `schema` was "not currently
+rejected by this version's reader". Every file this code base has ever
+written says `schema: 1` (§10 says how that was checked), so the rule
+refuses no file that exists.
+
+What is still left open, deliberately: a later version introducing
+`schema: 2` must decide, at that point, whether to also bump the outer
+`version` or to handle more than one payload schema under one file version.
+What is settled is what *this* version does when it meets such a payload.
 
 Unrecognized keys on the payload document itself (not inside `entries`) are
 preserved when the vault is opened and saved again, like the top-level
@@ -218,6 +256,35 @@ BTreeMap<String, serde_json::Value>` via `#[serde(flatten)]`.
 `core::vault::Tombstone` is the two-field marker.
 `vault::VaultContents::purge_expired_tombstones` applies the 90 days; the
 `ffi` crate, which has the clock, calls it when it opens a vault.
+
+### 3b. An `id` appears once
+
+Every element of `entries` has an `id`, and in a file this version writes
+each `id` appears exactly once: on one live entry, or on one tombstone.
+Every operation on an entry is by `id`, so a payload in which one `id`
+means two things is a contradiction the vault would otherwise carry through
+every save (a delete used to leave two tombstones for such an entry; a
+restore left one of them beside the entry it had just restored).
+
+A reader of the **on-device vault** (`vault::open_vault`) does not refuse
+such a file — it is the user's only copy — and does not carry the
+contradiction either. It settles it, the same way every time, without
+dropping anything that could show a code:
+
+| In the payload | Read as |
+| --- | --- |
+| the same `id` on two live entries with the **same `secret`** | one account: the entry with the later `updated_at` is kept (the first, if they are equal), in the first one's position |
+| the same `id` on two live entries with **different `secret`s** | two accounts: both are kept, and the later one in the file is given another `id` — the first of `id ⊕ 1`, `id ⊕ 2`, … (the number XORed into the last four bytes of the `id`, big-endian) that is not the `id` of a live entry already read |
+| the same `id` on a live entry and on a tombstone | live; the tombstone is dropped |
+| the same `id` on two tombstones | one tombstone, with the later `deleted_at`, in the first one's position |
+
+Nothing here is random, so the same file always opens as the same vault,
+and the first save writes the settled state. An **imported** file is not
+settled: its tombstones are ignored anyway, and its live entries are merged
+one at a time by the rules of §6, which leave each `id` live at most once.
+
+Chosen while the review of 2026-12-11 was being implemented; recorded in
+§10, and the owner's to revise.
 
 ## 4. Slots
 
@@ -353,7 +420,7 @@ slot object generically (`type` plus a map of everything else) so that:
 | --- | --- |
 | AEAD cipher | XChaCha20-Poly1305 (the extended-nonce variant of RFC 8439/ChaCha20-Poly1305; no authoritative RFC number exists for the "X" extension itself, but it has "rough consensus and running code" per libsodium, WireGuard, and multiple interoperable implementations — see the `chacha20poly1305` crate's own documentation). |
 | Nonce length | 24 bytes, generated fresh (OS CSPRNG) for every seal of the payload. Nonce reuse under the same key is never acceptable and this crate never does it — every write gets its own `rand_core::OsRng`-sourced nonce. |
-| Key derivation (passphrase slots only) | Argon2id, RFC 9106's memory-constrained profile: 64 MiB (`m_kib = 65536`), 3 passes (`t = 3`), 4 lanes (`p = 4`), 32-byte output, over the passphrase's NFC form (§4a). These are the only parameters this version's *writer* ever uses. A *reader* uses the `m_kib`/`t`/`p` recorded in the slot being unwrapped — so a future release can raise these parameters without invalidating files sealed under today's values — **up to a ceiling of 256 MiB (`m_kib` ≤ 262144), 10 passes (`t` ≤ 10) and 16 lanes (`p` ≤ 16)**. A slot with any of the three above its ceiling, or zero, is refused (`VaultError::Kdf`, not `WrongPassphrase`) before any memory is allocated or any pass is run: these parameters are read from the file before anything in it has been authenticated (the key they derive is what authenticates the rest), so they cannot be allowed to ask for unbounded work. Decided 2026-12-11; see §10. |
+| Key derivation (passphrase slots only) | Argon2id, RFC 9106's memory-constrained profile: 64 MiB (`m_kib = 65536`), 3 passes (`t = 3`), 4 lanes (`p = 4`), 32-byte output, over the passphrase's NFC form (§4a). These are the only parameters this version's *writer* ever uses. A *reader* uses the `m_kib`/`t`/`p` recorded in the slot being unwrapped — so a future release can raise these parameters without invalidating files sealed under today's values — **up to a ceiling of 256 MiB (`m_kib` ≤ 262144), 10 passes (`t` ≤ 10) and 16 lanes (`p` ≤ 16), and never below what Argon2id is defined for: none of the three zero, and `m_kib` ≥ 8 × `p` (RFC 9106 §3.1 — at least 8 KiB of memory per lane)**. A slot with any of the three above its ceiling, or zero, or with `m_kib` < 8 × `p`, is refused (`VaultError::Kdf`, not `WrongPassphrase`) before any memory is allocated or any pass is run: these parameters are read from the file before anything in it has been authenticated (the key they derive is what authenticates the rest), so they cannot be allowed to ask for unbounded work. Decided 2026-12-11; see §10. |
 | Vault key (the on-device file's payload key) | 256 bits (32 bytes) of OS CSPRNG output, generated once per vault **by the shell** (not by this crate) and never derived from anything else. The shell stores it only as a copy wrapped under a hardware-bound key (a Secure Enclave key on iOS, an Android Keystore key on Android) — that wrapped copy is a platform-specific blob outside this format — and hands the raw key to this crate for each on-device seal/open. It is never written into a vault-format file: not the on-device file (which has no slots) and, since 2026-12-11, not an export either (§10). |
 | Export key (an export's payload key) | 256 bits (32 bytes), generated from the OS CSPRNG (`crypto::VaultKey::generate`) **fresh for every export** (by `vault::ExportKey::derive`, the only way an export's key is made, which `vault::seal_vault_for_export` calls), and wiped as soon as that export is sealed. The export's payload is encrypted under it, and the export's one `passphrase` slot wraps it under a passphrase-derived key (§4a). It is unrelated to the on-device vault key and to every other export's key, so two exports of the same vault share no key, and recovering one export's key opens only that export. The passphrase never becomes the payload key itself. |
 | Salt (passphrase slots only) | 16 bytes, generated fresh (OS CSPRNG) for every export. Never reused across exports, even of the same vault. |
@@ -402,6 +469,32 @@ this AAD is constructed, in any later release, would make every
 previously-sealed file fail to open, which is exactly the kind of break I9
 exists to prevent. If this ever needs to change, it needs a version bump and
 an explicit migration path, not a quiet refactor.
+
+### 5b. What is written is read back first
+
+Neither writer hands over bytes it has not opened again.
+
+- **A save of the on-device vault** (the `ffi` crate's `VaultHandle`) opens
+  the bytes it has just sealed with the vault key and compares what comes
+  out with what it meant to write: the live entries — every field of every
+  one, unknown fields included, in the same order — the tombstones, and
+  everything carried for a later version (§7). Only then does it replace
+  the file (written beside it, flushed to stable storage, renamed over it).
+  If anything differs, nothing is written and the file is as it was.
+- **An export** (`vault::ExportKey::seal`) opens the file it has just
+  sealed *as the person restoring it will*: it unwraps the file's own
+  `passphrase` slot with the passphrase-derived key, decrypts the payload
+  with the key that comes out, and compares the result with the vault it
+  was made from — the same `vault_id`, exactly the live entries meant, no
+  tombstones, the payload-level unknown fields, exactly one slot and no
+  unknown top-level field. A failure is an error
+  (`VaultError::Malformed`, with a fixed text) and **never a file**: a
+  backup that cannot be restored is worse than no backup, because it is
+  believed.
+
+Both read-backs are subject to §3's check on `schema` like any other open.
+They add no key derivation: the export's uses the passphrase-derived key it
+already has.
 
 ## 6. Merge rules on import
 
@@ -458,15 +551,92 @@ An incoming entry none of rules 1–3 applies to is added.
 **Nothing but entries is imported.** The vault's `vault_id` and everything
 it carries for a later version (§7) come out of a merge exactly as they went
 in. Of the imported file, only the live entries are used — each with its own
-unknown fields; its top-level fields, its slots, its payload-level fields
-and its tombstones are not brought into the vault.
+unknown fields, within rule 7; its top-level fields, its slots, its
+payload-level fields and its tombstones are not brought into the vault.
+
+Two more rules apply to the live entries of an imported **`.ferrumvault`
+file** *before* they are given to `merge_entries`
+(`import::check_ferrumvault_entries`; both decided 2026-12-11, §10). That a
+file decrypts says that whoever imports it knows its passphrase, not that
+this app wrote what is in it.
+
+6. **An entry must be one a code can come from.** An entry is taken only if
+   all of these hold — the rules a link or a manually typed entry must pass
+   to become an account, and that every third-party importer already
+   applies:
+   - its `secret` is Base32 that decodes to at least one byte (spaces,
+     lower case and missing padding allowed);
+   - its `digits` is 6, 7 or 8;
+   - if its `type` is `totp` and it has a `period`, the period is from 15
+     to 300 seconds;
+   - if its `type` is `hotp`, it has a `counter`.
+
+   Its `issuer`, `account` and `note` are not checked: a vault can hold an
+   account with a blank name (it works, and can be renamed), and a backup
+   of that vault must bring it back.
+
+   **Dates.** `created_at` and `updated_at` are brought into the range from
+   0 to the time of the import — a value later than the import becomes the
+   time of the import, a negative one becomes 0 — and the entry is taken.
+   A date is never a reason to skip an entry. Without this, an entry dated
+   in the future would win rule 1 against everything edited before that
+   date, on this import and on every later one; dated 2⁶³−1, for ever.
+   Stored as changed at the moment it was imported, it wins the import it
+   arrives in and nothing after it. (What this does not prevent: the same
+   file imported again wins again. A file someone chooses to import is one
+   whose accounts they are asking for.)
+7. **An entry may carry at most 64 KiB of unknown fields.** The unknown
+   fields of a live entry are taken with it (§7) if their *size* is at most
+   65,536 bytes. An entry over that is **skipped** — never imported with
+   its unknown fields dropped, which would lose them without saying so.
+
+   The **size** of an entry's unknown fields is the number of bytes in
+   their compact JSON form, with one departure that makes it the same in
+   every implementation — every number counts as 24 bytes. Exactly: the
+   unknown members of the entry, as one JSON object, where
+   - an object is `{`, its members separated by `,`, and `}`; a member is
+     its name (a string), `:`, and its value; an array is `[`, its elements
+     separated by `,`, and `]`; there is no whitespace;
+   - a string is two quotation marks around its characters, in which `"`
+     and `\` count 2 bytes each, U+0008, U+0009, U+000A, U+000C and U+000D
+     count 2 each (`\b` `\t` `\n` `\f` `\r`), any other character below
+     U+0020 counts 6 (`\u00XX`), and every other character counts the bytes
+     of its UTF-8 encoding (`/` and characters above U+007F are not
+     escaped);
+   - `true` and `null` count 4, `false` counts 5;
+   - **a number counts 24**, whatever its value.
+
+   An entry with no unknown fields has size 2 (`{}`). The order of the
+   members does not matter. A number has a fixed size because writers
+   differ in how they spell one (`100`, `100.0`, `1e2`) and the spelling is
+   not preserved (§7); 24 is the longest spelling this implementation
+   produces, so the size is never less than what the fields add to a file.
+   It is measured on the entry as it is in the imported file, before
+   anything is merged (`vault::unknown_fields_size`).
+
+An entry that fails rule 6 or rule 7 is **left out of the merge
+altogether**: it does not replace the live entry with its `id` (rule 1),
+does not bring a deleted entry back (rule 3), and is not what a duplicate
+is measured against (rule 2). Whatever the vault holds under that `id`
+stays exactly as it was. It is reported as skipped — by its position among
+the file's live entries (counting from 1), its name, and what was wrong
+with it — and the rest of the file is imported.
+
+Neither rule applies to the on-device vault, which is never second-guessed
+(§10). The writer keeps its side of rule 7: a vault in which some entry
+carries more than 64 KiB of unknown fields — which only a later version of
+the app can have written — is not exported (`VaultError::Malformed`, before
+any key is derived), because this version's own import would bring that
+backup back one account short.
 
 ## 7. Versioning and forward compatibility
 
-- **An unknown top-level `version` is rejected outright.** This version's
+- **An unknown top-level `version` is rejected outright, and so is an
+  unknown payload `schema` (§3).** This version's
   reader (`vault::open_vault`/`vault::open_vault_with_passphrase`) returns
-  `VaultError::UnsupportedVersion` for any `version` other than `1`, rather
-  than attempting to guess at a different layout. A version bump is reserved
+  `VaultError::UnsupportedVersion` for any `version` other than `1`, and
+  `VaultError::UnsupportedSchema` for any payload `schema` other than `1`,
+  rather than attempting to guess at a different layout. A version bump is reserved
   for a change that this document's reader genuinely cannot handle safely
   (e.g., a payload document shape change that isn't just an additional
   field).
@@ -487,7 +657,7 @@ and its tombstones are not brought into the vault.
   | top-level field (§2) | written back | **no** (§5a) | not written | not taken |
   | slot of an unknown type, or unknown field in a known slot (§4b) | written back; never used | yes (header) | not written — an export has only its own `passphrase` slot | not taken |
   | payload-level field (§3) | written back | yes (payload) | written | not taken |
-  | field on a live entry (§3a) | written back | yes (payload) | written, with the entry | taken, with the entry |
+  | field on a live entry (§3a) | written back | yes (payload) | written, with the entry — unless they exceed 64 KiB on some entry, in which case the vault is not exported (§6) | taken, with the entry, if they are at most 64 KiB; otherwise the entry is skipped (§6 rule 7) |
 
   Three things bound this rule:
 
@@ -514,8 +684,8 @@ and its tombstones are not brought into the vault.
   the tombstones, and a `vault::Carried` with the other three levels — and
   `vault::seal_vault` writes one back. The `ffi` crate's `VaultHandle` holds
   the `VaultContents` from open to save and, before it replaces the file,
-  reads back what it sealed and refuses to write unless the carried fields
-  are exactly what it meant to write.
+  reads back what it sealed and refuses to write unless the entries and the
+  carried fields are exactly what it meant to write (§5b).
 - **New slot types are additive and do not require a version bump** (see
   §4b) — only a payload or header shape change that an old reader cannot
   safely skip over requires bumping `version`.
@@ -624,7 +794,9 @@ down here so that a change to this document is never a silent edit.
   1. **Size.** The file is at most **8 MiB** (8,388,608 bytes). Checked
      before the file is parsed. Over it: `VaultError::Malformed`.
   2. **Argon2id parameters.** `m_kib` is at most **262144** (256 MiB) and
-     `t` at most **10**; `p` is at most **16**; none of the three is zero.
+     `t` at most **10**; `p` is at most **16**; none of the three is zero;
+     and `m_kib` is at least 8 × `p` *(this last made explicit later the
+     same day — see the entry on what the third review found, below)*.
      Checked before any memory is allocated or any pass is run
      (`crypto::Argon2Params::check_limits`, called by `crypto::derive_key`).
      Outside them: `VaultError::Kdf` — deliberately not `WrongPassphrase`,
@@ -652,9 +824,14 @@ down here so that a change to this document is never a silent edit.
   format's writer has produced with those parameters opens as before; the
   golden export fixture
   (`core/vault/tests/fixtures/s5_export_sample.ferrumvault`) is unchanged.
-  There is still no *floor*: a slot recording weaker parameters than §5's
-  is opened, as before — weak parameters are a weakness of the file's
-  writer, not a way to exhaust its reader.
+  There is still no *floor* of strength: a slot recording weaker
+  parameters than §5's is opened, as before — weak parameters are a weakness
+  of the file's writer, not a way to exhaust its reader. *(Corrected later
+  the same day: "no floor" was never quite true. Argon2id itself is not
+  defined below 8 KiB of memory per lane, and a slot with `m_kib` < 8 × `p`
+  has always been refused — but by the Argon2id implementation, after this
+  check had passed it, and under a different message. It is now part of
+  this check. See the entry on what the third review found.)*
 - **The on-device file is not subject to the size or entry limits.** It has
   no passphrase slot, so the Argon2id ceiling never applies to it, and
   `vault::open_vault` does not check its size or count its entries: the
@@ -726,6 +903,10 @@ down here so that a change to this document is never a silent edit.
   header authentication, and the payload's `schema` handling — still read
   without being checked and always written as `1`, exactly as §3 leaves it.
   A file with nothing unknown in it is read and written as before.
+  *(Superseded later the same day, as far as `schema` goes: it is still
+  always written as `1`, and is no longer read without being checked — see
+  "a payload `schema` other than 1 is refused" below. The sentence is left
+  as it was written.)*
 
 ### 2026-12-11 — a deleted entry leaves only its id and the time; an import restores, and never deletes
 
@@ -832,3 +1013,170 @@ down here so that a change to this document is never a silent edit.
   non-NFC form would no longer open with that same typing; pre-release
   files are disposable (§7).
 - **Known gap.** The Unicode-version dependence described in §4a.
+
+### 2026-12-11 — a payload `schema` other than 1 is refused
+
+- **Before.** §3 said: "Unlike the outer file's `version`, an unknown
+  payload `schema` is not currently rejected by this version's reader —
+  there's only one schema that has ever existed." The reader did require a
+  `schema` member that was a non-negative integer fitting in 32 bits (a
+  payload without one, or with `"1"`, was malformed), and then ignored its
+  value; the writer always wrote `1`. So a payload that said `schema: 7` — a later
+  version's vault, whatever that version means by it — was read as if it
+  were this version's, and **the first save relabelled it `schema: 1`**
+  (reproduced in the third review of the code, 2026-12-11, on the on-device
+  path: one `add_entry`, and the file said `1`).
+- **Decided (owner).** An unknown payload `schema` is refused, like an
+  unknown `version`. The reader accepts `schema` = 1 only; any other value,
+  a missing `schema` and a `schema` that is not a JSON integer are refused
+  on every open path — the on-device vault, a `.ferrumvault` import, and
+  the read-backs — and a refused payload is never rewritten as `1`.
+- **Now.** §3 states the rule. The refusal is its own error,
+  `VaultError::UnsupportedSchema`, the counterpart of
+  `VaultError::UnsupportedVersion`; across the `ffi` boundary both are
+  `FfiVaultError::UnsupportedVersion`, which both shells show as "made by a
+  newer version of Ferrum". It is never the authentication failure
+  (`Tampered`) that, for the on-device vault, leads to the offer to erase
+  it: a vault this version is too old to read is not a vault that is lost,
+  and updating the app is what opens it.
+- **This cannot strand an existing vault, and here is how that was
+  checked.** (a) *The writer's history.* `git log -S` on the constant
+  (`PAYLOAD_SCHEMA`) finds two commits, `e17e901` (which gave the `vault`
+  crate its format) and `13577f5`. `core/vault/src/lib.rs` has nine
+  committed revisions before this entry: the first (`eb2be6e`) is an empty
+  stub that wrote no file at all, and in each of the eight since
+  (`e17e901` to `c4fd747`) the constant is `1` and the only thing ever
+  written under `schema` is that constant. No code in this repository has
+  ever written another value, or omitted the member. (b) *The fixtures.*
+  The golden export fixture and the two pre-release fixtures (§7) each
+  decrypt to a payload whose `schema` is the JSON integer `1`; a test
+  decrypts all three and says so
+  (`every_file_this_code_base_has_written_says_schema_one`). (c) *Absence
+  was never allowed.* This document has never let `schema` be omitted, and
+  the reader refused a payload without one before this decision too (as
+  malformed). It still does, now as `UnsupportedSchema(0)`.
+- **What did not change.** What is written: `schema: 1`, always. The file's
+  shape and `version`. Every file this code base has written opens as
+  before.
+- **What it means for later versions.** A version that writes `schema: 2`
+  makes its vaults and its backups unreadable by this one — refused
+  outright, with the "newer version" message, instead of half-understood.
+  That is the point; it also means such a version cannot be rolled back to
+  this one on a phone without losing access to the vault until it is
+  updated again.
+
+### 2026-12-11 — an imported entry keeps its unknown fields, up to 64 KiB of them
+
+- **Before.** §6 and §7 said the unknown fields of an imported live entry
+  are "taken, with the entry", with no bound but the 8 MiB limit on the
+  whole file. The third review imported a backup of one account carrying
+  as much unknown data as fits in an 8 MiB file — megabytes of it: the
+  on-device vault file grew by that much, every later save rewrote all of
+  it, and the next export — which writes what the vault holds, and whose
+  file was now over 8 MiB — was refused. One import had made the vault
+  impossible to back up.
+- **Decided (owner).** Unknown fields on a `.ferrumvault` import are kept,
+  capped at 64 KiB (65,536 bytes) per account. Within the cap they are
+  taken with the entry as before. An entry over it is skipped and reported
+  like any other skipped record — never imported with its unknown fields
+  silently dropped. The cap applies to import only: the on-device open path
+  does not second-guess a file sealed under the device key.
+- **Now.** §6 rule 7, including the exact definition of the size that is
+  capped. The definition is the owner's suggestion — the length in bytes of
+  the unknown fields serialised as one compact JSON object, measured before
+  merging — with one departure, made so that a different implementation
+  reproduces it exactly: **every number counts as 24 bytes**. This format
+  does not preserve how a number is spelled (§7: `1e2` comes back as
+  `100.0`), and two correct JSON writers spell the same number at different
+  lengths, so a size that counted a number's digits would depend on the
+  implementation measuring it. 24 is the longest spelling this
+  implementation writes for any number, so the size is an upper bound on
+  what the fields add to a file, and the cap still bounds the growth it was
+  decided to bound.
+- **An entry over the cap takes no part in the merge.** It does not replace
+  the live entry with its `id`, however new it claims to be; it does not
+  restore a deleted one; it is not a duplicate of anything. The vault's
+  entry of that `id`, live or deleted, is exactly as it was.
+- **What else could put more than 64 KiB of unknown fields on one entry,
+  and what an export does then.** In this version, nothing: an entry's
+  unknown fields are never added to or edited, a third-party import brings
+  none at all, and a `.ferrumvault` import is now capped. The one way left
+  is the on-device file itself, written by a *later* version of the app
+  (which may have its own, higher cap) and then opened by this one — which
+  reads it, uses it and saves it with every byte kept. Asked to **export**
+  such a vault, this version refuses (`VaultError::Malformed`, a fixed
+  text, before any key is derived): the file it would write is one its own
+  import would bring back with that account missing, and §10 already says a
+  backup this version writes is one it can read back. The other ways out —
+  the plain-text list and CXF — carry no unknown fields and are unaffected.
+- **What the cap does not bound.** The total. Many entries of up to 64 KiB
+  each can still fill one import's 8 MiB file, so one import can add as
+  much unknown data as fits in such a file, and several imports can add
+  more. The cap is per account, as decided.
+- **What did not change.** The file's shape and `version`. What an export
+  of a vault within the cap contains. The on-device open path.
+
+### 2026-12-11 — an imported entry is checked before it is merged (closes a known gap)
+
+- **Before.** Every third-party format the app imports has each record
+  checked on the way in. Ferrum's own format — the one that can carry any
+  value in any field — had none: the live entries of a `.ferrumvault` file
+  that decrypted were merged as they came. The third review imported a
+  backup holding entries with a period of 0, with 0 and 4,294,967,295
+  digits, with a secret that is not Base32 and one that is empty, and with
+  an `updated_at` of 2⁶³−1; all were stored, listed, and saved with the
+  vault. None could ever show a code, and the last would have won every
+  later merge against its `id`.
+- **Now.** §6 rule 6: an imported entry must be one a code can come from,
+  by the rules a link or a manual entry must pass; one that is not is
+  skipped and reported, and the rest of the file is imported. A
+  `created_at`/`updated_at` outside the range from 0 to the time of the
+  import is brought into it, and the entry is taken.
+- **Chosen while implementing it** (the owner's to revise):
+  - *An entry is not skipped for a blank name*, although a link and a
+    manual entry are refused for one. A vault can hold an account with a
+    blank `account` — a third-party record named with nothing but spaces is
+    imported as it is, and an edit stores the name it is given — so the
+    rule would have made this app's own backup of such a vault come back
+    one working account short. To make it a rule, those two ways in would
+    have to be closed first.
+  - *A future date is clamped, not refused, and not zeroed.* Refusing would
+    lose accounts to a clock a few minutes fast on the phone the backup
+    came from. Zeroing would make such a backup's newer copy lose rule 1 to
+    the older one here.
+- **The on-device open path is not changed by this.** A vault sealed under
+  the device key is opened as it is.
+- **What the app can show of it today.** The check works out, for each
+  entry it skips, its position, its name and the rule it failed. The
+  interface between the core and the two apps currently returns three
+  counts for a `.ferrumvault` import and no rows, so a skipped entry is
+  counted under "skipped" and that is all the person importing sees until
+  that interface next changes.
+
+### 2026-12-11 — what the third review found unwritten
+
+Three rules that are properties of the reader or the writer and were not in
+this document. None is the owner's decision; each was chosen to complete or
+correct one, and is the owner's to revise.
+
+- **Argon2id's lower bound on memory.** §5 and the entry on reader bounds
+  said a slot's parameters are refused if above a ceiling or zero, and that
+  there is "no floor". But Argon2id is not defined for less than 8 KiB of
+  memory per lane, and a slot with `m_kib` < 8 × `p` was refused all along
+  — by the Argon2id implementation, after the reader's own check had passed
+  it. `m_kib` ≥ 8 × `p` is now part of that check (§5), refused like the
+  others before any work is done and with the same fixed text. No file this
+  writer produces is near it (65,536 against 32).
+- **An export is read back before it is returned** (§5b). Until now only a
+  save of the on-device vault was. An export's read-back opens the file by
+  its own `passphrase` slot — so a slot that wraps some other key than the
+  one the payload is under is caught — and compares the entries with the
+  vault's, field by field. The save's read-back, which compared the
+  *number* of entries, now compares the entries too.
+- **An `id` used more than once in the on-device file** is settled when the
+  file is opened (§3b), so that open and save converge on one state: live
+  beats deleted, the same account saved twice is one account, two different
+  accounts under one `id` are both kept (one under a new `id`), and two
+  tombstones are one. It was considered whether to refuse such a file
+  instead; it is the only copy of the user's accounts, and nothing in it is
+  unreadable.

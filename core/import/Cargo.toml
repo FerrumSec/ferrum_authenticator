@@ -40,6 +40,12 @@ thiserror = "1"
 # Untrusted input, handled only in Rust per invariant I3.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Unicode general categories, for one thing: making a skipped record's name
+# safe to show in a row of the import report (`name_for_context` — format
+# and bidi controls out, combining marks only where they have something to
+# combine with). Not a new package: `url` already brings this crate in, with
+# the same data, for international domain names. No networking, no I/O.
+icu_properties = { version = "2.4", default-features = false, features = ["compiled_data"] }
 
 [dev-dependencies]
 # Tests only (`tests/import_seal_roundtrip.rs`): a `crypto::VaultKey` to

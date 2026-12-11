@@ -1,0 +1,373 @@
+//! What an entry of an imported `.ferrumvault` file has to be to be taken
+//! into a vault (`FORMAT.md` §6, rules 6 and 7).
+//!
+//! A `.ferrumvault` file is opened and decrypted by `vault`; that it
+//! decrypts says the person importing it knows its passphrase, not that
+//! what is in it was written by this app. Until 2026-12-11 its entries were
+//! merged as they came: a third-party export had every field checked on the
+//! way in, and Ferrum's own format — the one that can carry `digits: 0`, an
+//! empty secret, an `updated_at` in the year 292 billion, or megabytes of
+//! unknown fields on one account — had none.
+//!
+//! [`check_ferrumvault_entries`] is that check. It holds an imported entry
+//! to what an entry typed by hand or scanned from a link is held to, and
+//! adds the two things only a file can do. An entry that fails is left out
+//! and reported like any other skipped record — its position, its name, a
+//! reason in this crate's own words — and the rest of the import goes
+//! ahead. Nothing is repaired: an entry is taken as it is or not at all,
+//! with one exception, which is not a repair of the account (see
+//! "Timestamps").
+//!
+//! This is for imports only. The on-device vault is not second-guessed: a
+//! file sealed under the device's own key was written by this app (or a
+//! later one), and refusing part of it would be losing it.
+//!
+//! # The rules
+//!
+//! An entry is taken only if all of these hold:
+//!
+//! 1. its `secret` is Base32 that decodes to at least one byte (spaces,
+//!    lower case and missing padding allowed, as everywhere);
+//! 2. its `digits` is 6, 7 or 8;
+//! 3. if it is a TOTP entry and gives a `period`, the period is from 15 to
+//!    300 seconds (no `period` means 30, as in a link);
+//! 4. if it is an HOTP entry, it has a `counter`;
+//! 5. its unknown fields are no more than 64 KiB
+//!    (`vault::MAX_IMPORT_ENTRY_UNKNOWN_BYTES`, measured by
+//!    `vault::unknown_fields_size`). They are kept on import, so that an
+//!    account from a later version loses nothing by passing through this
+//!    one; without a bound one account could make every later save
+//!    megabytes longer. An entry over the bound is skipped — never taken
+//!    with the data dropped, which would be losing it without saying so.
+//!
+//! Rules 1 to 4 are what a link or a manual entry must pass to become an
+//! account, and what every third-party importer already holds its records
+//! to — so nothing this app itself put into a vault fails them, and an
+//! export of this app's comes back whole.
+//!
+//! # What is deliberately not a rule: the names
+//!
+//! A link or a manual entry must also have an account name that is not
+//! blank. An imported entry need not. That is the one place this check is
+//! looser than the other two ways in, and it is on purpose: **a vault can
+//! hold an account with a blank name** — a third-party export whose record
+//! is named with nothing but spaces is imported as it is, and
+//! `VaultHandle::update_entry` stores whatever name it is given — and it
+//! works there: it shows codes, under an empty label, and can be renamed.
+//! If a blank name were a reason to leave an account out, this app's own
+//! backup of such a vault would come back one account short, and the
+//! account lost would be one that worked. An account is not refused for
+//! what it is called.
+//!
+//! # Timestamps
+//!
+//! `created_at` and `updated_at` are brought into the range from 0 to the
+//! time of the import: a value later than now becomes now, a negative one
+//! becomes 0. This is done to the entry, not held against it.
+//!
+//! The reason is the merge. An imported entry whose `id` is live in the
+//! vault replaces it if its `updated_at` is the newer (`FORMAT.md` §6 rule
+//! 1), and the same holds on every later import. An entry dated in the
+//! future — by a clock that was wrong, or on purpose — would win now and go
+//! on winning against every edit made until that date; dated `i64::MAX`,
+//! for ever. Nothing can have been changed later than the moment it is
+//! imported, so that is the latest it is taken to have been.
+
+use crate::{ImportWarning, Reason};
+
+/// The entries of a `.ferrumvault` file that may be merged, and the ones
+/// that may not, each with why.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FerrumVaultBatch {
+    /// The entries to merge, in the file's order, timestamps brought into
+    /// range.
+    pub entries: Vec<vault::Entry>,
+    /// How many live entries the file held.
+    pub total: usize,
+    /// The entries left out: `entries.len() + skipped.len() == total`.
+    pub skipped: Vec<ImportWarning>,
+}
+
+/// Why `entry` cannot be imported, or `None` if it can.
+fn why_not(entry: &vault::Entry) -> Option<Reason> {
+    if let Err(error) = uri::decode_base32_secret(entry.secret.expose()) {
+        return Some(Reason::from_uri("invalid secret", &error));
+    }
+    if !(otp::MIN_DIGITS..=otp::MAX_DIGITS).contains(&entry.digits) {
+        return Some(Reason::out_of_range("digits", otp::MIN_DIGITS.into(), otp::MAX_DIGITS.into(), "", entry.digits.into()));
+    }
+    match entry.entry_type {
+        vault::EntryType::Totp => {
+            if let Some(period) = entry.period.filter(|p| !(otp::MIN_PERIOD_SECS..=otp::MAX_PERIOD_SECS).contains(p)) {
+                return Some(Reason::out_of_range("period", otp::MIN_PERIOD_SECS, otp::MAX_PERIOD_SECS, " seconds", period));
+            }
+        }
+        vault::EntryType::Hotp => {
+            if entry.counter.is_none() {
+                return Some(Reason::from("a counter-based (HOTP) entry has no counter"));
+            }
+        }
+    }
+    if vault::unknown_fields_size(&entry.ext) > vault::MAX_IMPORT_ENTRY_UNKNOWN_BYTES {
+        return Some(Reason::from(
+            "it carries more unrecognised data than Ferrum accepts (over 64 KiB, from a later version of the app)",
+        ));
+    }
+    None
+}
+
+/// Sorts the live entries of an opened `.ferrumvault` file into those that
+/// may be merged and those that may not — see this module's documentation
+/// for the rules. `unix_time` is the time of the import.
+///
+/// An entry that is left out takes no part in the merge at all: it does not
+/// replace the entry with its `id`, does not bring a deleted entry back,
+/// and is not what a duplicate is measured against. Whatever the vault has
+/// under that `id` stays exactly as it is.
+pub fn check_ferrumvault_entries(entries: Vec<vault::Entry>, unix_time: i64) -> FerrumVaultBatch {
+    let now = unix_time.max(0);
+    let mut batch = FerrumVaultBatch { entries: Vec::with_capacity(entries.len()), total: entries.len(), skipped: Vec::new() };
+
+    for (index, mut entry) in entries.into_iter().enumerate() {
+        match why_not(&entry) {
+            None => {
+                entry.created_at = entry.created_at.clamp(0, now);
+                entry.updated_at = entry.updated_at.clamp(0, now);
+                batch.entries.push(entry);
+            }
+            Some(reason) => {
+                // Which one: its position in the file, from 1, and its name
+                // as the app would have shown it — see
+                // `ImportWarning::context`.
+                let name = match entry.issuer.as_deref().map(str::trim).filter(|issuer| !issuer.is_empty()) {
+                    Some(issuer) if !entry.account.trim().is_empty() => format!("{issuer}: {}", entry.account.trim()),
+                    Some(issuer) => issuer.to_string(),
+                    None => entry.account.trim().to_string(),
+                };
+                batch.skipped.push(ImportWarning {
+                    context: format!("entry {}{}", index + 1, crate::named(&name)),
+                    reason: reason.into_text(),
+                });
+                // (`entry` is dropped here, and its secret wiped with it.)
+            }
+        }
+    }
+    batch
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    const NOW: i64 = 1_800_000_000;
+
+    fn good(account: &str) -> vault::Entry {
+        vault::Entry {
+            id: Uuid::new_v4(),
+            entry_type: vault::EntryType::Totp,
+            issuer: Some("Example".to_string()),
+            account: account.to_string(),
+            secret: "JBSWY3DPEHPK3PXP".into(),
+            algorithm: vault::Algorithm::Sha1,
+            digits: 6,
+            period: Some(30),
+            counter: None,
+            note: None,
+            favorite: false,
+            sort: 0,
+            created_at: 1_000,
+            updated_at: 2_000,
+            ext: Default::default(),
+        }
+    }
+
+    fn changed(account: &str, change: impl FnOnce(&mut vault::Entry)) -> vault::Entry {
+        let mut entry = good(account);
+        change(&mut entry);
+        entry
+    }
+
+    /// An entry whose unknown fields measure exactly `size` bytes.
+    fn with_unknown_fields_of(account: &str, size: usize) -> vault::Entry {
+        changed(account, |e| {
+            // `{"pad":"…"}` is 10 bytes around the padding.
+            e.ext.insert("pad".to_string(), serde_json::Value::String("x".repeat(size - 10)));
+            assert_eq!(vault::unknown_fields_size(&e.ext), size);
+        })
+    }
+
+    #[test]
+    fn an_entry_no_code_could_come_from_is_left_out_with_its_reason_and_the_rest_are_taken() {
+        let hotp = |counter: Option<u64>| {
+            changed("hotp", move |e| {
+                e.entry_type = vault::EntryType::Hotp;
+                e.period = None;
+                e.counter = counter;
+            })
+        };
+        // (the entry, and why it is left out — or `None` if it is taken)
+        let cases: Vec<(vault::Entry, Option<&str>)> = vec![
+            (good("alice"), None),
+            (changed("zero period", |e| e.period = Some(0)), Some("period must be between 15 and 300 seconds, got 0")),
+            (changed("period 14", |e| e.period = Some(14)), Some("period must be between 15 and 300 seconds, got 14")),
+            (changed("period 15", |e| e.period = Some(15)), None),
+            (changed("period 300", |e| e.period = Some(300)), None),
+            (changed("period 301", |e| e.period = Some(301)), Some("period must be between 15 and 300 seconds, got 301")),
+            (
+                changed("huge period", |e| e.period = Some(u64::MAX)),
+                Some("period must be between 15 and 300 seconds, got 100000 or more"),
+            ),
+            (changed("no period", |e| e.period = None), None),
+            (changed("zero digits", |e| e.digits = 0), Some("digits must be between 6 and 8, got 0")),
+            (changed("five digits", |e| e.digits = 5), Some("digits must be between 6 and 8, got 5")),
+            (changed("eight digits", |e| e.digits = 8), None),
+            (changed("nine digits", |e| e.digits = 9), Some("digits must be between 6 and 8, got 9")),
+            (changed("huge digits", |e| e.digits = u32::MAX), Some("digits must be between 6 and 8, got 100000 or more")),
+            (
+                changed("not base32", |e| e.secret = "!!! not a secret !!!".into()),
+                Some("invalid secret: invalid Base32 secret: a character that is not Base32 at position 0"),
+            ),
+            (changed("empty secret", |e| e.secret = "".into()), Some("invalid secret: empty secret")),
+            (changed("blank secret", |e| e.secret = "  ".into()), Some("invalid secret: empty secret")),
+            (changed("spaced lower-case secret", |e| e.secret = "jbsw y3dp ehpk 3pxp".into()), None),
+            // A name is not a reason: a vault can hold an account with a
+            // blank one, and its own backup must bring it back.
+            (changed("", |e| e.issuer = None), None),
+            (changed("   ", |_| {}), None),
+            (changed("", |e| { e.issuer = None; e.digits = 0; }), Some("digits must be between 6 and 8, got 0")),
+            (changed("  ", |e| e.period = Some(1)), Some("period must be between 15 and 300 seconds, got 1")),
+            (hotp(Some(0)), None),
+            (hotp(Some(u64::MAX)), None),
+            (hotp(None), Some("a counter-based (HOTP) entry has no counter")),
+            // A period means nothing on an HOTP entry, and a counter nothing
+            // on a TOTP one: neither is held against it.
+            (changed("hotp with a period", |e| { e.entry_type = vault::EntryType::Hotp; e.counter = Some(1); e.period = Some(0); }), None),
+            (changed("totp with a counter", |e| e.counter = Some(9)), None),
+            (with_unknown_fields_of("at the cap", 65_536), None),
+            (
+                with_unknown_fields_of("over the cap", 65_537),
+                Some("it carries more unrecognised data than Ferrum accepts (over 64 KiB, from a later version of the app)"),
+            ),
+        ];
+
+        let entries: Vec<vault::Entry> = cases.iter().map(|(entry, _)| entry.clone()).collect();
+        let batch = check_ferrumvault_entries(entries, NOW);
+
+        assert_eq!(batch.total, cases.len());
+        assert_eq!(batch.entries.len() + batch.skipped.len(), batch.total);
+        let mut taken = batch.entries.iter();
+        let mut skipped = batch.skipped.iter();
+        for (index, (entry, why_not)) in cases.iter().enumerate() {
+            match why_not {
+                None => assert_eq!(taken.next(), Some(entry), "{}: taken as it is", entry.account),
+                Some(reason) => {
+                    let warning = skipped.next().unwrap_or_else(|| panic!("{} is left out", entry.account));
+                    assert_eq!(warning.reason, *reason, "{}", entry.account);
+                    // Reported by its position, from 1, and its name.
+                    assert!(warning.context.starts_with(&format!("entry {}", index + 1)), "{}", warning.context);
+                }
+            }
+        }
+        assert_eq!((taken.next(), skipped.next()), (None, None));
+
+        // What a skipped entry is called: issuer and account, whichever it
+        // has, through the same sanitiser as every other import's names.
+        let named: Vec<&str> = batch.skipped.iter().map(|w| w.context.as_str()).collect();
+        assert!(named.contains(&"entry 2 (\"Example: zero period\")"), "{named:?}");
+        assert!(named.contains(&"entry 20"), "no issuer and no account: the position alone — {named:?}");
+        assert!(named.contains(&"entry 21 (\"Example\")"), "a blank account: the issuer alone — {named:?}");
+
+        // No reason repeats a secret, and none is anything but this
+        // crate's own words.
+        for warning in &batch.skipped {
+            assert!(!warning.reason.contains("JBSWY3DP") && !warning.reason.contains("not a secret"), "{}", warning.reason);
+        }
+    }
+
+    #[test]
+    fn a_time_later_than_the_import_or_before_1970_is_brought_into_range_and_the_entry_is_taken() {
+        let dated = |created_at: i64, updated_at: i64| {
+            changed("dated", move |e| {
+                e.created_at = created_at;
+                e.updated_at = updated_at;
+            })
+        };
+        let entries = vec![
+            dated(1_000, 2_000),
+            dated(NOW, NOW),
+            dated(NOW + 1, NOW + 1),
+            dated(i64::MIN, i64::MAX),
+            dated(i64::MAX, i64::MIN),
+            dated(-1, -1),
+            dated(0, 0),
+        ];
+        let batch = check_ferrumvault_entries(entries.clone(), NOW);
+        assert!(batch.skipped.is_empty(), "a date is never a reason to leave an account out");
+        assert_eq!(
+            batch.entries.iter().map(|e| (e.created_at, e.updated_at)).collect::<Vec<_>>(),
+            vec![(1_000, 2_000), (NOW, NOW), (NOW, NOW), (0, NOW), (NOW, 0), (0, 0), (0, 0)]
+        );
+        // Nothing else about any of them is changed.
+        for (taken, original) in batch.entries.iter().zip(&entries) {
+            let mut same_but_for_the_dates = original.clone();
+            same_but_for_the_dates.created_at = taken.created_at;
+            same_but_for_the_dates.updated_at = taken.updated_at;
+            assert_eq!(*taken, same_but_for_the_dates);
+        }
+
+        // A clock that reads before 1970 does not turn the range inside
+        // out.
+        let batch = check_ferrumvault_entries(vec![dated(5, 5)], -100);
+        assert_eq!((batch.entries[0].created_at, batch.entries[0].updated_at), (0, 0));
+    }
+
+    #[test]
+    fn an_entry_dated_in_the_future_wins_the_import_it_arrives_in_and_no_later_one() {
+        // What bringing a date into range is for, through the real merge,
+        // with every time chosen here.
+        let id = Uuid::new_v4();
+        let version = |account: &str, updated_at: i64| {
+            changed(account, |e| {
+                e.id = id;
+                e.updated_at = updated_at;
+            })
+        };
+        let import = |vault: &vault::VaultContents, entry: vault::Entry, now: i64| {
+            let checked = check_ferrumvault_entries(vec![entry], now);
+            vault::merge_entries(vault, &checked.entries, now)
+        };
+        let here = vault::VaultContents::with_entries(Uuid::new_v4(), vec![version("here", 500)]);
+
+        // Imported at 1,000, dated at the end of time: it is the newer, and
+        // replaces the one here — stored as changed at 1,000.
+        let (after_first, report) = import(&here, version("dated in the future", i64::MAX), 1_000);
+        assert_eq!((report.updated, report.skipped), (1, 0));
+        assert_eq!((after_first.entries[0].account.as_str(), after_first.entries[0].updated_at), ("dated in the future", 1_000));
+
+        // An honest file, changed at 1,500 and imported at 2,000, is newer
+        // than that and wins. Against `i64::MAX` nothing ever would have.
+        let (after_second, report) = import(&after_first, version("changed later", 1_500), 2_000);
+        assert_eq!((report.updated, report.skipped), (1, 0));
+        assert_eq!(after_second.entries[0].account, "changed later");
+
+        // And so that the comparison is seen to be what decides it: merged
+        // as it came, unchecked, the future-dated entry is stored with its
+        // date and the honest file loses to it.
+        let (poisoned, _) = vault::merge_entries(&here, &[version("dated in the future", i64::MAX)], 1_000);
+        assert_eq!(poisoned.entries[0].updated_at, i64::MAX);
+        let (still_poisoned, report) = vault::merge_entries(&poisoned, &[version("changed later", 1_500)], 2_000);
+        assert_eq!((report.updated, report.skipped), (0, 1));
+        assert_eq!(still_poisoned.entries[0].account, "dated in the future");
+
+        // What it does not buy: the same future-dated file, imported again
+        // after an edit made here, is again taken as changed at the moment
+        // it is imported, and wins again. A file someone chooses to import
+        // is one whose accounts they are asking for.
+        let mut edited = after_first.clone();
+        edited.entries[0].account = "edited here".to_string();
+        edited.entries[0].updated_at = 1_200;
+        let (after_again, report) = import(&edited, version("dated in the future", i64::MAX), 1_300);
+        assert_eq!((report.updated, after_again.entries[0].updated_at), (1, 1_300));
+    }
+}

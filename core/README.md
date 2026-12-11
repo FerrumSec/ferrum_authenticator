@@ -13,7 +13,7 @@ bindings — they never parse untrusted input or run cryptography themselves (in
 | `uri` | `otpauth://` parsing and writing (the two round-trip exactly), Base32 secret normalization |
 | `crypto` | Argon2id key derivation (over the NFC form of the passphrase), XChaCha20-Poly1305, passphrase key wrapping, and `Secret` — the one wrapper every seed, key, passphrase and decrypted payload in the core is held in, overwritten when dropped |
 | `vault` | The entry and tombstone model, the vault/export file format (`FORMAT.md` at the repo root is its specification), merge rules on import, the limits on imported files |
-| `import` | Importers for Google Authenticator migration codes, plain `otpauth://` lists, CXF 1.0, Aegis, 2FAS, Ente Auth and Proton Authenticator; the CXF writer |
+| `import` | Importers for Google Authenticator migration codes, plain `otpauth://` lists, CXF 1.0, Aegis, 2FAS, Ente Auth and Proton Authenticator; the CXF writer; and the check every entry of an imported `.ferrumvault` file must pass before it is merged (`FORMAT.md` §6, rules 6 and 7) |
 | `ffi` | The UniFFI interface surface the shells call (crate name `ferrum-ffi`, lib name `ferrum_ffi`): parsing, code generation, and `VaultHandle` — open, save, import, export, lock |
 
 All six are implemented; none is a stub. `core/fuzz/` holds the fuzz targets (its own workspace, never
@@ -139,8 +139,9 @@ one, that's the point to switch to `xcodebuild -create-xcframework` (bundling bo
 ## Secrets in memory: what is wiped, when, and what cannot be
 
 `VaultHandle::lock()` is what a shell calls the moment the app locks. It overwrites the vault key
-and every seed the handle holds and leaves the handle unusable for good: every later call fails
-with `FfiVaultError::Locked`, having read and written nothing. A call already running on another
+and every seed the handle holds — **where they are, in the handle, by an explicit call, before
+anything is moved or dropped** — and then leaves the handle unusable for good: every later call
+fails with `FfiVaultError::Locked`, having read and written nothing. A call already running on another
 thread either finishes first (it was in the middle of changing or saving the vault; `lock` waits
 for it and its result stands) or ends in `Locked` with nothing written or returned (it was still
 deriving a key or parsing an import). Dropping the last reference to a handle wipes the same
@@ -148,9 +149,21 @@ things, but only `lock` works while a call is still in flight. The details are i
 `ffi/src/vault_handle.rs`'s module documentation.
 
 Everything below is held in a type that overwrites itself when dropped — `crypto::VaultKey`,
-`crypto::Secret` (`SecretString`, `SecretBytes`), `vault::SecretJson` — so "is it wiped?" is a
-question about a field's type. Buffers a secret is built in are reserved at their final size first,
-so that none is left behind half-filled by a reallocation.
+`crypto::DerivedKey`, `crypto::Secret` (`SecretString`, `SecretBytes`), `vault::SecretJson` — so
+"is it wiped?" is a question about a field's type. Buffers a secret is built in are reserved at
+their final size first, so that none is left behind half-filled by a reallocation.
+
+**A secret has one address.** A wipe overwrites one place; a secret that was *copied* on the way
+there is still in the place it was copied from. In Rust a move is a copy, and the compiler makes
+one whenever a value passes through an `Option`, a `Result`, a return or a struct. So no key type
+in the core holds its bytes inline: `VaultKey` and `DerivedKey` are each a pointer to one heap
+allocation of 32 bytes, filled where it is (the random generator and Argon2id write straight into
+it), never reallocated, and overwritten there. Moving a key moves the pointer. Seeds have always
+been held that way (a `String` or `Vec`). This is not a matter of style: until 2026-12-11
+`VaultKey` was a 32-byte array, `lock()` was "take the vault out of the handle and drop it", and
+the key stayed in the handle after every lock — the take moved it, and the wipe hit the copy. The
+rule for new code is the one in `crypto`'s module documentation: nothing secret is ever an inline
+array, integer or struct field that can be moved.
 
 | What | Wiped when |
 | --- | --- |
@@ -161,13 +174,14 @@ so that none is left behind half-filled by a reallocation.
 | The key derived from a passphrase, and the Argon2id working memory (64 MiB) it was derived in | before the derivation returns, on success and on error |
 | What `argon2` and `blake2` keep of the passphrase (initial hash, final block hash, BLAKE2b state and buffered input) | as each goes out of use (those crates' `zeroize` features) |
 | What the cipher keeps of a key (its copy of the key, the ChaCha20 state, the one-time Poly1305 key and state) | when each seal or open ends (`chacha20poly1305`'s and `poly1305`'s `zeroize` features) |
-| An export's own key | when the export is sealed, or abandoned |
+| An export's own key, and the passphrase-derived key that wraps it (kept until the export has been read back) | when the export is sealed, or abandoned |
 | An imported `.ferrumvault` file's key, and its accounts before they are merged | before `import_ferrumvault` returns, merged or not |
 | A decrypted payload; the payload as serialized for sealing | before the open / the save returns |
 | The fields of each payload element as read — including the secret of a deleted entry in a file from before 2026-12-11 | as soon as that element has been read |
 | A seed decoded to bytes for one code, one link or one draft; the Base32 text normalized on the way | before the call returns |
 | The text of a plain-text import (an `otpauth://` list, CXF, Aegis, 2FAS, Proton, Ente, a Google migration link) — the core's copy — and everything parsed or decoded from it | before the import returns |
 | A link being parsed (`parse_otpauth`), a typed secret being validated (`validate_manual_entry`), the secret passed to `generate` / `find_duplicate` — the core's copies | before the call returns |
+| **Every** query parameter of a link while it is parsed — name and value, not only `secret`: a seed written as `Secret=` or `secert=` is, to the parser, just another parameter | as each is consumed, or when parsing ends, however it ends; the ones a draft keeps (`uri::EntryDraft::extra_params`) when the draft is dropped. The issuer and the account name are the exception: they are names, and are shown |
 | The lines of a plain-text export while it is assembled; the JSON tree of a CXF export | before the export returns |
 
 **What is not wiped, and why.** None of this is covered by the above, and nothing in the core
@@ -197,9 +211,16 @@ claims otherwise:
    The Unicode normalizer keeps the few characters it is composing in a small buffer of its own,
    and `argon2` fills the first blocks of each lane through a 1 KiB temporary on its stack. None
    of these is reachable from the core.
-5. **What the compiler and the operating system do.** A key is a 32-byte value that is moved, not
-   only stored: copies in registers, in spilled stack slots and in moved-from locations are not
-   overwritten. Neither is memory the OS has paged out or a crash dump taken before the wipe.
+5. **The cipher's own copy of a key, and what the compiler does with it.** The core's key types
+   are never copied by a move (above). The one inline copy of a key the core causes to exist is
+   the AEAD library's: each seal and each open builds a cipher object that holds the key by value,
+   on the stack of that one call. The library overwrites it when the call ends; but its
+   constructor *returns* that object, and whether the compiler builds it in place or copies it
+   out of a temporary is not something Rust lets the core decide. `VaultKey::from_bytes` — used by
+   tests and fuzz targets, not by any path a shell can reach — likewise takes an array by value
+   and overwrites its own copy; the caller's array is the caller's. Beyond those: key and seed
+   bytes pass through registers while they are being used, and nothing overwrites a register;
+   and neither memory the OS has paged out nor a crash dump taken before the wipe is reachable.
 6. **Names, notes and unknown fields.** An entry's issuer, account and note, and anything in
    `Entry::ext` or `vault::Carried` (fields a later version stored that this one does not
    understand), are not treated as secrets and are freed as they are.
@@ -211,10 +232,15 @@ claims otherwise:
 What the tests prove is narrower than what the code does: that dropping the wrapper runs the
 overwrite (observed with a stand-in type), that the overwrite zeroes a live `String`/`Vec`
 allocation across its whole capacity, that the seed-bearing fields *are* that wrapper (checked by
-the compiler), that the Argon2id memory is all zero at the moment it is freed, that the fields of
-a parsed payload element are each handed to the wipe, and that `lock` drops the vault state. No
-test reads freed memory, so none shows what the allocator hands out afterwards, and none can show
-that a copy never existed somewhere in the list above.
+the compiler), that a key's 32 bytes stay at one address however its owner is moved — through a
+struct, an `Option`, a `Result`, a `Box`, a `Mutex` — and are zero at that address when it is
+dropped, that the Argon2id memory is all zero at the moment it is freed, that the fields of a
+parsed payload element are each handed to the wipe, and — for `lock` — that the key and every
+seed are zero **in the handle's still-live state**, at the addresses they had before the lock,
+at the moment `lock` has wiped it and before it lets go of it (a hook `lock` calls there; the
+test fails if `lock` goes back to dropping a moved-out copy). No test reads freed memory, so none
+shows what the allocator hands out afterwards, and none can show that a copy never existed
+somewhere in the list above.
 
 ## What an error or an import report can contain
 
@@ -244,10 +270,23 @@ how the user sees which accounts did not come over before retiring the other app
 record's name is the same kind of data as an imported one's, which the app shows anyway. It is the
 record's name field only (Aegis: issuer and name; 2FAS: the service name; CXF: the item title;
 Proton: `content.name`), and it appears nowhere but in that record's own context. Because it is put
-on screen in a list of rows, `import::name_for_context` makes it one line (every whitespace or
-control character is a gap, shown as a single space; the characters that override text direction
-are dropped) of at most 80 characters (a longer name is cut between characters and ends in `…`).
-Positions count from 1, like the line numbers of a plain list.
+on screen in a list of rows, between quotation marks, `import::name_for_context` makes it safe for
+exactly that: **one line** (every whitespace or control character is a gap, shown as a single
+space — and so are the characters that are drawn as nothing without being spaces, the Hangul
+fillers and the blank Braille pattern); **nothing invisible** (every format character is dropped:
+the bidirectional overrides and marks, the zero-width space, the word joiner, the byte-order mark,
+the soft hyphen, the tag characters — only the two joiners real names need, ZWJ and ZWNJ, are kept,
+and only directly after a visible character); **no quotation mark of its own** (`"` and its
+look-alikes become `'`, so a name cannot close the quotation it is shown in and carry on as the
+rest of the row); **combining marks only on something** (at most four on one character, none at
+the start or after a space); and **at most 80 characters** (a longer name is cut between
+characters and ends in `…`). Letters, digits, symbols, emoji and other punctuation are left as
+they are. Positions count from 1, like the line numbers of a plain list.
+
+A `.ferrumvault` import skips entries too (one no code could come from, or one carrying more than
+64 KiB of unknown fields — `FORMAT.md` §6), and `import::check_ferrumvault_entries` reports each
+the same way. The interface currently returns only counts for that import, so those rows reach
+the shell as a number under "skipped" and nothing more until the interface next changes.
 
 ## Notes for later sprints
 

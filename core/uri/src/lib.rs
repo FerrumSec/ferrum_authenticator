@@ -53,6 +53,13 @@
 //! final size first, so none is left behind half-filled by a reallocation.
 //! What is outside this crate's reach — the text a caller passes in, and
 //! copies the `url` parser makes while it works — is said where it applies.
+//!
+//! A seed is not always under the name `secret`: `Secret=…` is, to this
+//! parser, some other parameter. So **every** query parameter of a link is
+//! held as a secret while it is parsed, name and value both, and the ones
+//! a draft keeps ([`EntryDraft::extra_params`]) stay that way. The two
+//! names — the issuer and the account — are the exception, by design: a
+//! name is what the app shows.
 
 use std::collections::BTreeMap;
 
@@ -140,8 +147,66 @@ pub struct EntryDraft {
     pub period_secs: Option<u64>,
     /// Set for [`OtpType::Hotp`]; `None` for [`OtpType::Totp`].
     pub counter: Option<u64>,
-    /// Unrecognized query parameters, preserved verbatim for round-trip.
-    pub extra_params: Vec<(String, String)>,
+    /// Unrecognized query parameters, preserved verbatim for round-trip:
+    /// each one's name and value, sorted by name.
+    ///
+    /// Held as secrets, both of them — wiped when the draft is dropped, and
+    /// shown as `Secret(..)` by `{:?}`. A parameter this crate does not
+    /// recognise is one it knows nothing about, and a seed written under
+    /// the wrong name (`Secret=`, `secert=`) is one.
+    pub extra_params: Vec<(SecretString, SecretString)>,
+}
+
+/// A link's query parameters other than `secret`, percent-decoded, while
+/// the link is being parsed.
+///
+/// Any of them may be a seed in the wrong place, so nothing of them is
+/// left behind when parsing ends, however it ends: every value is a
+/// [`SecretString`], and every name is overwritten when it leaves the map —
+/// taken out, replaced, or dropped with it.
+struct Params(BTreeMap<String, SecretString>);
+
+impl Params {
+    fn contains(&self, name: &str) -> bool {
+        self.0.contains_key(name)
+    }
+
+    /// Keeps `value` under `name`. If the name is there already the last
+    /// value is the one kept (and the first is wiped).
+    fn insert(&mut self, name: String, value: SecretString) {
+        match self.0.get_mut(&name) {
+            Some(kept) => {
+                *kept = value;
+                // The map would have dropped this second copy of the name
+                // as it is.
+                drop(SecretString::new(name));
+            }
+            None => {
+                self.0.insert(name, value);
+            }
+        }
+    }
+
+    /// Takes the value kept under `name` out, if there is one.
+    fn remove(&mut self, name: &str) -> Option<SecretString> {
+        let (name, value) = self.0.remove_entry(name)?;
+        drop(SecretString::new(name));
+        Some(value)
+    }
+
+    /// What is left, as a draft keeps it.
+    fn into_extras(mut self) -> Vec<(SecretString, SecretString)> {
+        std::mem::take(&mut self.0).into_iter().map(|(name, value)| (SecretString::new(name), value)).collect()
+    }
+}
+
+impl Drop for Params {
+    fn drop(&mut self) {
+        // The values wipe themselves; the names are wiped here.
+        for (name, _value) in std::mem::take(&mut self.0) {
+            drop(SecretString::new(name));
+        }
+    }
 }
 
 /// Default values `otpauth://` producers assume when a parameter is
@@ -465,27 +530,31 @@ fn parse_url(url: &Url) -> Result<EntryDraft, UriError> {
     // hands back percent-decoded names, so `%73ecret` counts as `secret`
     // here exactly as it does everywhere below.
     //
-    // The `secret` value never goes into the map: it is put straight into a
-    // value that is wiped, so that no way out of this function — there are
-    // a dozen `return Err`s below — leaves it behind in a plain `String`.
-    let mut params: BTreeMap<String, String> = BTreeMap::new();
+    // Every value goes straight into something that is wiped, and so does
+    // every name (`Params`), so that no way out of this function — there
+    // are a dozen `return Err`s below — leaves one behind in a plain
+    // `String`. Not only `secret`'s: a seed written as `Secret=` is, here,
+    // just another parameter.
+    let mut params = Params(BTreeMap::new());
     let mut secret_text: Option<SecretString> = None;
     for (k, v) in url.query_pairs() {
         if let Some(name) = SINGLE_USE_PARAMS.iter().find(|name| **name == k) {
-            if params.contains_key(*name) || (*name == "secret" && secret_text.is_some()) {
+            if params.contains(name) || (*name == "secret" && secret_text.is_some()) {
                 // `name` is one of six fixed words — nothing from the link
                 // itself is quoted here, least of all either value.
                 return Err(UriError::RepeatedParameter(name));
             }
         }
+        let value = SecretString::new(v.into_owned());
         if k == "secret" {
-            secret_text = Some(SecretString::new(v.into_owned()));
+            secret_text = Some(value);
         } else {
-            params.insert(k.into_owned(), v.into_owned());
+            params.insert(k.into_owned(), value);
         }
     }
 
-    let query_issuer = params.remove("issuer").filter(|s| !s.is_empty());
+    // The issuer is a name: it leaves the wiping type here, to be shown.
+    let query_issuer = params.remove("issuer").map(SecretString::release).filter(|s| !s.is_empty());
     let (issuer, account) = split_label(raw_label, query_issuer)?;
     if account.trim().is_empty() {
         return Err(UriError::MissingLabel);
@@ -496,18 +565,26 @@ fn parse_url(url: &Url) -> Result<EntryDraft, UriError> {
 
     let algorithm = match params.remove("algorithm") {
         None => DEFAULT_ALGORITHM,
-        Some(value) => match value.to_ascii_uppercase().as_str() {
-            "SHA1" => Algorithm::Sha1,
-            "SHA256" => Algorithm::Sha256,
-            "SHA512" => Algorithm::Sha512,
-            _ => return Err(UriError::InvalidAlgorithm),
-        },
+        // Compared where it is, in any letter case: no upper-cased copy of
+        // the value is made.
+        Some(value) => {
+            let value = value.expose();
+            if value.eq_ignore_ascii_case("SHA1") {
+                Algorithm::Sha1
+            } else if value.eq_ignore_ascii_case("SHA256") {
+                Algorithm::Sha256
+            } else if value.eq_ignore_ascii_case("SHA512") {
+                Algorithm::Sha512
+            } else {
+                return Err(UriError::InvalidAlgorithm);
+            }
+        }
     };
 
     let digits = match params.remove("digits") {
         None => DEFAULT_DIGITS,
         Some(value) => {
-            let parsed: u32 = value.parse().map_err(|_| UriError::InvalidDigitsValue)?;
+            let parsed: u32 = value.expose().parse().map_err(|_| UriError::InvalidDigitsValue)?;
             if !(otp::MIN_DIGITS..=otp::MAX_DIGITS).contains(&parsed) {
                 // At most `REPORTED_NUMBER_CAP`, so it fits.
                 let reported = reported_number(u64::from(parsed)) as u32;
@@ -522,7 +599,7 @@ fn parse_url(url: &Url) -> Result<EntryDraft, UriError> {
             let period = match params.remove("period") {
                 None => DEFAULT_PERIOD_SECS,
                 Some(value) => {
-                    let parsed: u64 = value.parse().map_err(|_| UriError::InvalidPeriodValue)?;
+                    let parsed: u64 = value.expose().parse().map_err(|_| UriError::InvalidPeriodValue)?;
                     if !(otp::MIN_PERIOD_SECS..=otp::MAX_PERIOD_SECS).contains(&parsed) {
                         return Err(UriError::PeriodOutOfRange(reported_number(parsed)));
                     }
@@ -536,12 +613,12 @@ fn parse_url(url: &Url) -> Result<EntryDraft, UriError> {
         }
         OtpType::Hotp => {
             let value = params.remove("counter").ok_or(UriError::MissingCounter)?;
-            let parsed: u64 = value.parse().map_err(|_| UriError::InvalidCounterValue)?;
+            let parsed: u64 = value.expose().parse().map_err(|_| UriError::InvalidCounterValue)?;
             (None, Some(parsed))
         }
     };
 
-    let extra_params: Vec<(String, String)> = params.into_iter().collect();
+    let extra_params = params.into_extras();
 
     Ok(EntryDraft {
         otp_type,
@@ -665,10 +742,19 @@ fn write_otpauth_uri<W: std::fmt::Write>(entry: &EntryDraft, secret_base32: &str
         // that names it twice (which `parse_otpauth` would reject) or one
         // where an extra stands in for a field that was left out. A draft
         // that came out of `parse_otpauth` never holds such a key.
-        if is_consumed_by_parser(entry.otp_type, key) {
+        if is_consumed_by_parser(entry.otp_type, key.expose()) {
             continue;
         }
-        write!(out, "&{}={}", encode_component(key), encode_component(value))?;
+        // Piece by piece, straight into the link: no encoded copy of a
+        // name or a value on the side.
+        out.write_char('&')?;
+        for piece in utf8_percent_encode(key.expose(), COMPONENT_ENCODE_SET) {
+            out.write_str(piece)?;
+        }
+        out.write_char('=')?;
+        for piece in utf8_percent_encode(value.expose(), COMPONENT_ENCODE_SET) {
+            out.write_str(piece)?;
+        }
     }
 
     Ok(())
@@ -691,6 +777,11 @@ fn is_consumed_by_parser(otp_type: OtpType, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Extra parameters as a draft holds them.
+    fn extras(pairs: &[(&str, &str)]) -> Vec<(SecretString, SecretString)> {
+        pairs.iter().map(|(name, value)| (SecretString::from(*name), SecretString::from(*value))).collect()
+    }
     use proptest::strategy::Strategy;
 
     // ---- Base32 normalization (FR-AC-2): spaces, lower case, missing
@@ -933,7 +1024,7 @@ mod tests {
         let draft =
             parse_otpauth("otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&lock=true&lock=false").unwrap();
         assert_eq!(draft.secret, decode_base32_secret("JBSWY3DPEHPK3PXP").unwrap());
-        assert_eq!(draft.extra_params, vec![("lock".to_string(), "false".to_string())]);
+        assert_eq!(draft.extra_params, extras(&[("lock", "false")]));
     }
 
     #[test]
@@ -942,10 +1033,7 @@ mod tests {
             "otpauth://totp/Example:alice@example.com?secret=JBSWY3DPEHPK3PXP&lock=true",
         )
         .unwrap();
-        assert_eq!(
-            draft.extra_params,
-            vec![("lock".to_string(), "true".to_string())]
-        );
+        assert_eq!(draft.extra_params, extras(&[("lock", "true")]));
     }
 
     // ---- otpauth:// parsing: rejections, never panics ------------------
@@ -1103,6 +1191,50 @@ mod tests {
     }
 
     #[test]
+    fn a_seed_written_under_the_wrong_parameter_name_is_held_as_a_secret_like_any_other() {
+        // `Secret=` is not `secret=`: to this parser it is a parameter it
+        // does not know. It used to be copied into a plain `String`, and
+        // freed as it was when the draft was dropped (review, 2026-12-11).
+        let link = format!("otpauth://totp/Acme:john?secret=KRSXG5CTMVRXEZLU&Secret={SEED}&{SEED}=1&seed={SEED}&issuer=Acme&algorithm=sha256");
+        let draft = parse_otpauth(&link).unwrap();
+
+        // Kept — a link is written back out with everything it had — in
+        // the wiping type, name and value both. (A compile error here if
+        // either goes back to a plain `String`.)
+        let kept: &Vec<(SecretString, SecretString)> = &draft.extra_params;
+        assert_eq!(*kept, extras(&[(SEED, "1"), ("Secret", SEED), ("seed", SEED)]));
+        assert_eq!(draft.algorithm, Algorithm::Sha256, "an algorithm is still read in any letter case");
+
+        // And not shown when the draft is printed.
+        let printed = format!("{draft:?} {draft:#?}");
+        assert!(!printed.contains(SEED), "{printed}");
+        assert!(printed.contains("extra_params: [(Secret(..), Secret(..))"), "{printed}");
+
+        // It round-trips as it always did.
+        let rewritten = to_otpauth_uri(&draft);
+        assert!(rewritten.expose().contains(&format!("&Secret={SEED}")), "{:?}", rewritten.expose());
+        assert_eq!(parse_otpauth(rewritten.expose()), Ok(draft));
+
+        // With no `secret` at all, the link is refused — and the error says
+        // nothing of the seed that was there under another name.
+        let error = parse_otpauth(&format!("otpauth://totp/Acme:john?Secret={SEED}")).unwrap_err();
+        assert_eq!(error, UriError::MissingSecret);
+        assert_says_nothing_of_the_seeds(&error, "Secret=");
+
+        // The parameters while they are being parsed: values in the wiping
+        // type, names wiped as they leave — taken out, replaced, or left.
+        let mut params = Params(BTreeMap::new());
+        params.insert("Secret".to_string(), SecretString::from(SEED));
+        params.insert("Secret".to_string(), SecretString::from("the last one is kept"));
+        params.insert("digits".to_string(), SecretString::from("6"));
+        assert!(params.contains("Secret") && !params.contains("secret"));
+        let taken: SecretString = params.remove("digits").unwrap();
+        assert_eq!(taken, "6");
+        assert_eq!(params.remove("digits"), None);
+        assert_eq!(params.into_extras(), extras(&[("Secret", "the last one is kept")]));
+    }
+
+    #[test]
     fn a_number_from_the_input_is_repeated_only_while_it_is_small() {
         // What a person could have meant is said back exactly…
         assert_eq!(reported_number(9), 9);
@@ -1210,11 +1342,8 @@ mod tests {
             totp_draft(None, ".."),
         ];
         let mut with_extras = totp_draft(Some("Example"), "alice");
-        with_extras.extra_params = vec![
-            ("image".to_string(), "https://example.com/a b.png".to_string()),
-            ("secret".to_string(), "not written".to_string()),
-            ("counter".to_string(), "7".to_string()),
-        ];
+        with_extras.extra_params =
+            extras(&[("image", "https://example.com/a b.png"), ("secret", "not written"), ("counter", "7")]);
         drafts.push(with_extras);
         let mut hotp = totp_draft(Some("Example"), "alice");
         hotp.otp_type = OtpType::Hotp;
@@ -1408,24 +1537,21 @@ mod tests {
         // these names in `extra_params`), but the writer must not turn it
         // into a link that names `secret` twice.
         let mut totp = totp_draft(Some("Acme"), "alice");
-        totp.extra_params = vec![
-            ("secret".to_string(), "KRSXG5CTMVRXEZLU".to_string()),
-            ("issuer".to_string(), "Other".to_string()),
-            ("algorithm".to_string(), "SHA512".to_string()),
-            ("digits".to_string(), "8".to_string()),
-            ("period".to_string(), "60".to_string()),
-            ("counter".to_string(), "4".to_string()),
-            ("lock".to_string(), "a&b=c".to_string()),
-        ];
+        totp.extra_params = extras(&[
+            ("secret", "KRSXG5CTMVRXEZLU"),
+            ("issuer", "Other"),
+            ("algorithm", "SHA512"),
+            ("digits", "8"),
+            ("period", "60"),
+            ("counter", "4"),
+            ("lock", "a&b=c"),
+        ]);
         let uri = to_otpauth_uri(&totp).release();
         assert_only_structure_is_unescaped(&uri);
 
         let reparsed = parse_otpauth(&uri).unwrap();
         // `counter` is not a TOTP field, so it is an ordinary extra there.
-        assert_eq!(
-            reparsed.extra_params,
-            vec![("counter".to_string(), "4".to_string()), ("lock".to_string(), "a&b=c".to_string())]
-        );
+        assert_eq!(reparsed.extra_params, extras(&[("counter", "4"), ("lock", "a&b=c")]));
         assert_eq!(reparsed, EntryDraft { extra_params: reparsed.extra_params.clone(), ..totp });
 
         // And for HOTP it is `period` that stays an extra and `counter` that
@@ -1434,10 +1560,10 @@ mod tests {
         hotp.otp_type = OtpType::Hotp;
         hotp.period_secs = None;
         hotp.counter = Some(3);
-        hotp.extra_params = vec![("counter".to_string(), "99".to_string()), ("period".to_string(), "45".to_string())];
+        hotp.extra_params = extras(&[("counter", "99"), ("period", "45")]);
         let reparsed = parse_otpauth(&to_otpauth_uri(&hotp).release()).unwrap();
         assert_eq!(reparsed.counter, Some(3));
-        assert_eq!(reparsed.extra_params, vec![("period".to_string(), "45".to_string())]);
+        assert_eq!(reparsed.extra_params, extras(&[("period", "45")]));
     }
 
     // ---- Property-based round trip -------------------------------------

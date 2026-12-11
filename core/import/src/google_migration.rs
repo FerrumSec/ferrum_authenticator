@@ -89,9 +89,12 @@ struct RawOtpParameters {
 }
 
 fn decode_otp_parameters(buf: &[u8]) -> Result<RawOtpParameters, &'static str> {
-    let fields = protobuf::read_fields(buf)?;
+    #[cfg(test)]
+    tests::note_record_decoded();
+
     let mut out = RawOtpParameters::default();
-    for f in fields {
+    for f in protobuf::fields(buf) {
+        let f = f?;
         match f.number {
             1 => {
                 if let Some(b) = f.bytes {
@@ -135,42 +138,6 @@ fn decode_otp_parameters(buf: &[u8]) -> Result<RawOtpParameters, &'static str> {
         }
     }
     Ok(out)
-}
-
-struct RawMigrationPayload {
-    accounts: Vec<RawOtpParameters>,
-    batch_size: Option<u32>,
-    batch_index: Option<u32>,
-}
-
-fn decode_migration_payload(buf: &[u8]) -> Result<RawMigrationPayload, &'static str> {
-    let fields = protobuf::read_fields(buf)?;
-    let mut accounts = Vec::new();
-    let mut batch_size = None;
-    let mut batch_index = None;
-    for f in fields {
-        match f.number {
-            1 => {
-                if let Some(b) = f.bytes {
-                    accounts.push(decode_otp_parameters(b)?);
-                }
-            }
-            3 => {
-                if let Some(v) = f.varint {
-                    batch_size = u32::try_from(v).ok();
-                }
-            }
-            4 => {
-                if let Some(v) = f.varint {
-                    batch_index = u32::try_from(v).ok();
-                }
-            }
-            // version (2) and batch_id (5), and anything newer: not
-            // needed by this version.
-            _ => {}
-        }
-    }
-    Ok(RawMigrationPayload { accounts, batch_size, batch_index })
 }
 
 /// Converts one decoded `OtpParameters` record into a [`vault::Entry`], or
@@ -289,38 +256,56 @@ pub fn parse_migration_uri(uri: &str, unix_time: i64) -> Result<GoogleMigrationB
     // The `data` value: the same seeds, wiped when this function returns.
     let data = data?;
 
-    // The decoded payload, and each account's record read from it: both
-    // wiped when this function returns.
+    // The decoded payload: wiped when this function returns.
     let payload_bytes = decode_base64_flexible(data.expose())?;
 
-    let raw_payload =
-        decode_migration_payload(payload_bytes.expose()).map_err(GoogleMigrationError::InvalidProtobuf)?;
-
-    let total = raw_payload.accounts.len();
-    // Never reserve for more than an import may yield, whatever the payload
-    // claims to hold.
-    let mut entries = Vec::with_capacity(total.min(crate::MAX_IMPORT_ENTRIES));
+    // The records are read out of it **one at a time**, each counted
+    // against the limits as soon as it has been read, so that a payload
+    // holding more than an import may is refused at the first record past
+    // a limit — not after every one of them has been decoded into a list.
+    // (That list is what a link of 7.6 MiB of empty, two-byte records used
+    // to cost 589 MiB of heap for, before it was refused: review of
+    // 2026-12-11.) Each record is wiped as the loop moves on.
+    let mut entries = Vec::new();
+    let mut total = 0usize;
     let mut unsupported = 0usize;
-    for raw in &raw_payload.accounts {
-        match try_into_entry(raw, unix_time) {
-            Some(entry) => {
-                ImportLimit::room_for_account(entries.len())?;
-                entries.push(entry);
+    let mut batch_size = None;
+    let mut batch_index = None;
+    for field in protobuf::fields(payload_bytes.expose()) {
+        let field = field.map_err(GoogleMigrationError::InvalidProtobuf)?;
+        match field.number {
+            1 => {
+                let Some(record) = field.bytes else { continue };
+                total += 1;
+                let raw = decode_otp_parameters(record).map_err(GoogleMigrationError::InvalidProtobuf)?;
+                match try_into_entry(&raw, unix_time) {
+                    Some(entry) => {
+                        ImportLimit::room_for_account(entries.len())?;
+                        entries.push(entry);
+                    }
+                    None => {
+                        ImportLimit::room_for_unusable(unsupported)?;
+                        unsupported += 1;
+                    }
+                }
             }
-            None => {
-                ImportLimit::room_for_unusable(unsupported)?;
-                unsupported += 1;
+            3 => {
+                if let Some(v) = field.varint {
+                    batch_size = u32::try_from(v).ok();
+                }
             }
+            4 => {
+                if let Some(v) = field.varint {
+                    batch_index = u32::try_from(v).ok();
+                }
+            }
+            // version (2) and batch_id (5), and anything newer: not
+            // needed by this version.
+            _ => {}
         }
     }
 
-    Ok(GoogleMigrationBatch {
-        entries,
-        total,
-        unsupported,
-        batch_size: raw_payload.batch_size,
-        batch_index: raw_payload.batch_index,
-    })
+    Ok(GoogleMigrationBatch { entries, total, unsupported, batch_size, batch_index })
 }
 
 #[cfg(test)]
@@ -432,6 +417,87 @@ mod tests {
         }
     }
 
+    // ---- Records are counted as they are read, not after -------------------
+
+    thread_local! {
+        /// How many `OtpParameters` records have been decoded on this
+        /// thread.
+        static RECORDS_DECODED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn note_record_decoded() {
+        RECORDS_DECODED.with(|decoded| decoded.set(decoded.get() + 1));
+    }
+
+    /// What `parse_migration_uri` made of a payload, and how many records
+    /// it decoded on the way.
+    fn parse_counting_records(payload: &[u8]) -> (Result<GoogleMigrationBatch, GoogleMigrationError>, usize) {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use base64::Engine as _;
+        let link = format!("otpauth-migration://offline?data={}", URL_SAFE_NO_PAD.encode(payload));
+        RECORDS_DECODED.with(|decoded| decoded.set(0));
+        let result = parse_migration_uri(&link, 0);
+        (result, RECORDS_DECODED.with(std::cell::Cell::get))
+    }
+
+    /// One `OtpParameters` record as a top-level field of the payload.
+    fn account_record(index: usize) -> Vec<u8> {
+        // secret (1): ten bytes; name (2): a short text; algorithm (4) = 1
+        // SHA1; digits (5) = 1 six; type (6) = 2 TOTP.
+        let name = format!("a{index}");
+        let mut record = vec![0x0a, 10];
+        record.extend_from_slice(&[0x61; 10]);
+        record.push(0x12);
+        record.push(name.len() as u8);
+        record.extend_from_slice(name.as_bytes());
+        record.extend_from_slice(&[0x20, 1, 0x28, 1, 0x30, 2]);
+
+        let mut field = vec![0x0a, record.len() as u8];
+        field.extend_from_slice(&record);
+        field
+    }
+
+    #[test]
+    fn a_payload_over_a_limit_is_refused_at_the_first_record_past_it_not_after_all_are_decoded() {
+        // A million empty records in two megabytes — each is `0A 00`, a
+        // record with nothing in it, which is an account this importer
+        // cannot use. The import is refused when the 5,001st of them is
+        // counted; the other 994,999 are never decoded.
+        let empty_records = [0x0a, 0x00].repeat(1_000_000);
+        let (result, decoded) = parse_counting_records(&empty_records);
+        assert_eq!(result.unwrap_err(), GoogleMigrationError::Malformed(ImportLimit::TooManyUnusable.text()));
+        assert_eq!(decoded, crate::MAX_IMPORT_ENTRIES + 1);
+
+        // The same for accounts it can use: 150,000 of them, refused at the
+        // 5,001st.
+        let accounts: Vec<u8> = (0..150_000).flat_map(account_record).collect();
+        assert!(accounts.len() * 4 / 3 + 64 < crate::MAX_IMPORT_BYTES, "the link is within the size limit");
+        let (result, decoded) = parse_counting_records(&accounts);
+        assert_eq!(result.unwrap_err(), GoogleMigrationError::Malformed(ImportLimit::TooManyAccounts.text()));
+        assert_eq!(decoded, crate::MAX_IMPORT_ENTRIES + 1);
+
+        // At the limit, every record is read and the batch is what it was
+        // before: 5,000 accounts, 5,000 unusable records, the batch fields
+        // that come after them.
+        let mut at_the_limits: Vec<u8> = (0..crate::MAX_IMPORT_ENTRIES).flat_map(account_record).collect();
+        at_the_limits.extend_from_slice(&[0x0a, 0x00].repeat(crate::MAX_IMPORT_ENTRIES));
+        at_the_limits.extend_from_slice(&[0x18, 3, 0x20, 1]); // batch_size 3, batch_index 1
+        let (result, decoded) = parse_counting_records(&at_the_limits);
+        let batch = result.unwrap();
+        assert_eq!(decoded, 2 * crate::MAX_IMPORT_ENTRIES);
+        assert_eq!((batch.entries.len(), batch.unsupported, batch.total), (5_000, 5_000, 10_000));
+        assert_eq!((batch.batch_size, batch.batch_index), (Some(3), Some(1)));
+        assert_eq!(batch.entries[4_999].account, "a4999");
+
+        // A payload that goes wrong after its records is refused for that,
+        // as it always was — nothing of it is returned.
+        let mut then_garbage: Vec<u8> = (0..3).flat_map(account_record).collect();
+        then_garbage.push(0x0e); // field 1, a wire type that does not exist
+        let (result, decoded) = parse_counting_records(&then_garbage);
+        assert_eq!(result.unwrap_err(), GoogleMigrationError::InvalidProtobuf("unsupported wire type"));
+        assert_eq!(decoded, 3);
+    }
+
     // ---- The seeds a migration link carries are held in the wiping types
 
     /// Compiles only while every buffer here that holds the link's seeds is
@@ -442,13 +508,17 @@ mod tests {
         let url = url::Url::parse(&fixture_uri()).unwrap();
         let data: vault::SecretString = migration_data(&url).unwrap();
         let payload: vault::SecretBytes = decode_base64_flexible(data.expose()).unwrap();
-        let raw = decode_migration_payload(payload.expose()).unwrap();
-        let _: &vault::SecretBytes = &raw.accounts[0].secret;
-        assert!(!raw.accounts[0].secret.expose().is_empty());
+        let first_record = protobuf::fields(payload.expose())
+            .map(Result::unwrap)
+            .find_map(|field| if field.number == 1 { field.bytes } else { None })
+            .expect("the fixture has an account");
+        let raw = decode_otp_parameters(first_record).unwrap();
+        let _: &vault::SecretBytes = &raw.secret;
+        assert!(!raw.secret.expose().is_empty());
 
         // And a record that is printed (it derives `Debug`) does not show
         // its seed.
-        let printed = format!("{:?}", raw.accounts[0]);
+        let printed = format!("{raw:?}");
         assert!(printed.contains("secret: Secret(..)"), "{printed}");
     }
 

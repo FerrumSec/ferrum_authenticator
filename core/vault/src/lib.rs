@@ -58,7 +58,7 @@
 //! (a string written with `\u` escapes is unescaped in a buffer of its
 //! own).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -127,6 +127,36 @@ pub const IMPORT_TOO_MANY_ENTRIES: &str = "the import holds more than the limit 
 /// `crypto` crate refuses to derive a key with.
 pub const IMPORT_KDF_PARAMS_REFUSED: &str =
     "the file's passphrase slot asks for Argon2id parameters this app does not accept";
+
+/// The most unknown data one account may bring with it into a vault through
+/// an import: 64 KiB, measured by [`unknown_fields_size`] (owner's decision,
+/// 2026-12-11; `FORMAT.md` §6 rule 7). An account over it is skipped and
+/// reported, never imported with the data dropped.
+///
+/// Unknown fields are kept on import so that an account exported by a later
+/// version loses nothing by passing through this one. Without a bound, one
+/// account carrying megabytes of them made every later save megabytes
+/// longer and the vault impossible to export.
+pub const MAX_IMPORT_ENTRY_UNKNOWN_BYTES: usize = 64 * 1024;
+
+/// What every number counts as in [`unknown_fields_size`]: the longest text
+/// this implementation ever writes for one (`-2.2250738585072014e-308`).
+pub const UNKNOWN_FIELD_NUMBER_SIZE: usize = 24;
+
+/// The one message for an export refused because one of its accounts holds
+/// more unknown data than an import accepts
+/// ([`MAX_IMPORT_ENTRY_UNKNOWN_BYTES`]). Nothing this version does can put
+/// that much on an account; a vault last saved by a later version can hold
+/// it, and is that version's to export.
+pub const EXPORT_ENTRY_UNKNOWN_FIELDS_TOO_LARGE: &str =
+    "an account in the vault carries more unrecognised data (over 64 KiB) than a backup file may hold; \
+     export it with the version of the app that stored that data";
+
+/// What [`ExportKey::seal`] reports when a freshly sealed export does not
+/// read back as the vault it was made from. A fixed text on purpose: the
+/// cause could quote what is in the payload.
+pub const EXPORT_VERIFICATION_FAILED: &str =
+    "the newly made backup file did not read back correctly; no file was produced";
 
 /// The one message for an export refused because the vault holds more
 /// accounts than an import accepts ([`MAX_IMPORT_ENTRIES`]).
@@ -197,6 +227,20 @@ pub enum VaultError {
     UnsupportedVersion(u32),
     #[error("unsupported cipher (expected {CIPHER_NAME:?})")]
     UnsupportedCipher,
+    /// The payload decrypted and authenticated, and says it is laid out to
+    /// a `schema` other than [`PAYLOAD_SCHEMA`] — or does not say `schema`
+    /// as a whole number at all. Like an unknown `version`, it is refused
+    /// rather than guessed at: a later version of the app wrote it.
+    ///
+    /// The number is the schema the payload gave, bounded by
+    /// [`REPORTED_NUMBER_CAP`]; `0` when it gave none or something that is
+    /// not a whole number.
+    #[error(
+        "unsupported payload schema {}{} (this build only reads schema {PAYLOAD_SCHEMA})",
+        .0,
+        if *.0 >= REPORTED_NUMBER_CAP { " or more" } else { "" }
+    )]
+    UnsupportedSchema(u32),
     #[error("vault file has no passphrase slot")]
     NoPassphraseSlot,
     #[error("vault file failed to authenticate (corrupted, tampered, or wrong key)")]
@@ -447,6 +491,72 @@ impl fmt::Debug for SecretJson {
     }
 }
 
+/// The **size of an entry's unknown fields** — what
+/// [`MAX_IMPORT_ENTRY_UNKNOWN_BYTES`] bounds (`FORMAT.md` §6 rule 7).
+///
+/// It is the length in bytes of the unknown members written as one JSON
+/// object with no whitespace, **with every number counted as
+/// [`UNKNOWN_FIELD_NUMBER_SIZE`] (24) bytes whatever its value**:
+///
+/// - an object is `{`, its members separated by `,`, and `}`; a member is
+///   its name (a string), `:`, and its value. An array is `[`, its elements
+///   separated by `,`, and `]`;
+/// - a string is two quotation marks around its characters, where `"` and
+///   `\` count 2 each; U+0008, U+0009, U+000A, U+000C and U+000D count 2
+///   each (`\b` `\t` `\n` `\f` `\r`); any other character below U+0020
+///   counts 6 (`\u00XX`); and every other character counts the bytes of
+///   its UTF-8 encoding;
+/// - `true` and `null` count 4, `false` 5;
+/// - a number counts 24.
+///
+/// No unknown fields at all is `{}`: 2.
+///
+/// A number is given a fixed size because how long a number is written
+/// differs between JSON writers (`100`, `100.0`, `1e2`), and this measure
+/// has to come out the same in any implementation; 24 is the longest this
+/// one writes, so the size is never less than what the fields really add
+/// to a file. The order of members does not change the size. Everything
+/// else is how any minimal JSON writer writes it.
+pub fn unknown_fields_size(fields: &BTreeMap<String, JsonValue>) -> usize {
+    fn string(text: &str) -> usize {
+        let characters: usize = text
+            .chars()
+            .map(|c| match c {
+                '"' | '\\' | '\u{8}' | '\t' | '\n' | '\u{c}' | '\r' => 2,
+                c if u32::from(c) < 0x20 => 6,
+                c => c.len_utf8(),
+            })
+            .sum();
+        characters.saturating_add(2)
+    }
+
+    fn separators(count: usize) -> usize {
+        count.saturating_sub(1)
+    }
+
+    fn value_size(value: &JsonValue) -> usize {
+        match value {
+            JsonValue::Null | JsonValue::Bool(true) => 4,
+            JsonValue::Bool(false) => 5,
+            JsonValue::Number(_) => UNKNOWN_FIELD_NUMBER_SIZE,
+            JsonValue::String(text) => string(text),
+            JsonValue::Array(items) => items
+                .iter()
+                .fold(2usize.saturating_add(separators(items.len())), |size, item| size.saturating_add(value_size(item))),
+            JsonValue::Object(members) => members.iter().fold(
+                2usize.saturating_add(separators(members.len())),
+                |size, (name, member)| {
+                    size.saturating_add(string(name)).saturating_add(1).saturating_add(value_size(member))
+                },
+            ),
+        }
+    }
+
+    fields.iter().fold(2usize.saturating_add(separators(fields.len())), |size, (name, member)| {
+        size.saturating_add(string(name)).saturating_add(1).saturating_add(value_size(member))
+    })
+}
+
 /// What is left of a deleted entry: its `id` and when it was deleted
 /// (`FORMAT.md` §3a; decided 2026-12-11). Kept so that a later sync can
 /// tell "deleted here" from "never seen here".
@@ -481,6 +591,61 @@ fn without_reserved_ext_keys(entry: &Entry) -> Entry {
         .ext
         .retain(|key, _| !RESERVED_ENTRY_FIELDS.contains(&key.as_str()));
     entry
+}
+
+/// Whether `read_back` — entries read out of a file just sealed — are
+/// exactly the entries `meant` to be in it: as many, in the same order, and
+/// each one equal in every field and in every unknown field.
+///
+/// "As sealed": the seal never writes an unknown field named like one of an
+/// entry's own ([`RESERVED_ENTRY_FIELDS`]), so such a key in `meant` is
+/// expected to be absent from `read_back`, not present. (No entry this
+/// crate read from a file has one.)
+///
+/// This is the comparison behind both read-backs — the on-device save's
+/// (`ffi`) and an export's ([`ExportKey::seal`]). Until 2026-12-11 the
+/// save's compared only how many entries there were.
+pub fn entries_read_back_as_meant(read_back: &[Entry], meant: &[Entry]) -> bool {
+    read_back.len() == meant.len() && read_back.iter().zip(meant).all(|(read_back, meant)| {
+        // Every field, by name: a field added to `Entry` later does not
+        // compile here until it is compared too.
+        let Entry {
+            id,
+            entry_type,
+            issuer,
+            account,
+            secret,
+            algorithm,
+            digits,
+            period,
+            counter,
+            note,
+            favorite,
+            sort,
+            created_at,
+            updated_at,
+            ext,
+        } = meant;
+
+        read_back.id == *id
+            && read_back.entry_type == *entry_type
+            && read_back.issuer == *issuer
+            && read_back.account == *account
+            && read_back.secret == *secret
+            && read_back.algorithm == *algorithm
+            && read_back.digits == *digits
+            && read_back.period == *period
+            && read_back.counter == *counter
+            && read_back.note == *note
+            && read_back.favorite == *favorite
+            && read_back.sort == *sort
+            && read_back.created_at == *created_at
+            && read_back.updated_at == *updated_at
+            && read_back
+                .ext
+                .iter()
+                .eq(ext.iter().filter(|(key, _)| !RESERVED_ENTRY_FIELDS.contains(&key.as_str())))
+    })
 }
 
 /// One element of the payload's `entries` array as it is read: a live
@@ -793,15 +958,112 @@ impl VaultContents {
         Self { vault_id, entries, tombstones: Vec::new(), carried: Carried::default() }
     }
 
-    /// Whether this vault can be exported at all: one with more than
-    /// [`MAX_IMPORT_ENTRIES`] live entries cannot, because this version's
-    /// own import would refuse the file ([`EXPORT_TOO_MANY_ENTRIES`]).
-    /// Costs nothing, so that it can be asked before a key is derived.
+    /// Whether this vault can be exported at all. It cannot if this
+    /// version's own import would refuse the file, or any account in it —
+    /// an export that would come back incomplete is not written:
+    ///
+    /// - more than [`MAX_IMPORT_ENTRIES`] live entries
+    ///   ([`EXPORT_TOO_MANY_ENTRIES`]);
+    /// - an entry whose unknown fields are over
+    ///   [`MAX_IMPORT_ENTRY_UNKNOWN_BYTES`]
+    ///   ([`EXPORT_ENTRY_UNKNOWN_FIELDS_TOO_LARGE`]). An import would skip
+    ///   that account, and a backup that silently lacks an account is worse
+    ///   than no backup. Nothing this version does can put that much on an
+    ///   entry — an import refuses it — so this is a vault last saved by a
+    ///   later version, which is the one to export it.
+    ///
+    /// Derives nothing and allocates nothing, so that it can be asked
+    /// before a key is derived.
     pub fn check_exportable(&self) -> Result<(), VaultError> {
         if self.entries.len() > MAX_IMPORT_ENTRIES {
             return Err(VaultError::Malformed(EXPORT_TOO_MANY_ENTRIES.to_string()));
         }
+        if self.entries.iter().any(|entry| unknown_fields_size(&entry.ext) > MAX_IMPORT_ENTRY_UNKNOWN_BYTES) {
+            return Err(VaultError::Malformed(EXPORT_ENTRY_UNKNOWN_FIELDS_TOO_LARGE.to_string()));
+        }
         Ok(())
+    }
+
+    /// Overwrites every entry's secret **where it is**, now, without
+    /// waiting for the entries to be dropped. The entries are left in
+    /// place with empty secrets; this is for the moment a vault is locked,
+    /// just before it is discarded.
+    ///
+    /// (A secret is also overwritten when its entry is dropped. This does
+    /// it while the entry is still there to be looked at, so that a lock
+    /// does not depend on what the compiler makes of the drop.)
+    pub fn wipe_secrets(&mut self) {
+        for entry in &mut self.entries {
+            entry.secret.zeroize();
+        }
+    }
+
+    /// Makes every id in the vault mean one thing (`FORMAT.md` §3b). A
+    /// file this version wrote never needs it; one that holds the same id
+    /// twice — live twice, deleted twice, or live *and* deleted — is a
+    /// contradiction that every later operation by id would otherwise carry
+    /// on: deleting such an entry used to leave two tombstones for it, and
+    /// restoring it left one of them beside the live entry.
+    ///
+    /// Settled without losing an account:
+    ///
+    /// - **the same id live twice, with the same secret**: one account,
+    ///   saved twice. The copy with the later `updated_at` is kept (the
+    ///   first, if they are equal), where the first one was.
+    /// - **the same id live twice, with different secrets**: two accounts.
+    ///   Both stay; the later one in the file gets another id — the lowest
+    ///   `k ≥ 1` for which the id with `k` XORed into its last four bytes
+    ///   is not an id already live in this vault — so that nothing is
+    ///   random and opening the same file twice gives the same vault.
+    /// - **an id both live and deleted**: it is live. The tombstone goes.
+    /// - **an id deleted twice**: one tombstone, with the later
+    ///   `deleted_at`, where the first one was.
+    fn settle_ids(&mut self) {
+        let mut position_of: HashMap<Uuid, usize> = HashMap::with_capacity(self.entries.len());
+        let mut settled: Vec<Entry> = Vec::with_capacity(self.entries.len());
+        for mut entry in std::mem::take(&mut self.entries) {
+            match position_of.get(&entry.id).copied() {
+                None => {
+                    position_of.insert(entry.id, settled.len());
+                    settled.push(entry);
+                }
+                Some(first) if settled[first].secret == entry.secret => {
+                    if entry.updated_at > settled[first].updated_at {
+                        settled[first] = entry;
+                    }
+                }
+                Some(_) => {
+                    let taken = entry.id.as_u128();
+                    let free = (1u32..)
+                        .map(|k| Uuid::from_u128(taken ^ u128::from(k)))
+                        .find(|candidate| !position_of.contains_key(candidate));
+                    // Four thousand million candidates and at most as many
+                    // entries as fit in memory: there is always a free one.
+                    if let Some(id) = free {
+                        entry.id = id;
+                    }
+                    position_of.insert(entry.id, settled.len());
+                    settled.push(entry);
+                }
+            }
+        }
+        self.entries = settled;
+
+        let mut tombstone_of: HashMap<Uuid, usize> = HashMap::with_capacity(self.tombstones.len());
+        let mut kept: Vec<Tombstone> = Vec::with_capacity(self.tombstones.len());
+        for tombstone in std::mem::take(&mut self.tombstones) {
+            if position_of.contains_key(&tombstone.id) {
+                continue;
+            }
+            match tombstone_of.get(&tombstone.id).copied() {
+                None => {
+                    tombstone_of.insert(tombstone.id, kept.len());
+                    kept.push(tombstone);
+                }
+                Some(first) => kept[first].deleted_at = kept[first].deleted_at.max(tombstone.deleted_at),
+            }
+        }
+        self.tombstones = kept;
     }
 
     /// Drops every tombstone that was made more than
@@ -824,11 +1086,73 @@ impl VaultContents {
     }
 }
 
+/// Only the `schema` of a payload document, read on its own before
+/// anything else of it is: everything beside it is skipped without being
+/// built. What a payload says its schema is decides whether this version
+/// reads the rest at all (`FORMAT.md` §3; owner's decision, 2026-12-11).
+struct SchemaProbe {
+    /// Whatever the payload has under `schema` — any JSON value — or
+    /// nothing, when it has no such member.
+    schema: Option<JsonValue>,
+}
+
+impl<'de> Deserialize<'de> for SchemaProbe {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ProbeVisitor;
+
+        impl<'de> Visitor<'de> for ProbeVisitor {
+            type Value = SchemaProbe;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a payload object")
+            }
+
+            // Only an object is a payload. Its `schema` member is kept; the
+            // value of every other member is passed over without being
+            // built. A payload that names `schema` twice is not one this
+            // function will choose between.
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<SchemaProbe, A::Error> {
+                let mut schema = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "schema" {
+                        if schema.is_some() {
+                            return Err(de::Error::duplicate_field("schema"));
+                        }
+                        schema = Some(map.next_value::<JsonValue>()?);
+                    } else {
+                        map.next_value::<de::IgnoredAny>()?;
+                    }
+                }
+                Ok(SchemaProbe { schema })
+            }
+        }
+
+        deserializer.deserialize_map(ProbeVisitor)
+    }
+}
+
+impl SchemaProbe {
+    /// `Ok` for a payload this version reads: one whose `schema` is the
+    /// whole number [`PAYLOAD_SCHEMA`], written as a JSON integer. Anything
+    /// else — another number, `1.0`, a string, nothing at all — is a
+    /// payload this version must not guess at.
+    fn check(&self) -> Result<(), VaultError> {
+        match self.schema.as_ref().map(JsonValue::as_u64) {
+            Some(Some(schema)) if schema == u64::from(PAYLOAD_SCHEMA) => Ok(()),
+            Some(Some(other)) => {
+                // At most the cap, so it fits.
+                Err(VaultError::UnsupportedSchema(other.min(u64::from(REPORTED_NUMBER_CAP)) as u32))
+            }
+            Some(None) | None => Err(VaultError::UnsupportedSchema(0)),
+        }
+    }
+}
+
 /// The payload document as it is read: `{"schema": 1, "entries": [...]}`
 /// plus whatever else a later version put beside those two keys.
 ///
-/// `schema` is read and not checked, and [`PAYLOAD_SCHEMA`] is what is
-/// always written — both exactly as `FORMAT.md` §3 leaves it.
+/// By the time this is read `schema` is known to be [`PAYLOAD_SCHEMA`]
+/// ([`SchemaProbe`]), which is also what is always written.
 #[derive(Deserialize)]
 struct PayloadIn {
     #[serde(rename = "schema")]
@@ -909,6 +1233,15 @@ fn decrypt_contents(file: VaultFile, vault_key: &crypto::VaultKey) -> Result<Vau
     //
     // The parser's own error is deliberately not forwarded: it can quote a
     // field's value, and these values are the user's secrets.
+    //
+    // The schema first, by itself. A payload laid out to another schema is
+    // refused as that — "written by a later version" — whatever the rest of
+    // it looks like to this one, and before any of the rest is read as if
+    // it were schema 1. (One extra pass over the JSON, which builds
+    // nothing.)
+    serde_json::from_slice::<SchemaProbe>(plaintext.expose())
+        .map_err(|_| VaultError::Malformed(PAYLOAD_MALFORMED.to_string()))?
+        .check()?;
     let payload: PayloadIn = serde_json::from_slice(plaintext.expose())
         .map_err(|_| VaultError::Malformed(PAYLOAD_MALFORMED.to_string()))?;
 
@@ -1133,6 +1466,12 @@ fn seal_export(
 pub struct ExportKey {
     key: crypto::VaultKey,
     slot: Slot,
+    /// The key the passphrase derived, which wrapped `key` into `slot`.
+    /// Kept for one purpose: to check, once the file is sealed, that the
+    /// slot *in the file* unwraps to the key the payload is under — what a
+    /// reader with the passphrase will do, without deriving it a second
+    /// time. Wiped when this is dropped, like `key`.
+    wrapping_key: crypto::DerivedKey,
 }
 
 impl ExportKey {
@@ -1145,34 +1484,98 @@ impl ExportKey {
 
     fn derive_with(passphrase: &str, params: crypto::Argon2Params) -> Result<Self, VaultError> {
         let key = crypto::VaultKey::generate();
-        let wrapped = crypto::wrap_key_with_passphrase_params(&key, passphrase, params)
+        // (The error is `crypto`'s own text: Argon2id's fixed messages, and
+        // nothing of the passphrase.)
+        let (wrapped, wrapping_key) = crypto::wrap_key_keeping_the_derived_key(&key, passphrase, params)
             .map_err(|e| VaultError::Kdf(e.to_string()))?;
-        Ok(Self { slot: Slot::from_passphrase(&wrapped), key })
+        Ok(Self { slot: Slot::from_passphrase(&wrapped), key, wrapping_key })
     }
 
     /// Seals `contents` as an export under this key, which is used up —
     /// see [`seal_vault_for_export`] for what of `contents` is written and
     /// what is refused. Quick: no key is derived here.
+    ///
+    /// **The file is read back before it is returned** ([`verify_export`]):
+    /// opened the way a reader with the passphrase will open it, short of
+    /// deriving the key again, and compared with what was meant to be in
+    /// it. A backup is the only way a vault leaves a device, and is read
+    /// only on the day it is needed; one that does not read back is an
+    /// error here ([`EXPORT_VERIFICATION_FAILED`]), never a file.
     pub fn seal(self, contents: &VaultContents) -> Result<Vec<u8>, VaultError> {
         contents.check_exportable()?;
 
-        let ExportKey { key, slot } = self;
         let sealed = seal_file(
             FileParts {
                 vault_id: contents.vault_id,
                 entries: &contents.entries,
                 tombstones: &[],
                 payload_fields: &contents.carried.payload_fields,
-                slots: vec![slot],
+                slots: vec![self.slot.clone()],
                 file_fields: &BTreeMap::new(),
             },
-            &key,
+            &self.key,
         )?;
 
         if sealed.len() > MAX_IMPORT_BYTES {
             return Err(VaultError::Malformed(EXPORT_TOO_LARGE.to_string()));
         }
+
+        #[cfg(test)]
+        let sealed = tests::between_sealing_and_reading_back(sealed);
+
+        verify_export(&sealed, contents, &self.slot, &self.wrapping_key)?;
         Ok(sealed)
+    }
+}
+
+/// Whether `sealed` — an export just made — reads back as the export of
+/// `expected` that it is meant to be. It must:
+///
+/// - be a vault file this version opens, of no more than the size an import
+///   accepts, with no top-level field beyond the seven of the format;
+/// - have exactly one slot, and that slot exactly `slot` — the one that
+///   was built, with the salt and parameters `wrapping_key` was derived
+///   from;
+/// - yield, when that slot's wrapped key is opened with `wrapping_key`, a
+///   key the payload decrypts under. This is the reader's whole path from
+///   the passphrase to the payload, except the derivation: a slot that
+///   wraps some other key than the payload's fails here;
+/// - hold `expected`'s vault id, exactly its live entries in their order
+///   (each field, each unknown field — [`entries_read_back_as_meant`]),
+///   exactly its unknown payload-level fields, and no tombstone.
+///
+/// The cause of a failure is not reported ([`EXPORT_VERIFICATION_FAILED`]).
+fn verify_export(
+    sealed: &[u8],
+    expected: &VaultContents,
+    slot: &Slot,
+    wrapping_key: &crypto::DerivedKey,
+) -> Result<(), VaultError> {
+    let reads_back = || -> Option<bool> {
+        if sealed.len() > MAX_IMPORT_BYTES {
+            return Some(false);
+        }
+        let file = read_file(sealed).ok()?;
+        if !file.ext.is_empty() || file.slots.as_slice() != std::slice::from_ref(slot) {
+            return Some(false);
+        }
+        let key = crypto::unwrap_key_with_derived_key(&slot.as_passphrase()?, wrapping_key).ok()?;
+        let reopened = decrypt_contents(file, &key).ok()?;
+        // (The payload-level fields as the seal writes them: without any
+        // named like one of the payload's own.)
+        let payload_fields = without_reserved(&expected.carried.payload_fields, RESERVED_PAYLOAD_FIELDS);
+        Some(
+            reopened.vault_id == expected.vault_id
+                && entries_read_back_as_meant(&reopened.entries, &expected.entries)
+                && reopened.tombstones.is_empty()
+                && reopened.carried.payload_fields.iter().map(|(key, value)| (key.as_str(), value)).eq(payload_fields),
+        )
+    };
+
+    if reads_back() == Some(true) {
+        Ok(())
+    } else {
+        Err(VaultError::Malformed(EXPORT_VERIFICATION_FAILED.to_string()))
     }
 }
 
@@ -1193,9 +1596,20 @@ impl fmt::Debug for ExportKey {
 /// [`VaultError::Tampered`], never a silently wrong set of entries. A slot
 /// in the file is never *used* here, whatever its type — the key comes from
 /// the caller — only carried.
+///
+/// A payload whose `schema` is not [`PAYLOAD_SCHEMA`] is refused the same
+/// way ([`VaultError::UnsupportedSchema`]): nothing of it is read, and so
+/// nothing of it can be written back as schema 1.
+///
+/// An id that appears more than once in the file — live twice, deleted
+/// twice, or both live and deleted — is settled as the vault is opened, so
+/// that no later operation by id carries the contradiction on
+/// (`FORMAT.md` §3b). No account is lost by it.
 pub fn open_vault(bytes: &[u8], vault_key: &crypto::VaultKey) -> Result<VaultContents, VaultError> {
     let file = read_file(bytes)?;
-    decrypt_contents(file, vault_key)
+    let mut contents = decrypt_contents(file, vault_key)?;
+    contents.settle_ids();
+    Ok(contents)
 }
 
 /// Opens an export file using `passphrase`: finds the `passphrase` slot,
@@ -1288,6 +1702,8 @@ pub struct MergeReport {
 /// not-yet-saved draft, e.g. FR-AC-6's scan-time duplicate check) so the
 /// definition of "same account" exists in exactly one place.
 fn matches_secret_issuer_account(entry: &Entry, secret: &str, issuer: Option<&str>, account: &str) -> bool {
+    #[cfg(test)]
+    tests::note_entry_compared();
     entry.secret.expose() == secret && entry.issuer.as_deref() == issuer && entry.account == account
 }
 
@@ -1359,16 +1775,27 @@ pub fn find_duplicate<'e>(
 ///
 /// `now` is the time of the import, in Unix seconds; this crate has no
 /// clock.
+///
+/// # Cost
+///
+/// Linear in the number of entries: each incoming entry is looked up by id
+/// and by account in tables built once ([`merge_state::Live`]), never by
+/// walking the vault. It runs with the vault locked against every other
+/// call, and an import is a file somebody else made: until 2026-12-11 each
+/// incoming entry was compared with every live one, and a 5,000-account
+/// file of long, nearly equal names held the vault for seconds.
 pub fn merge_entries(existing: &VaultContents, incoming: &[Entry], now: i64) -> (VaultContents, MergeReport) {
-    let mut result = existing.clone();
     let mut report = MergeReport::default();
+    let mut live = merge_state::Live::of(&existing.entries);
+    let deleted_here: HashSet<Uuid> = existing.tombstones.iter().map(|tombstone| tombstone.id).collect();
+    let mut restored: HashSet<Uuid> = HashSet::new();
 
     for inc in incoming {
         // Rule 1: match by id against a live entry. Newer `updated_at`
         // wins.
-        if let Some(idx) = result.entries.iter().position(|e| e.id == inc.id) {
-            if inc.updated_at > result.entries[idx].updated_at {
-                result.entries[idx] = inc.clone();
+        if let Some(position) = live.position_of(inc.id) {
+            if inc.updated_at > live.updated_at(position) {
+                live.replace(position, inc);
                 report.updated += 1;
             } else {
                 report.skipped += 1;
@@ -1377,28 +1804,162 @@ pub fn merge_entries(existing: &VaultContents, incoming: &[Entry], now: i64) -> 
         }
 
         // Rule 2: no live id match — the same secret/issuer/account as a
-        // live entry is a duplicate. Shares its comparator with
-        // `find_duplicate` rather than redefining "same account" a second
-        // time.
-        if find_duplicate(&result.entries, inc.secret.expose(), inc.issuer.as_deref(), &inc.account).is_some() {
+        // live entry is a duplicate. The same definition of "same account"
+        // as `find_duplicate`'s (`merge_state::Account`), asked of a table
+        // instead of every entry in turn.
+        if live.has_account_of(inc) {
             report.skipped += 1;
             continue;
         }
 
         // Rule 3: the entry was deleted here, and the file being imported
         // still has it. Importing it is how the user asks for it back.
+        // (Its id is live from here on, so a second copy of it in the same
+        // file meets rule 1, not this.)
         let mut entry = inc.clone();
-        if let Some(idx) = result.tombstones.iter().position(|t| t.id == inc.id) {
-            result.tombstones.remove(idx);
+        if deleted_here.contains(&inc.id) {
+            restored.insert(inc.id);
             entry.updated_at = entry.updated_at.max(now);
         }
 
         // New here (or restored): added.
-        result.entries.push(entry);
+        live.add(entry, inc);
         report.added += 1;
     }
 
+    // Everything of `existing` but its entries is returned as it is — and
+    // its tombstones too, except those of the entries that came back.
+    let mut tombstones = existing.tombstones.clone();
+    if !restored.is_empty() {
+        tombstones.retain(|tombstone| !restored.contains(&tombstone.id));
+    }
+    let result = VaultContents {
+        vault_id: existing.vault_id,
+        entries: live.into_entries(),
+        tombstones,
+        carried: existing.carried.clone(),
+    };
+
     (result, report)
+}
+
+/// The live entries of a vault while an import is merged into it, with the
+/// two tables that make every lookup a single step.
+///
+/// A module of its own so that the merge above *cannot* walk the entries:
+/// the list is private here, and what this module offers is a lookup by id,
+/// a lookup by account, and ways to change one entry. That an import costs
+/// time in proportion to its size, not to its size times the vault's, is
+/// then a property of this interface rather than of how carefully the loop
+/// was written.
+mod merge_state {
+    use super::{Entry, HashMap, Uuid};
+
+    /// What makes two entries "the same account" (`FORMAT.md` §6 rule 2):
+    /// the same secret, issuer and account name — exactly what
+    /// `matches_secret_issuer_account` compares. Borrowed from the entries
+    /// themselves: no copy of a secret is made to index it. (The table
+    /// hashes it with a key that is random per table, as every `HashMap`
+    /// does, so a file cannot be written to make the lookups slow.)
+    #[derive(PartialEq, Eq, Hash)]
+    struct Account<'a> {
+        secret: &'a str,
+        issuer: Option<&'a str>,
+        account: &'a str,
+    }
+
+    impl<'a> Account<'a> {
+        fn of(entry: &'a Entry) -> Self {
+            Account { secret: entry.secret.expose(), issuer: entry.issuer.as_deref(), account: &entry.account }
+        }
+    }
+
+    pub(super) struct Live<'a> {
+        /// The entries as the merged vault will have them.
+        entries: Vec<Entry>,
+        /// For each of `entries`, the entry it is a copy of — in the vault
+        /// being merged into, or in the import — whose secret, issuer and
+        /// account it therefore has: what its `Account` borrows from.
+        copied_from: Vec<&'a Entry>,
+        /// The position of the first live entry with each id.
+        by_id: HashMap<Uuid, usize>,
+        /// How many live entries are each account.
+        accounts: HashMap<Account<'a>, usize>,
+    }
+
+    impl<'a> Live<'a> {
+        /// The live entries of `existing`, copied, and indexed. One step
+        /// for each of them.
+        pub(super) fn of(existing: &'a [Entry]) -> Self {
+            let mut live = Live {
+                entries: Vec::with_capacity(existing.len()),
+                copied_from: Vec::with_capacity(existing.len()),
+                by_id: HashMap::with_capacity(existing.len()),
+                accounts: HashMap::with_capacity(existing.len()),
+            };
+            for entry in existing {
+                live.add(entry.clone(), entry);
+            }
+            live
+        }
+
+        /// Where the live entry with this id is, if there is one.
+        pub(super) fn position_of(&self, id: Uuid) -> Option<usize> {
+            step();
+            self.by_id.get(&id).copied()
+        }
+
+        /// The `updated_at` of the entry at `position`.
+        pub(super) fn updated_at(&self, position: usize) -> i64 {
+            step();
+            self.entries[position].updated_at
+        }
+
+        /// Whether a live entry has the same secret, issuer and account as
+        /// `entry`.
+        pub(super) fn has_account_of(&self, entry: &Entry) -> bool {
+            step();
+            self.accounts.contains_key(&Account::of(entry))
+        }
+
+        /// Puts a copy of `with` in the place of the entry at `position`
+        /// (which is dropped, and its secret wiped with it).
+        pub(super) fn replace(&mut self, position: usize, with: &'a Entry) {
+            step();
+            let was = Account::of(self.copied_from[position]);
+            if let Some(count) = self.accounts.get_mut(&was) {
+                *count -= 1;
+                if *count == 0 {
+                    self.accounts.remove(&was);
+                }
+            }
+            *self.accounts.entry(Account::of(with)).or_insert(0) += 1;
+            self.copied_from[position] = with;
+            self.entries[position] = with.clone();
+        }
+
+        /// Adds `entry`, which is a copy of `copy_of` (but for its
+        /// `updated_at`), after the others.
+        pub(super) fn add(&mut self, entry: Entry, copy_of: &'a Entry) {
+            step();
+            self.by_id.entry(entry.id).or_insert(self.entries.len());
+            *self.accounts.entry(Account::of(copy_of)).or_insert(0) += 1;
+            self.copied_from.push(copy_of);
+            self.entries.push(entry);
+        }
+
+        pub(super) fn into_entries(self) -> Vec<Entry> {
+            self.entries
+        }
+    }
+
+    /// One lookup or one change. Counted in test builds, so that a test can
+    /// say how much work a merge did without timing it.
+    #[inline(always)]
+    fn step() {
+        #[cfg(test)]
+        super::tests::note_merge_step();
+    }
 }
 
 #[cfg(test)]
@@ -3177,8 +3738,9 @@ mod tests {
         }
 
         // The same for a payload that is not JSON, or not an entries
-        // document.
-        for raw in [&b"JBSWY3DPEHPK3PXP"[..], br#"{"entries":[]}"#, br#"{"schema":1}"#, br#"[]"#, b""] {
+        // document. (One with no `schema` at all is refused for that — see
+        // the schema tests — and not as malformed.)
+        for raw in [&b"JBSWY3DPEHPK3PXP"[..], br#"{"schema":1}"#, br#"[]"#, br#"[1]"#, br#""schema""#, b""] {
             let file = seal_raw_bytes(raw, &key, Vec::new(), &[]);
             assert_eq!(open_vault(&file, &key), malformed_payload());
         }
@@ -3652,17 +4214,44 @@ mod tests {
             }
             let file = seal_raw(&payload, &key);
 
+            // What the file holds, element for element, before the ids are
+            // settled (which `open_vault` does on top of this).
+            let as_read = read_file(&file).and_then(|parsed| decrypt_contents(parsed, &key));
+            let schema_is_one = payload["schema"].as_u64() == Some(1);
+
             match open_vault(&file, &key) {
-                Err(e) => proptest::prop_assert_eq!(e, VaultError::Malformed(PAYLOAD_MALFORMED.to_string())),
+                Err(e) => {
+                    proptest::prop_assert_eq!(as_read, Err(e.clone()));
+                    if schema_is_one {
+                        proptest::prop_assert_eq!(e, VaultError::Malformed(PAYLOAD_MALFORMED.to_string()));
+                    } else {
+                        // Any other schema — whatever else is right or wrong
+                        // with the payload — is refused as that.
+                        proptest::prop_assert!(matches!(e, VaultError::UnsupportedSchema(_)), "{:?}", e);
+                    }
+                }
                 Ok(opened) => {
+                    proptest::prop_assert!(schema_is_one);
+                    let as_read = as_read.unwrap();
                     let deleted = payload["entries"]
                         .as_array()
                         .unwrap()
                         .iter()
                         .filter(|element| element.get("deleted_at").is_some_and(|value| !value.is_null()))
                         .count();
-                    proptest::prop_assert_eq!(opened.tombstones.len(), deleted);
-                    proptest::prop_assert_eq!(opened.entries.len() + deleted, elements.len());
+                    proptest::prop_assert_eq!(as_read.tombstones.len(), deleted);
+                    proptest::prop_assert_eq!(as_read.entries.len() + deleted, elements.len());
+
+                    // Opened, every id means one thing, and no account that
+                    // was in the file is gone.
+                    let live_ids: BTreeSet<Uuid> = opened.entries.iter().map(|e| e.id).collect();
+                    proptest::prop_assert_eq!(live_ids.len(), opened.entries.len());
+                    let deleted_ids: BTreeSet<Uuid> = opened.tombstones.iter().map(|t| t.id).collect();
+                    proptest::prop_assert_eq!(deleted_ids.len(), opened.tombstones.len());
+                    proptest::prop_assert!(live_ids.is_disjoint(&deleted_ids));
+                    for read in &as_read.entries {
+                        proptest::prop_assert!(opened.entries.iter().any(|kept| kept.secret == read.secret));
+                    }
 
                     let saved = seal_vault(&opened, &key).unwrap();
                     proptest::prop_assert_eq!(open_vault(&saved, &key), Ok(opened.clone()));
@@ -3677,5 +4266,790 @@ mod tests {
                 }
             }
         }
+    }
+    // ======================================================================
+    // Third security review, and two decisions of the owner's (2026-12-11)
+    // ======================================================================
+
+    use std::cell::{Cell, RefCell};
+
+    /// Something done to an export's bytes between sealing and reading back.
+    type Tamper = Box<dyn Fn(Vec<u8>) -> Vec<u8>>;
+
+    thread_local! {
+        /// Lookups and changes `merge_state::Live` has made on this thread.
+        static MERGE_STEPS: Cell<usize> = const { Cell::new(0) };
+        /// Times the "same account" comparator has been run on this thread.
+        static ENTRIES_COMPARED: Cell<usize> = const { Cell::new(0) };
+        /// What to do to an export between sealing it and reading it back.
+        static EXPORT_TAMPER: RefCell<Option<Tamper>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn note_merge_step() {
+        MERGE_STEPS.with(|steps| steps.set(steps.get() + 1));
+    }
+
+    pub(super) fn note_entry_compared() {
+        ENTRIES_COMPARED.with(|compared| compared.set(compared.get() + 1));
+    }
+
+    pub(super) fn between_sealing_and_reading_back(sealed: Vec<u8>) -> Vec<u8> {
+        EXPORT_TAMPER.with(|tamper| match tamper.borrow().as_ref() {
+            Some(tamper) => tamper(sealed),
+            None => sealed,
+        })
+    }
+
+    /// What `action` returned, how many steps the merge index took for it,
+    /// and how many times one entry was compared with another.
+    fn work_done_by<R>(action: impl FnOnce() -> R) -> (R, usize, usize) {
+        MERGE_STEPS.with(|steps| steps.set(0));
+        ENTRIES_COMPARED.with(|compared| compared.set(0));
+        let result = action();
+        (result, MERGE_STEPS.with(Cell::get), ENTRIES_COMPARED.with(Cell::get))
+    }
+
+    // ---- 2. A merge looks entries up; it does not walk the vault ----------
+
+    /// The merge as it was until 2026-12-11, kept here to say what the
+    /// outcome of a merge *is*: each incoming entry compared with every
+    /// live one. (With one change that only shows on a vault holding two
+    /// tombstones for one id, which no vault this crate opens does: a
+    /// restore removes them all.)
+    fn merge_by_scanning(existing: &VaultContents, incoming: &[Entry], now: i64) -> (VaultContents, MergeReport) {
+        let mut result = existing.clone();
+        let mut report = MergeReport::default();
+        for inc in incoming {
+            if let Some(idx) = result.entries.iter().position(|e| e.id == inc.id) {
+                if inc.updated_at > result.entries[idx].updated_at {
+                    result.entries[idx] = inc.clone();
+                    report.updated += 1;
+                } else {
+                    report.skipped += 1;
+                }
+                continue;
+            }
+            if find_duplicate(&result.entries, inc.secret.expose(), inc.issuer.as_deref(), &inc.account).is_some() {
+                report.skipped += 1;
+                continue;
+            }
+            let mut entry = inc.clone();
+            if result.tombstones.iter().any(|t| t.id == inc.id) {
+                result.tombstones.retain(|t| t.id != inc.id);
+                entry.updated_at = entry.updated_at.max(now);
+            }
+            result.entries.push(entry);
+            report.added += 1;
+        }
+        (result, report)
+    }
+
+    /// A vault of `live` accounts and `deleted` tombstones, and an import
+    /// of `incoming` entries that between them meet every rule: a quarter
+    /// are newer copies of live entries, a quarter older copies, a quarter
+    /// the same account under another id or a deleted entry coming back,
+    /// and a quarter new. Every secret and issuer is the same and the
+    /// account names differ only at the end — the shape that made the old
+    /// merge slowest.
+    fn a_vault_and_an_import(live: usize, deleted: usize, incoming: usize) -> (VaultContents, Vec<Entry>) {
+        let id = |kind: u128, n: usize| Uuid::from_u128((kind << 64) | n as u128);
+        let named = |id: Uuid, n: usize, updated_at: i64| {
+            entry(id, "The same issuer for all of them", &format!("an account name that is long {n:08}"), "JBSWY3DPEHPK3PXP", updated_at)
+        };
+
+        let mut vault = VaultContents::with_entries(Uuid::from_u128(7), (0..live).map(|n| named(id(1, n), n, 100)).collect());
+        vault.tombstones = (0..deleted).map(|n| Tombstone { id: id(2, n), deleted_at: 50 }).collect();
+
+        let import = (0..incoming)
+            .map(|n| match n % 4 {
+                0 => named(id(1, n % live.max(1)), n % live.max(1), 200),
+                1 => named(id(1, n % live.max(1)), n % live.max(1), 50),
+                2 if n % 8 == 2 => named(id(3, n), n % live.max(1), 100),
+                2 => named(id(2, n % deleted.max(1)), live + incoming + n, 10),
+                _ => named(id(4, n), live + n, 100),
+            })
+            .collect();
+        (vault, import)
+    }
+
+    #[test]
+    fn a_merge_looks_each_entry_up_and_compares_none_with_another() {
+        for size in [250usize, 1_000, 4_000] {
+            let (vault, import) = a_vault_and_an_import(size, size / 4, size);
+
+            let ((merged, report), steps, compared) = work_done_by(|| merge_entries(&vault, &import, 1_000));
+
+            // No entry was compared with another — the old merge made
+            // `size × size / 2` such comparisons here, each of two strings
+            // that agree for their first thirty characters.
+            assert_eq!(compared, 0, "{size} entries");
+            // And the work is so much per entry: one step to index each
+            // live entry, and at most three for each incoming one (its id
+            // looked up; then its time compared and perhaps replaced, or
+            // its account looked up and perhaps added).
+            assert!(steps <= vault.entries.len() + 3 * import.len(), "{size} entries: {steps} steps");
+            assert!(steps >= vault.entries.len() + import.len(), "{size} entries: {steps} steps");
+
+            // It did all four things, and what it did is what the merge
+            // has always done.
+            assert!(report.added > 0 && report.updated > 0 && report.skipped > 0, "{report:?}");
+            assert_eq!(report.added + report.updated + report.skipped, import.len());
+            assert!(merged.tombstones.len() < vault.tombstones.len(), "some came back");
+            let (by_scanning, compared_by_scanning) = {
+                let (outcome, _, compared) = work_done_by(|| merge_by_scanning(&vault, &import, 1_000));
+                (outcome, compared)
+            };
+            assert_eq!((merged, report), by_scanning, "{size} entries");
+            assert!(compared_by_scanning > size * size / 16, "the old way really was quadratic: {compared_by_scanning}");
+        }
+    }
+
+    #[test]
+    fn the_merge_cannot_reach_the_entries_except_one_at_a_time() {
+        // By construction, not by counting: the list of live entries is
+        // private to `merge_state`, which offers no way to walk it. These
+        // are all the ways in. (Adding one that hands the list out would
+        // compile; it would also be the place to look.)
+        let existing = [entry(Uuid::from_u128(1), "Example", "alice", "JBSWY3DPEHPK3PXP", 10)];
+        let other = entry(Uuid::from_u128(1), "Example", "alice again", "JBSWY3DPEHPK3PXP", 20);
+        let added = entry(Uuid::from_u128(2), "Example", "bob", "KRSXG5CTMVRXEZLU", 30);
+
+        let mut live = merge_state::Live::of(&existing);
+        let position: Option<usize> = live.position_of(Uuid::from_u128(1));
+        assert_eq!(position, Some(0));
+        assert_eq!(live.position_of(Uuid::from_u128(2)), None);
+        let _: i64 = live.updated_at(0);
+        assert!(live.has_account_of(&existing[0]) && !live.has_account_of(&other));
+
+        // Replacing an entry moves it from one account to the other in the
+        // table; adding one adds its account and its id.
+        live.replace(0, &other);
+        assert!(!live.has_account_of(&existing[0]) && live.has_account_of(&other));
+        live.add(added.clone(), &added);
+        assert_eq!(live.position_of(Uuid::from_u128(2)), Some(1));
+        assert!(live.has_account_of(&added));
+        assert_eq!(live.into_entries(), vec![other, added]);
+    }
+
+    #[test]
+    fn restoring_an_entry_removes_every_tombstone_it_had() {
+        // A vault with two tombstones for one id is a contradiction this
+        // crate no longer opens a file into (`settle_ids`), and never
+        // makes. Handed one all the same, a merge does not leave half of
+        // it: the entry that comes back is live and not also deleted.
+        let id = Uuid::from_u128(9);
+        let mut vault = VaultContents::new(Uuid::new_v4());
+        vault.tombstones = vec![
+            Tombstone { id, deleted_at: 5 },
+            Tombstone { id: Uuid::from_u128(10), deleted_at: 6 },
+            Tombstone { id, deleted_at: 7 },
+        ];
+        let (merged, report) = merge_entries(&vault, &[entry(id, "Example", "alice", "JBSWY3DPEHPK3PXP", 1)], 100);
+        assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: 0 });
+        assert_eq!(merged.tombstones, vec![Tombstone { id: Uuid::from_u128(10), deleted_at: 6 }]);
+        assert_eq!(merged.entries[0].updated_at, 100);
+    }
+
+    fn small_entry() -> impl Strategy<Value = Entry> {
+        (0u128..6, proptest::option::of("[AB]"), "[xy]", proptest::sample::select(vec!["JBSWY3DPEHPK3PXP", "KRSXG5CTMVRXEZLU"]), 0i64..6)
+            .prop_map(|(id, issuer, account, secret, updated_at)| {
+                let mut e = entry(Uuid::from_u128(id), "", &account, secret, updated_at);
+                e.issuer = issuer;
+                e
+            })
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(4000))]
+
+        /// Whatever is merged into whatever, the outcome is the one the
+        /// merge had when it compared every entry with every other: the
+        /// same vault, entry for entry and in the same order, and the same
+        /// counts. The ids, accounts and times are drawn from so few that
+        /// every rule, and every way two rules can meet, comes up — the
+        /// same id live twice, an id live and deleted, the same account
+        /// arriving twice in one file, a replaced entry changing which
+        /// account it is.
+        #[test]
+        fn a_merge_has_the_outcome_it_had_when_it_compared_every_entry_with_every_other(
+            live in proptest::collection::vec(small_entry(), 0..7),
+            deleted in proptest::collection::btree_map(0u128..8, 0i64..6, 0..4),
+            incoming in proptest::collection::vec(small_entry(), 0..9),
+            now in 0i64..8,
+        ) {
+            let mut vault = VaultContents::with_entries(Uuid::from_u128(77), live);
+            vault.tombstones = deleted.into_iter().map(|(id, deleted_at)| Tombstone { id: Uuid::from_u128(id), deleted_at }).collect();
+            vault.carried.payload_fields.insert("later".to_string(), serde_json::json!(1));
+
+            proptest::prop_assert_eq!(merge_entries(&vault, &incoming, now), merge_by_scanning(&vault, &incoming, now));
+        }
+    }
+
+    // ---- 3 and 4. What is read back is compared entry for entry ------------
+
+    #[test]
+    fn entries_read_back_as_meant_only_when_every_field_of_every_entry_is_the_same() {
+        let mut second = fully_populated_entry();
+        second.id = Uuid::new_v4();
+        second.entry_type = EntryType::Hotp;
+        second.period = None;
+        second.counter = Some(7);
+        let mut meant = vec![fully_populated_entry(), second];
+        for entry in &mut meant {
+            entry.ext.insert("future_field".to_string(), serde_json::json!({ "kept": [1, 2.5, null] }));
+        }
+        assert!(entries_read_back_as_meant(&meant.clone(), &meant));
+        assert!(entries_read_back_as_meant(&[], &[]));
+
+        // One more, one fewer, or the same two the other way round.
+        assert!(!entries_read_back_as_meant(&meant[..1], &meant));
+        assert!(!entries_read_back_as_meant(&[meant.clone(), meant.clone()].concat(), &meant));
+        assert!(!entries_read_back_as_meant(&[meant[1].clone(), meant[0].clone()], &meant));
+
+        // Each field, changed on its own in either entry.
+        type Change = (&'static str, Box<dyn Fn(&mut Entry)>);
+        let changes: Vec<Change> = vec![
+            ("id", Box::new(|e| e.id = Uuid::new_v4())),
+            ("type", Box::new(|e| e.entry_type = if e.entry_type == EntryType::Totp { EntryType::Hotp } else { EntryType::Totp })),
+            ("issuer", Box::new(|e| e.issuer = Some("Another".to_string()))),
+            ("issuer gone", Box::new(|e| e.issuer = None)),
+            ("account", Box::new(|e| e.account.push('x'))),
+            ("secret", Box::new(|e| e.secret = "KRSXG5CTMVRXEZLU".into())),
+            ("algorithm", Box::new(|e| e.algorithm = Algorithm::Sha512)),
+            ("digits", Box::new(|e| e.digits = 7)),
+            ("period", Box::new(|e| e.period = Some(e.period.unwrap_or(30) + 1))),
+            ("counter", Box::new(|e| e.counter = Some(e.counter.unwrap_or(0) + 1))),
+            ("note", Box::new(|e| e.note = Some("another note".to_string()))),
+            ("favorite", Box::new(|e| e.favorite = !e.favorite)),
+            ("sort", Box::new(|e| e.sort += 1)),
+            ("created_at", Box::new(|e| e.created_at += 1)),
+            ("updated_at", Box::new(|e| e.updated_at += 1)),
+            ("an unknown field more", Box::new(|e| { e.ext.insert("later".to_string(), serde_json::json!(1)); })),
+            ("an unknown field changed", Box::new(|e| { e.ext.insert("future_field".to_string(), serde_json::json!("changed")); })),
+            ("the unknown fields gone", Box::new(|e| e.ext.clear())),
+        ];
+        for (what, change) in &changes {
+            for which in 0..meant.len() {
+                let mut read_back = meant.clone();
+                change(&mut read_back[which]);
+                assert_ne!(read_back, meant, "{what}: the change changes something");
+                assert!(!entries_read_back_as_meant(&read_back, &meant), "{what}, entry {which}");
+                assert!(!entries_read_back_as_meant(&meant, &read_back), "{what}, entry {which}, the other way");
+            }
+        }
+
+        // The one difference that is expected: an unknown field named like
+        // one of an entry's own is never written, so it is not read back.
+        let mut with_a_reserved_key = meant.clone();
+        with_a_reserved_key[0].ext.insert("secret".to_string(), serde_json::json!("not written"));
+        with_a_reserved_key[0].ext.insert("deleted_at".to_string(), serde_json::json!(5));
+        assert!(entries_read_back_as_meant(&meant, &with_a_reserved_key));
+        assert!(!entries_read_back_as_meant(&with_a_reserved_key, &meant), "but one that was read back was written");
+    }
+
+    /// An export key made the cheap way, for the tests of what is done with
+    /// one.
+    fn export_key() -> ExportKey {
+        ExportKey::derive_with(PASSPHRASE, FAST).unwrap()
+    }
+
+    /// Runs `action` with `tamper` applied to every export between its
+    /// sealing and its read-back.
+    fn with_exports_tampered_by<R>(tamper: impl Fn(Vec<u8>) -> Vec<u8> + 'static, action: impl FnOnce() -> R) -> R {
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                EXPORT_TAMPER.with(|slot| slot.borrow_mut().take());
+            }
+        }
+        EXPORT_TAMPER.with(|slot| *slot.borrow_mut() = Some(Box::new(tamper)));
+        let _restore = Restore;
+        action()
+    }
+
+    #[test]
+    fn an_export_is_read_back_before_it_is_returned_and_one_that_does_not_read_back_is_an_error() {
+        let failed = Err(VaultError::Malformed(EXPORT_VERIFICATION_FAILED.to_string()));
+        let mut contents = VaultContents::with_entries(Uuid::new_v4(), many_entries(3));
+        contents.entries[1].ext.insert("later_field".to_string(), serde_json::json!({ "n": 1 }));
+        contents.carried.payload_fields.insert("later_payload_field".to_string(), serde_json::json!([1, 2]));
+        contents.tombstones.push(Tombstone { id: Uuid::new_v4(), deleted_at: 9 });
+
+        // Untouched, it reads back, and is the file a reader opens.
+        let export = export_key().seal(&contents).unwrap();
+        assert_eq!(open_vault_with_passphrase(&export, PASSPHRASE).unwrap().entries, contents.entries);
+
+        // Damaged between the sealing and the read-back — which is where a
+        // fault in the sealing would show — no file comes back. One byte of
+        // the payload, of the nonce, of the slot; a field added at the top;
+        // the file cut short; the file replaced by another vault's.
+        let edit = |change: fn(&mut JsonValue)| {
+            move |sealed: Vec<u8>| {
+                let mut file: JsonValue = serde_json::from_slice(&sealed).unwrap();
+                change(&mut file);
+                serde_json::to_vec(&file).unwrap()
+            }
+        };
+        let flip_first = |text: &mut JsonValue| {
+            let old = text.as_str().unwrap().to_string();
+            let flipped = if old.starts_with('A') { 'B' } else { 'A' };
+            *text = JsonValue::String(format!("{flipped}{}", &old[1..]));
+        };
+        let tampers: Vec<(&str, Tamper)> = vec![
+            ("a byte of the payload", Box::new(edit(|file| { let old = file["payload"].as_str().unwrap().to_string(); file["payload"] = JsonValue::String(format!("{}{}", if old.starts_with('A') { 'B' } else { 'A' }, &old[1..])); }))),
+            ("a byte of the nonce", Box::new(edit(|file| { let old = file["nonce"].as_str().unwrap().to_string(); file["nonce"] = JsonValue::String(format!("{}{}", if old.starts_with('A') { 'B' } else { 'A' }, &old[1..])); }))),
+            ("the slot's salt", Box::new(edit(|file| { file["slots"][0]["salt"] = serde_json::json!("AAAAAAAAAAAAAAAAAAAAAA=="); }))),
+            ("the slot's parameters", Box::new(edit(|file| { file["slots"][0]["t"] = serde_json::json!(2); }))),
+            ("a second slot", Box::new(edit(|file| { let slot = file["slots"][0].clone(); file["slots"].as_array_mut().unwrap().push(slot); }))),
+            ("no slot", Box::new(edit(|file| { file["slots"] = serde_json::json!([]); }))),
+            ("a field at the top", Box::new(edit(|file| { file["later_top_level"] = serde_json::json!(true); }))),
+            ("the vault id", Box::new(edit(|file| { file["vault_id"] = serde_json::json!(Uuid::new_v4()); }))),
+            ("cut short", Box::new(|sealed: Vec<u8>| sealed[..sealed.len() / 2].to_vec())),
+            ("not a file at all", Box::new(|_| b"not a vault".to_vec())),
+        ];
+        let _ = flip_first;
+        for (what, tamper) in tampers {
+            let result = with_exports_tampered_by(tamper, || export_key().seal(&contents));
+            assert_eq!(result, failed, "{what}");
+        }
+
+        // The public function goes the same way.
+        let result = with_exports_tampered_by(|sealed| sealed[..10].to_vec(), || seal_export(&contents, PASSPHRASE, FAST));
+        assert_eq!(result, failed);
+        // And with nothing in the way, it is as it was.
+        assert!(seal_export(&contents, PASSPHRASE, FAST).is_ok());
+    }
+
+    #[test]
+    fn an_export_whose_slot_wraps_some_other_key_than_its_payloads_is_not_returned() {
+        // The fault a read-back under the export's own key would not see:
+        // the payload is fine, the slot is fine, and the slot's key is not
+        // the payload's. Nobody could open that file with the passphrase.
+        // The read-back unwraps the key *from the slot in the file* and
+        // opens the payload with that.
+        let contents = VaultContents::with_entries(Uuid::new_v4(), many_entries(2));
+        let right = export_key();
+        let wrong = export_key();
+        let crossed = ExportKey { key: right.key.clone(), slot: wrong.slot.clone(), wrapping_key: wrong.wrapping_key };
+        assert_eq!(crossed.seal(&contents), Err(VaultError::Malformed(EXPORT_VERIFICATION_FAILED.to_string())));
+
+        // Nor one whose slot was derived from a different passphrase than
+        // the wrapping key that is checked against it.
+        let other_passphrase = ExportKey::derive_with("another passphrase entirely", FAST).unwrap();
+        let mismatched = ExportKey { key: right.key.clone(), slot: right.slot.clone(), wrapping_key: other_passphrase.wrapping_key };
+        assert_eq!(mismatched.seal(&contents), Err(VaultError::Malformed(EXPORT_VERIFICATION_FAILED.to_string())));
+
+        // The key that was really made reads back.
+        assert!(right.seal(&contents).is_ok());
+    }
+
+    #[test]
+    fn the_read_back_of_an_export_compares_what_is_in_it_with_what_was_meant() {
+        let failed = Err(VaultError::Malformed(EXPORT_VERIFICATION_FAILED.to_string()));
+        let mut meant = VaultContents::with_entries(Uuid::new_v4(), many_entries(3));
+        meant.carried.payload_fields.insert("later_payload_field".to_string(), serde_json::json!("keep"));
+        let key = export_key();
+        let sealed = seal_file(
+            FileParts {
+                vault_id: meant.vault_id,
+                entries: &meant.entries,
+                tombstones: &[],
+                payload_fields: &meant.carried.payload_fields,
+                slots: vec![key.slot.clone()],
+                file_fields: &BTreeMap::new(),
+            },
+            &key.key,
+        )
+        .unwrap();
+        assert_eq!(verify_export(&sealed, &meant, &key.slot, &key.wrapping_key), Ok(()));
+
+        let differing = |change: &dyn Fn(&mut VaultContents)| {
+            let mut other = meant.clone();
+            change(&mut other);
+            other
+        };
+        for (what, other) in [
+            ("an entry fewer", differing(&|v| { v.entries.pop(); })),
+            ("an entry more", differing(&|v| v.entries.push(entry(Uuid::new_v4(), "x", "y", "JBSWY3DPEHPK3PXP", 1)))),
+            ("an entry's account", differing(&|v| v.entries[1].account.push('!'))),
+            ("an entry's secret", differing(&|v| v.entries[2].secret = "KRSXG5CTMVRXEZLU".into())),
+            ("an entry's unknown field", differing(&|v| { v.entries[0].ext.insert("later".to_string(), serde_json::json!(1)); })),
+            ("the order", differing(&|v| v.entries.swap(0, 2))),
+            ("a payload-level field", differing(&|v| { v.carried.payload_fields.insert("later_payload_field".to_string(), serde_json::json!("lose")); })),
+            ("the payload-level fields", differing(&|v| v.carried.payload_fields.clear())),
+            ("the vault id", differing(&|v| v.vault_id = Uuid::new_v4())),
+        ] {
+            assert_eq!(verify_export(&sealed, &other, &key.slot, &key.wrapping_key), failed, "{what}");
+        }
+
+        // What an export leaves out is not expected back: the tombstones,
+        // the device file's slots and its top-level fields.
+        let with_what_is_left_out = differing(&|v| {
+            v.tombstones.push(Tombstone { id: Uuid::new_v4(), deleted_at: 1 });
+            v.carried.file_fields.insert("device_only".to_string(), serde_json::json!(1));
+            v.carried.slots.push(Slot { slot_type: "device".to_string(), fields: BTreeMap::new() });
+        });
+        assert_eq!(verify_export(&sealed, &with_what_is_left_out, &key.slot, &key.wrapping_key), Ok(()));
+
+        // A file with a tombstone in it is not an export.
+        let with_a_tombstone = seal_file(
+            FileParts {
+                vault_id: meant.vault_id,
+                entries: &meant.entries,
+                tombstones: &[Tombstone { id: Uuid::new_v4(), deleted_at: 1 }],
+                payload_fields: &meant.carried.payload_fields,
+                slots: vec![key.slot.clone()],
+                file_fields: &BTreeMap::new(),
+            },
+            &key.key,
+        )
+        .unwrap();
+        assert_eq!(verify_export(&with_a_tombstone, &meant, &key.slot, &key.wrapping_key), failed);
+    }
+
+    // ---- Decision B: a payload schema other than 1 is refused -------------
+
+    fn schema_refused(schema: u32) -> Result<VaultContents, VaultError> {
+        Err(VaultError::UnsupportedSchema(schema))
+    }
+
+    #[test]
+    fn a_payload_of_any_schema_but_one_is_refused_on_every_way_in_and_read_as_nothing() {
+        let key = crypto::VaultKey::generate();
+        let good_entry = live_json(Uuid::new_v4(), "alice", "JBSWY3DPEHPK3PXP");
+        let export_slot = || {
+            let wrap = crypto::wrap_key_with_passphrase_params(&key, PASSPHRASE, FAST).unwrap();
+            vec![Slot::from_passphrase(&wrap)]
+        };
+
+        // (what the payload has for `schema`, what the refusal carries)
+        let cases: Vec<(&str, u32)> = vec![
+            ("2", 2),
+            ("0", 0),
+            ("7", 7),
+            ("99999", 99_999),
+            ("100000", 100_000),
+            ("4294967296", 100_000),
+            ("18446744073709551615", 100_000),
+            // Not the whole number 1, written as a JSON integer.
+            ("1.0", 0),
+            ("1e0", 0),
+            ("-1", 0),
+            ("\"1\"", 0),
+            ("true", 0),
+            ("null", 0),
+            ("[1]", 0),
+            ("{\"schema\":1}", 0),
+            ("18446744073709551616", 0),
+        ];
+        for (schema, carried) in cases {
+            // A payload that is otherwise exactly what this version reads…
+            let readable = format!(r#"{{"schema":{schema},"entries":[{good_entry}]}}"#);
+            // …and one that this version could make nothing of — as a later
+            // schema may well be. It is refused for its schema all the
+            // same, not as malformed.
+            let unreadable = format!(r#"{{"entries":{{"by_id":{{}}}},"schema":{schema},"accounts":"elsewhere"}}"#);
+
+            for payload in [readable, unreadable] {
+                let device_file = seal_raw_bytes(payload.as_bytes(), &key, Vec::new(), &[]);
+                assert_eq!(open_vault(&device_file, &key), schema_refused(carried), "{payload}");
+
+                let export_file = seal_raw_bytes(payload.as_bytes(), &key, export_slot(), &[]);
+                assert_eq!(open_vault_with_passphrase(&export_file, PASSPHRASE), schema_refused(carried), "{payload}");
+            }
+        }
+
+        // No `schema` at all.
+        let none = format!(r#"{{"entries":[{good_entry}]}}"#);
+        assert_eq!(open_vault(&seal_raw_bytes(none.as_bytes(), &key, Vec::new(), &[]), &key), schema_refused(0));
+
+        // A payload that says it twice is not chosen between, even if both
+        // say 1: it is malformed.
+        for twice in [r#"{"schema":1,"schema":1,"entries":[]}"#, r#"{"schema":1,"entries":[],"schema":2}"#] {
+            assert_eq!(open_vault(&seal_raw_bytes(twice.as_bytes(), &key, Vec::new(), &[]), &key), malformed_payload());
+        }
+
+        // And schema 1 is read, wherever in the payload it is written.
+        for one in [
+            format!(r#"{{"schema":1,"entries":[{good_entry}]}}"#),
+            format!(r#"{{"entries":[{good_entry}],"later":{{"schema":7}},"schema":1}}"#),
+            format!(r#"{{ "entries" : [{good_entry}] , "schema" : 1 }}"#),
+        ] {
+            let opened = open_vault(&seal_raw_bytes(one.as_bytes(), &key, Vec::new(), &[]), &key).unwrap();
+            assert_eq!(opened.entries.len(), 1, "{one}");
+        }
+
+        // What the refusal says, and that it is not the one for the file's
+        // `version`.
+        assert_eq!(
+            VaultError::UnsupportedSchema(7).to_string(),
+            "unsupported payload schema 7 (this build only reads schema 1)"
+        );
+        assert_eq!(
+            VaultError::UnsupportedSchema(100_000).to_string(),
+            "unsupported payload schema 100000 or more (this build only reads schema 1)"
+        );
+        assert_ne!(VaultError::UnsupportedSchema(2), VaultError::UnsupportedVersion(2));
+    }
+
+    #[test]
+    fn every_file_this_code_base_has_written_says_schema_one() {
+        // The writer has written the constant, and the constant has been 1,
+        // in every revision since the crate was created (`git log -S
+        // PAYLOAD_SCHEMA`). These are the three files that exist from
+        // before today; each is decrypted here and its payload looked at.
+        assert_eq!(PAYLOAD_SCHEMA, 1);
+
+        let schema_of = |bytes: &[u8], key: &crypto::VaultKey| payload_json(bytes, key)["schema"].clone();
+        let key_from_the_slot = |bytes: &[u8], passphrase: &str| {
+            let file: VaultFile = serde_json::from_slice(bytes).unwrap();
+            crypto::unwrap_key_from_passphrase(&file.slots.iter().find_map(Slot::as_passphrase).unwrap(), passphrase).unwrap()
+        };
+
+        let golden = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/s5_export_sample.ferrumvault")).unwrap();
+        assert_eq!(schema_of(&golden, &key_from_the_slot(&golden, "s5-fixture-passphrase-do-not-reuse")), serde_json::json!(1));
+
+        let export = fixture("prerelease_export_with_full_entry_tombstone.ferrumvault");
+        assert_eq!(schema_of(&export, &key_from_the_slot(&export, PRERELEASE_PASSPHRASE)), serde_json::json!(1));
+
+        let device = fixture("prerelease_device_vault_with_full_entry_tombstone.ferrumvault");
+        assert_eq!(schema_of(&device, &crypto::VaultKey::from_bytes([0x42; crypto::KEY_LEN])), serde_json::json!(1));
+
+        // And everything written today.
+        let key = crypto::VaultKey::generate();
+        let contents = VaultContents::with_entries(Uuid::new_v4(), many_entries(1));
+        assert_eq!(schema_of(&seal_vault(&contents, &key).unwrap(), &key), serde_json::json!(1));
+        let export = seal_export(&contents, PASSPHRASE, FAST).unwrap();
+        assert_eq!(schema_of(&export, &key_from_the_slot(&export, PASSPHRASE)), serde_json::json!(1));
+    }
+
+    // ---- Decision A: the size of an entry's unknown fields ----------------
+
+    /// `value` with every number replaced by one that is written in exactly
+    /// twenty-four characters.
+    fn with_numbers_at_their_longest(value: &JsonValue) -> JsonValue {
+        match value {
+            JsonValue::Number(_) => serde_json::json!(-2.225_073_858_507_201_4e-308),
+            JsonValue::Array(items) => JsonValue::Array(items.iter().map(with_numbers_at_their_longest).collect()),
+            JsonValue::Object(members) => {
+                JsonValue::Object(members.iter().map(|(name, member)| (name.clone(), with_numbers_at_their_longest(member))).collect())
+            }
+            other => other.clone(),
+        }
+    }
+
+    #[test]
+    fn the_size_of_unknown_fields_is_their_compact_json_with_every_number_counted_as_twenty_four_bytes() {
+        let fields = |value: JsonValue| -> BTreeMap<String, JsonValue> { value.as_object().unwrap().clone().into_iter().collect() };
+        let written = |fields: &BTreeMap<String, JsonValue>| serde_json::to_vec(fields).unwrap().len();
+
+        // The rule, case by case, as `FORMAT.md` gives it.
+        assert_eq!(unknown_fields_size(&BTreeMap::new()), 2, "{{}}");
+        assert_eq!(unknown_fields_size(&fields(serde_json::json!({ "a": null }))), "{\"a\":null}".len());
+        assert_eq!(unknown_fields_size(&fields(serde_json::json!({ "a": true, "b": false }))), "{\"a\":true,\"b\":false}".len());
+        assert_eq!(unknown_fields_size(&fields(serde_json::json!({ "a": "text" }))), "{\"a\":\"text\"}".len());
+        assert_eq!(unknown_fields_size(&fields(serde_json::json!({ "a": [] }))), "{\"a\":[]}".len());
+        assert_eq!(unknown_fields_size(&fields(serde_json::json!({ "a": {} }))), "{\"a\":{}}".len());
+        assert_eq!(unknown_fields_size(&fields(serde_json::json!({ "a": ["x", ["y"], { "k": "z" }] }))), r#"{"a":["x",["y"],{"k":"z"}]}"#.len());
+        // A number is 24, whatever it is and however a writer would put it.
+        for number in [serde_json::json!(0), serde_json::json!(-1), serde_json::json!(1e2), serde_json::json!(u64::MAX), serde_json::json!(0.1)] {
+            assert_eq!(unknown_fields_size(&fields(serde_json::json!({ "n": number }))), "{\"n\":}".len() + 24, "{number}");
+        }
+        assert_eq!(UNKNOWN_FIELD_NUMBER_SIZE, 24);
+        assert_eq!(serde_json::to_string(&serde_json::json!(-2.225_073_858_507_201_4e-308)).unwrap().len(), 24);
+        assert_eq!(serde_json::to_string(&serde_json::json!(u64::MAX)).unwrap().len(), 20);
+        assert_eq!(serde_json::to_string(&serde_json::json!(i64::MIN)).unwrap().len(), 20);
+
+        // The characters of a string and of a member's name: two for a
+        // quotation mark or a backslash and for the five short escapes, six
+        // for any other control character, and its UTF-8 bytes for
+        // everything else — including the solidus, DEL and U+2028, which
+        // some writers escape and this measure does not.
+        let awkward = "plain \" \\ \u{8} \t \n \u{c} \r \0 \u{1f} / \u{7f} é 東 👍 \u{2028}";
+        assert_eq!(unknown_fields_size(&fields(serde_json::json!({ awkward: awkward }))), written(&fields(serde_json::json!({ awkward: awkward }))));
+        for c in (0u32..0x300).filter_map(char::from_u32) {
+            let one = fields(serde_json::json!({ "k": c.to_string() }));
+            assert_eq!(unknown_fields_size(&one), written(&one), "U+{:04X}", u32::from(c));
+        }
+
+        // And for anything: what this implementation would write, were
+        // every number at its longest.
+        let tree = serde_json::json!({
+            "later_field": { "list": [1, 2.5, "three", null, true, [], {}], "name": "a\nb", "deep": { "deeper": [{ "x": -7 }] } },
+            "another": "é",
+            "": 0
+        });
+        assert_eq!(unknown_fields_size(&fields(tree.clone())), written(&fields(with_numbers_at_their_longest(&tree))));
+        // The order of members does not change it (a map has none; the same
+        // members counted from a differently-ordered text are the same).
+        let reordered: JsonValue = serde_json::from_str(r#"{"b":[1,"x"],"a":{"z":null,"y":"q"}}"#).unwrap();
+        let ordered: JsonValue = serde_json::from_str(r#"{"a":{"y":"q","z":null},"b":[1,"x"]}"#).unwrap();
+        assert_eq!(unknown_fields_size(&fields(reordered)), unknown_fields_size(&fields(ordered)));
+    }
+
+    /// An entry whose unknown fields measure exactly `size` bytes.
+    fn entry_with_unknown_fields_of(size: usize) -> Entry {
+        let mut e = entry(Uuid::new_v4(), "Example", "alice@example.com", "JBSWY3DPEHPK3PXP", 100);
+        // `{"pad":"…"}` is 10 bytes around the padding.
+        e.ext.insert("pad".to_string(), JsonValue::String("x".repeat(size - 10)));
+        assert_eq!(unknown_fields_size(&e.ext), size);
+        e
+    }
+
+    #[test]
+    fn a_vault_with_an_account_over_the_unknown_data_cap_is_not_exported_and_one_at_the_cap_is() {
+        assert_eq!(MAX_IMPORT_ENTRY_UNKNOWN_BYTES, 65_536);
+        let refused = Err(VaultError::Malformed(EXPORT_ENTRY_UNKNOWN_FIELDS_TOO_LARGE.to_string()));
+
+        // At the cap: exported, and the unknown data is in the export.
+        let at_the_cap = VaultContents::with_entries(Uuid::new_v4(), vec![entry_with_unknown_fields_of(65_536)]);
+        assert_eq!(at_the_cap.check_exportable(), Ok(()));
+        let export = seal_export(&at_the_cap, PASSPHRASE, FAST).unwrap();
+        assert_eq!(import_entries(&export, PASSPHRASE).unwrap(), at_the_cap.entries);
+
+        // One byte over, on one account among others: no export — refused
+        // before any key is derived, in both steps of an export.
+        let mut entries = many_entries(3);
+        entries.insert(1, entry_with_unknown_fields_of(65_537));
+        let over = VaultContents::with_entries(Uuid::new_v4(), entries);
+        assert_eq!(over.check_exportable().map_err(Err::<VaultContents, _>), Err(refused.clone()));
+        assert_eq!(seal_export(&over, PASSPHRASE, FAST).map(|_| ()), refused.clone().map(|_: VaultContents| ()));
+        assert_eq!(export_key().seal(&over).map(|_| ()), refused.clone().map(|_: VaultContents| ()));
+        let started = std::time::Instant::now();
+        assert!(seal_vault_for_export(&over, PASSPHRASE).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_millis(500), "no key was derived for it");
+
+        // The on-device file is not second-guessed: it is saved and opened
+        // whatever its entries carry.
+        let key = crypto::VaultKey::generate();
+        assert_eq!(open_vault(&seal_vault(&over, &key).unwrap(), &key).unwrap(), over);
+    }
+
+    // ---- Ids that appear more than once in a device file -------------------
+
+    #[test]
+    fn a_device_file_that_uses_an_id_more_than_once_opens_into_a_vault_in_which_every_id_means_one_thing() {
+        let key = crypto::VaultKey::generate();
+        let id = |n: u128| Uuid::from_u128(0x1000_0000_0000_4000_8000_0000_0000_0000 | n);
+        let live = |id: Uuid, account: &str, secret: &str, updated_at: i64| {
+            let mut element = live_json(id, account, secret);
+            element["updated_at"] = serde_json::json!(updated_at);
+            element
+        };
+        let deleted = |id: Uuid, deleted_at: i64| serde_json::json!({ "id": id, "deleted_at": deleted_at });
+
+        let file = seal_raw(
+            &payload_of(vec![
+                // The same id live twice with the same secret: one account,
+                // saved twice. The later copy is kept, where the first was.
+                live(id(1), "saved-twice (older)", "JBSWY3DPEHPK3PXP", 10),
+                live(id(2), "between", "KRSXG5CTMVRXEZLU", 10),
+                live(id(1), "saved-twice (newer)", "JBSWY3DPEHPK3PXP", 20),
+                // The same id live twice with different secrets: two
+                // accounts. Both stay; the later gets another id.
+                live(id(3), "first of two", "JBSWY3DPEHPK3PXP", 10),
+                live(id(3), "second of two", "KRSXG5CTMVRXEZLU", 10),
+                live(id(3), "third of two", "MZXW6YTBOI", 10),
+                // An id that is live and deleted: it is live.
+                deleted(id(2), 500),
+                // An id deleted twice: one tombstone, the later time.
+                deleted(id(4), 100),
+                deleted(id(5), 300),
+                deleted(id(4), 200),
+            ]),
+            &key,
+        );
+
+        let opened = open_vault(&file, &key).unwrap();
+        let shown: Vec<(Uuid, &str)> = opened.entries.iter().map(|e| (e.id, e.account.as_str())).collect();
+        assert_eq!(
+            shown,
+            vec![
+                (id(1), "saved-twice (newer)"),
+                (id(2), "between"),
+                (id(3), "first of two"),
+                // id(3) with the lowest number XORed in that gives an id
+                // nothing here has: not 1 or 2 (those give ids 2 and 1,
+                // which are taken) but 3; and then, for the third, 4.
+                (id(3 ^ 3), "second of two"),
+                (id(3 ^ 4), "third of two"),
+            ]
+        );
+        assert_eq!(opened.tombstones, vec![Tombstone { id: id(4), deleted_at: 200 }, Tombstone { id: id(5), deleted_at: 300 }]);
+
+        // Nothing about it is random: the same file is the same vault every
+        // time, and what it is saved as opens as itself.
+        assert_eq!(open_vault(&file, &key).unwrap(), opened);
+        let saved = seal_vault(&opened, &key).unwrap();
+        assert_eq!(open_vault(&saved, &key).unwrap(), opened);
+
+        // A new id never lands on one that is taken: here the first
+        // candidate is, so the next is used.
+        let file = seal_raw(
+            &payload_of(vec![
+                live(id(8), "a", "JBSWY3DPEHPK3PXP", 1),
+                live(id(8 ^ 1), "the first candidate is taken", "JBSWY3DPEHPK3PXP", 1),
+                live(id(8), "b", "KRSXG5CTMVRXEZLU", 1),
+            ]),
+            &key,
+        );
+        let opened = open_vault(&file, &key).unwrap();
+        assert_eq!(opened.entries.iter().map(|e| e.id).collect::<Vec<_>>(), vec![id(8), id(8 ^ 1), id(8 ^ 2)]);
+
+        // A file whose ids are already one each is left exactly as it is
+        // (which is every file this version writes).
+        let ordinary = VaultContents {
+            tombstones: vec![Tombstone { id: Uuid::new_v4(), deleted_at: 3 }],
+            ..VaultContents::with_entries(Uuid::new_v4(), many_entries(4))
+        };
+        assert_eq!(open_vault(&seal_vault(&ordinary, &key).unwrap(), &key).unwrap(), ordinary);
+
+        // An import is not settled this way: what a merge does with the
+        // entries of an imported file is the merge rules' to say.
+        let slot = Slot::from_passphrase(&crypto::wrap_key_with_passphrase_params(&key, PASSPHRASE, FAST).unwrap());
+        let export = seal_raw_bytes(
+            payload_of(vec![live(id(1), "a", "JBSWY3DPEHPK3PXP", 1), live(id(1), "b", "KRSXG5CTMVRXEZLU", 1), deleted(id(1), 5)])
+                .to_string()
+                .as_bytes(),
+            &key,
+            vec![slot],
+            &[],
+        );
+        let imported = open_vault_with_passphrase(&export, PASSPHRASE).unwrap();
+        assert_eq!(imported.entries.iter().map(|e| e.id).collect::<Vec<_>>(), vec![id(1), id(1)]);
+        assert_eq!(imported.tombstones.len(), 1);
+    }
+
+    // ---- 1. A lock overwrites the secrets where they are --------------------
+
+    #[test]
+    fn wiping_a_vaults_secrets_overwrites_each_one_where_it_is_and_leaves_the_rest() {
+        let mut contents = VaultContents::with_entries(Uuid::new_v4(), many_entries(3));
+        contents.entries[1].secret = "KRSXG5CTMVRXEZLUKRSXG5CTMVRXEZLU".into();
+        let before: Vec<(*const u8, usize)> =
+            contents.entries.iter().map(|e| (e.secret.expose().as_ptr(), e.secret.expose().capacity())).collect();
+        let accounts: Vec<String> = contents.entries.iter().map(|e| e.account.clone()).collect();
+
+        contents.wipe_secrets();
+
+        for (entry, (address, capacity)) in contents.entries.iter().zip(before) {
+            // Still there to be looked at — this is live memory — and
+            // empty, in the buffer it has always had, every byte of which
+            // is zero.
+            assert!(entry.secret.expose().is_empty());
+            assert_eq!(entry.secret.expose().as_ptr(), address);
+            assert_eq!(entry.secret.expose().capacity(), capacity);
+            // SAFETY: `address` and `capacity` are those of the `String`
+            // the entry still owns and has not reallocated (checked just
+            // above); `zeroize` wrote a zero to every one of its `capacity`
+            // bytes, so all of them are initialized.
+            let bytes = unsafe { std::slice::from_raw_parts(address, capacity) };
+            assert!(bytes.iter().all(|byte| *byte == 0), "{bytes:?}");
+        }
+        // Names are not secrets, and are not touched.
+        assert_eq!(contents.entries.iter().map(|e| e.account.clone()).collect::<Vec<_>>(), accounts);
+        // Doing it again changes nothing.
+        contents.wipe_secrets();
+        assert!(contents.entries.iter().all(|e| e.secret.expose().is_empty()));
     }
 }

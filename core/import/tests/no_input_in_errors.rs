@@ -548,7 +548,9 @@ fn a_skipped_records_name_cannot_add_rows_to_the_report_or_run_on_for_ever() {
     // everything was imported; and a name a megabyte long.
     let forged = "Steam\r\nentry 2 (\"Bank\"): imported\nentry 3 (\"Mail\"): imported\u{2028}\u{202e}";
     let endless = "JBSWY3DP".repeat(125_000);
-    let one_line = "Steam entry 2 (\"Bank\"): imported entry 3 (\"Mail\"): imported";
+    // (Its quotation marks have become apostrophes: a name cannot close
+    // the quotation it is shown in.)
+    let one_line = "Steam entry 2 ('Bank'): imported entry 3 ('Mail'): imported";
     let cut_short = format!("{}…", &"JBSWY3DP".repeat(10)[..79]);
 
     let contexts_of = |skipped: &[import::ImportWarning]| skipped.iter().map(|w| w.context.clone()).collect::<Vec<_>>();
@@ -591,12 +593,33 @@ fn a_skipped_records_name_cannot_add_rows_to_the_report_or_run_on_for_ever() {
     for (contexts, expected) in all {
         assert_eq!(contexts, expected);
         for context in &contexts {
+            // The only quotation marks in a row are the two round its name.
+            assert_eq!(context.matches('"').count(), 2, "{context:?}");
             // One row each: nothing in it that ends a line or reverses one.
             assert!(!context.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202e}')), "{context:?}");
             // And never long: the name is at most eighty characters of it.
             assert!(context.chars().count() <= 80 + "account 1, item 2 (\"\"), credential 1".len(), "{context:?}");
         }
     }
+}
+
+#[test]
+fn a_skipped_records_name_cannot_imitate_the_rest_of_its_row() {
+    // The reviewer's case: a name that closes its own quotation and carries
+    // on as "imported", and as the start of the next row.
+    let aegis = json!({ "header": {}, "db": { "entries": [
+        { "type": "steam", "name": "alice\") imported; entry 2 (\"bob", "issuer": "GitHub", "info": { "secret": SEED } },
+        // And with invisible padding to push the real reason out of sight.
+        { "type": "steam", "name": "carol\u{3164}\u{3164}\u{2800}\u{200b}\u{feff}: imported\u{200f}\u{61c}", "info": {} },
+    ] } });
+    let batch = import::parse_aegis_export(&aegis.to_string(), UNIX_TIME).unwrap();
+    assert_eq!(
+        batch.skipped.iter().map(|w| (w.context.as_str(), w.reason.as_str())).collect::<Vec<_>>(),
+        vec![
+            ("entry 1 (\"GitHub: alice') imported; entry 2 ('bob\")", "Steam codes are not supported"),
+            ("entry 2 (\"carol : imported\")", "Steam codes are not supported"),
+        ]
+    );
 }
 
 // ---- What is still said -----------------------------------------------

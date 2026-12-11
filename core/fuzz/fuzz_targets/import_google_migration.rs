@@ -2,7 +2,7 @@
 //! Authenticator `otpauth-migration://offline?data=<base64 protobuf>` QR
 //! code (I3). This is the only reachable entry point into the private
 //! `import::protobuf` hand-rolled varint/length-delimited reader
-//! (`protobuf.rs`) — `read_fields` isn't `pub` outside the crate, so
+//! (`protobuf.rs`) — its `fields` reader isn't `pub` outside the crate, so
 //! fuzzing it through here is how its parsing gets fuzz coverage too.
 #![no_main]
 

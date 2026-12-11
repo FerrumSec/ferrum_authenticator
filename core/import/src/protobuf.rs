@@ -47,70 +47,114 @@ fn read_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
     }
 }
 
-/// Decodes `buf` into its top-level fields. Fails closed (`Err`, never a
-/// panic) on truncation or an unsupported wire type; unknown *field
-/// numbers* (as opposed to unknown wire types) are kept, not dropped — the
-/// caller decides which field numbers it cares about.
+/// The top-level fields of `buf`, **one at a time, as they are asked for**.
+///
+/// Nothing is decoded ahead: a caller that stops asking — because it has
+/// read as many records as an import may hold — has not paid for the rest,
+/// in time or in memory. (Until 2026-12-11 this module handed back a list
+/// of every field, and its caller a list of every record made from them,
+/// before anything was counted: 7.6 MiB of two-byte empty records became
+/// 589 MiB of heap before the import was refused.) There is deliberately no
+/// function here that returns all the fields at once.
+///
+/// Each item fails closed (`Err`, never a panic) on truncation or an
+/// unsupported wire type, and after an `Err` there are no more items.
+/// Unknown *field numbers* (as opposed to unknown wire types) are yielded,
+/// not dropped — the caller decides which field numbers it cares about.
 ///
 /// The error is one of a dozen texts written here and nothing else — not a
 /// byte, a length or a number from `buf`, which is every account's seed.
 /// Its type says so.
-pub fn read_fields(buf: &[u8]) -> Result<Vec<Field<'_>>, &'static str> {
-    let mut fields = Vec::new();
-    let mut pos = 0usize;
-    while pos < buf.len() {
-        let tag = read_varint(buf, &mut pos).ok_or("truncated field tag")?;
-        let field_number = (tag >> 3) as u32;
-        let wire_type = (tag & 0x7) as u8;
-        if field_number == 0 {
-            return Err("invalid field number 0");
+pub fn fields(buf: &[u8]) -> Fields<'_> {
+    Fields { buf, pos: 0, failed: false }
+}
+
+/// See [`fields`].
+pub struct Fields<'a> {
+    buf: &'a [u8],
+    pos: usize,
+    failed: bool,
+}
+
+impl<'a> Fields<'a> {
+    /// The next field that carries something, skipping the fixed-width
+    /// ones this message shape does not use. `Ok(None)` at the end.
+    fn read_next(&mut self) -> Result<Option<Field<'a>>, &'static str> {
+        let buf = self.buf;
+        while self.pos < buf.len() {
+            let tag = read_varint(buf, &mut self.pos).ok_or("truncated field tag")?;
+            let field_number = (tag >> 3) as u32;
+            let wire_type = (tag & 0x7) as u8;
+            if field_number == 0 {
+                return Err("invalid field number 0");
+            }
+            match wire_type {
+                0 => {
+                    let v = read_varint(buf, &mut self.pos).ok_or("truncated varint field")?;
+                    return Ok(Some(Field { number: field_number, varint: Some(v), bytes: None }));
+                }
+                2 => {
+                    let len = read_varint(buf, &mut self.pos).ok_or("truncated length-delimited header")?;
+                    let len: usize = len.try_into().map_err(|_| "length-delimited field too long")?;
+                    let end = self.pos.checked_add(len).ok_or("length-delimited field length overflow")?;
+                    if end > buf.len() {
+                        return Err("truncated length-delimited field body");
+                    }
+                    let bytes = &buf[self.pos..end];
+                    self.pos = end;
+                    return Ok(Some(Field { number: field_number, varint: None, bytes: Some(bytes) }));
+                }
+                1 => {
+                    // Fixed64 — not used by this message shape, but skipped
+                    // rather than rejected so an unknown/newer field doesn't
+                    // fail the whole payload.
+                    let end = self.pos.checked_add(8).ok_or("fixed64 overflow")?;
+                    if end > buf.len() {
+                        return Err("truncated fixed64 field");
+                    }
+                    self.pos = end;
+                }
+                5 => {
+                    // Fixed32 — same reasoning as fixed64 above.
+                    let end = self.pos.checked_add(4).ok_or("fixed32 overflow")?;
+                    if end > buf.len() {
+                        return Err("truncated fixed32 field");
+                    }
+                    self.pos = end;
+                }
+                _ => return Err("unsupported wire type"),
+            }
         }
-        match wire_type {
-            0 => {
-                let v = read_varint(buf, &mut pos).ok_or("truncated varint field")?;
-                fields.push(Field { number: field_number, varint: Some(v), bytes: None });
+        Ok(None)
+    }
+}
+
+impl<'a> Iterator for Fields<'a> {
+    type Item = Result<Field<'a>, &'static str>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.failed {
+            return None;
+        }
+        match self.read_next() {
+            Ok(field) => field.map(Ok),
+            Err(why) => {
+                self.failed = true;
+                Some(Err(why))
             }
-            2 => {
-                let len = read_varint(buf, &mut pos).ok_or("truncated length-delimited header")?;
-                let len: usize = len
-                    .try_into()
-                    .map_err(|_| "length-delimited field too long")?;
-                let end = pos
-                    .checked_add(len)
-                    .ok_or("length-delimited field length overflow")?;
-                if end > buf.len() {
-                    return Err("truncated length-delimited field body");
-                }
-                fields.push(Field { number: field_number, varint: None, bytes: Some(&buf[pos..end]) });
-                pos = end;
-            }
-            1 => {
-                // Fixed64 — not used by this message shape, but skipped
-                // rather than rejected so an unknown/newer field doesn't
-                // fail the whole payload.
-                let end = pos.checked_add(8).ok_or("fixed64 overflow")?;
-                if end > buf.len() {
-                    return Err("truncated fixed64 field");
-                }
-                pos = end;
-            }
-            5 => {
-                // Fixed32 — same reasoning as fixed64 above.
-                let end = pos.checked_add(4).ok_or("fixed32 overflow")?;
-                if end > buf.len() {
-                    return Err("truncated fixed32 field");
-                }
-                pos = end;
-            }
-            _ => return Err("unsupported wire type"),
         }
     }
-    Ok(fields)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every field of `buf`, or the first error — what a caller gets that
+    /// asks for all of them.
+    fn read_fields(buf: &[u8]) -> Result<Vec<Field<'_>>, &'static str> {
+        fields(buf).collect()
+    }
 
     fn write_varint(out: &mut Vec<u8>, mut v: u64) {
         loop {

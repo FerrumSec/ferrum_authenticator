@@ -6,6 +6,12 @@
 //! (FR-IM-4) and the Aegis, 2FAS, Ente Auth, and Proton Authenticator
 //! plaintext exports (FR-IM-5).
 //!
+//! One module is about Ferrum's own format: [`ferrumvault`] holds the check
+//! every entry of an imported `.ferrumvault` file must pass before it is
+//! merged (`FORMAT.md` §6, rules 6 and 7). The file itself is opened and
+//! decrypted by `vault`; what is decided here is which of its entries may
+//! become accounts.
+//!
 //! Every importer in this crate is synchronous and side-effect free: it
 //! never touches disk, the clock, or the network (invariant I1) and never
 //! merges into an existing vault itself — it produces a plain list of
@@ -62,6 +68,7 @@
 pub mod aegis;
 pub mod cxf;
 pub mod ente;
+pub mod ferrumvault;
 pub mod google_migration;
 pub mod plain_list;
 mod protobuf;
@@ -71,6 +78,7 @@ pub mod twofas;
 pub use aegis::{parse_aegis_export, AegisBatch, AegisError};
 pub use cxf::{parse_cxf, write_cxf, CxfBatch, CxfError, CxfExport};
 pub use ente::{parse_ente_export, EnteBatch, EnteError};
+pub use ferrumvault::{check_ferrumvault_entries, FerrumVaultBatch};
 pub use google_migration::{parse_migration_uri, GoogleMigrationBatch, GoogleMigrationError};
 pub use plain_list::{parse_plain_otpauth_list, BadLine, PlainListBatch, PlainListError};
 pub use proton::{parse_proton_export, ProtonBatch, ProtonError};
@@ -90,7 +98,11 @@ pub use vault::{MAX_IMPORT_BYTES, MAX_IMPORT_ENTRIES};
 /// - The **counts** are checked as records are read, so an importer stops
 ///   at the first record past a limit instead of building a result it is
 ///   about to throw away — and always before anything is handed back to be
-///   merged into a vault.
+///   merged into a vault. "As records are read" is literal for the plain
+///   list (a line at a time) and for a Google migration link (a record at
+///   a time: `protobuf::fields` decodes nothing ahead). The JSON importers
+///   parse the text into a tree first — which the size limit bounds — and
+///   then read its records one at a time.
 ///
 /// `TooManyUnusable` bounds the other list an importer returns — bad lines,
 /// skipped records — to the same number as the accounts. Without it the
@@ -243,35 +255,116 @@ pub const MAX_NAME_IN_CONTEXT: usize = 80;
 /// nothing left of it to show.
 ///
 /// The name comes from the file and is put on screen, in a list with one
-/// row per skipped record, so it is made safe for exactly that:
+/// row per skipped record, between quotation marks: `entry 3 ("…"): reason`.
+/// It is made safe for exactly that. Going through the name a character at
+/// a time (Unicode general categories, from `icu_properties`):
 ///
-/// - **one line.** Every whitespace or control character — a line break, a
-///   tab, a NUL, U+2028 — counts as a gap between words; each gap becomes a
-///   single space, and gaps at either end are dropped. A name cannot start a
-///   new row, or push the real reason off the row it is on.
-/// - **no reordering.** The characters that override the direction text is
-///   laid out in (U+202A–U+202E, U+2066–U+2069) are removed, so a name
-///   cannot make the text that follows it read backwards.
-/// - **bounded.** At most [`MAX_NAME_IN_CONTEXT`] characters: a longer name
+/// - **One line.** A whitespace or control character — a line break, a
+///   tab, a NUL, U+2028 — is a gap between words, and so are the characters
+///   that are *drawn* as nothing but are not spaces (the Hangul fillers
+///   U+115F, U+1160, U+3164, U+FFA0, and the blank Braille pattern U+2800).
+///   Each run of gaps becomes a single space; gaps at either end are
+///   dropped. A name cannot start a new row, or push the real reason off
+///   the row it is on.
+/// - **Nothing invisible.** Format characters are removed where they
+///   stand: the bidirectional overrides, embeddings, isolates and marks
+///   (U+202A–U+202E, U+2066–U+2069, U+200E, U+200F, U+061C), the zero-width
+///   space, the word joiner, the byte-order mark, the soft hyphen, the tag
+///   characters — every character of category `Cf` — and three more that
+///   are invisible without being `Cf` (U+034F, U+17B4, U+17B5), and
+///   anything unassigned. A name cannot make the text that follows it read
+///   backwards, or hide what it contains. The two joiners real names need
+///   — ZWNJ (U+200C) in Persian and several Indian scripts, ZWJ (U+200D)
+///   there and inside emoji — are kept, but only directly after a visible
+///   character and never two in a row.
+/// - **Its own punctuation only.** The character the name is quoted with
+///   cannot appear in it: `"` and the characters that look like it (`“ ”
+///   „ ‟ ″ ‶ ❝ ❞ 〝 〞 〟 ＂`) become `'`. A name cannot close its own
+///   quotation and go on as if it were the rest of the row.
+/// - **Marks only on something.** A combining mark (categories `Mn`, `Mc`,
+///   `Me` — accents, vowel signs, emoji variation selectors, the keycap) is
+///   kept after a visible character, and at most four in a row; one at the
+///   start of the name or after a gap is removed, since what it would
+///   combine with there is the quotation mark or the space.
+/// - **Bounded.** At most [`MAX_NAME_IN_CONTEXT`] characters: a longer name
 ///   is cut — between characters, never inside one — and ends in `…`.
 ///
-/// Nothing else is changed: letters, digits, punctuation, quotation marks
-/// and emoji are the user's own.
+/// Nothing else is changed: letters, digits, symbols, emoji and every other
+/// kind of punctuation are the user's own.
 pub fn name_for_context(name: &str) -> Option<String> {
-    let overrides_direction = |c: char| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    use icu_properties::props::GeneralCategory as Category;
+
+    /// What one character of a name is, as far as showing it goes.
+    enum Kind {
+        Gap,
+        Dropped,
+        Joiner,
+        Mark,
+        Visible(char),
+    }
+
+    const CATEGORIES: icu_properties::CodePointMapDataBorrowed<'static, Category> =
+        icu_properties::CodePointMapData::<Category>::new();
+
+    let kind = |c: char| match c {
+        '\u{200c}' | '\u{200d}' => Kind::Joiner,
+        '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}' | '\u{2800}' => Kind::Gap,
+        '\u{34f}' | '\u{17b4}' | '\u{17b5}' => Kind::Dropped,
+        '"' | '\u{201c}'..='\u{201f}' | '\u{2033}' | '\u{2036}' | '\u{275d}' | '\u{275e}' | '\u{301d}'..='\u{301f}' | '\u{ff02}' => {
+            Kind::Visible('\'')
+        }
+        c if c.is_whitespace() => Kind::Gap,
+        c => match CATEGORIES.get(c) {
+            Category::Control | Category::SpaceSeparator | Category::LineSeparator | Category::ParagraphSeparator => {
+                Kind::Gap
+            }
+            Category::Format | Category::Unassigned | Category::Surrogate => Kind::Dropped,
+            Category::NonspacingMark | Category::SpacingMark | Category::EnclosingMark => Kind::Mark,
+            _ => Kind::Visible(c),
+        },
+    };
+
+    /// The most combining marks kept on one character.
+    const MARKS_ON_ONE_CHARACTER: usize = 4;
 
     let mut shown = String::new();
     let mut characters = 0usize;
     let mut gap = false;
+    // How many marks the last visible character already carries; `None`
+    // when there is no visible character for a mark or a joiner to follow
+    // (the start, after a gap, after a joiner).
+    let mut marks_on_last: Option<usize> = None;
     let mut cut = false;
-    for c in name.chars().filter(|c| !overrides_direction(*c)) {
-        if c.is_whitespace() || c.is_control() {
-            gap = true;
-            continue;
-        }
-        // One more word character, and the space before it if there is a
-        // gap to close (never a leading one).
-        let needed = if gap && characters > 0 { 2 } else { 1 };
+
+    for c in name.chars() {
+        let (c, needed) = match kind(c) {
+            Kind::Dropped => continue,
+            Kind::Gap => {
+                gap = true;
+                marks_on_last = None;
+                continue;
+            }
+            Kind::Joiner => match marks_on_last {
+                Some(_) if !gap => {
+                    marks_on_last = None;
+                    (c, 1)
+                }
+                _ => continue,
+            },
+            Kind::Mark => match marks_on_last {
+                Some(marks) if !gap && marks < MARKS_ON_ONE_CHARACTER => {
+                    marks_on_last = Some(marks + 1);
+                    (c, 1)
+                }
+                _ => continue,
+            },
+            Kind::Visible(c) => {
+                marks_on_last = Some(0);
+                // One more character, and the space before it if there is
+                // a gap to close (never a leading one).
+                (c, if gap && characters > 0 { 2 } else { 1 })
+            }
+        };
         if characters + needed > MAX_NAME_IN_CONTEXT {
             cut = true;
             break;
@@ -290,11 +383,17 @@ pub fn name_for_context(name: &str) -> Option<String> {
             shown.pop();
             characters -= 1;
         }
-        let kept = shown.trim_end().len();
-        shown.truncate(kept);
+    }
+    // Nothing is left hanging at the end: not a space, not a joiner with
+    // nothing after it.
+    let kept = shown.trim_end_matches([' ', '\u{200c}', '\u{200d}']).len();
+    shown.truncate(kept);
+    if cut {
         shown.push('…');
     }
-    if shown.is_empty() {
+
+    // A name of which nothing visible is left is no name.
+    if shown.chars().all(|c| matches!(kind(c), Kind::Mark | Kind::Joiner | Kind::Gap | Kind::Dropped)) {
         None
     } else {
         Some(shown)
@@ -342,13 +441,104 @@ mod tests {
         for name in [
             "GitHub",
             "GitHub: alice@example.com",
-            "Bob's \"work\" account (old)",
-            "Żółć — 東京 — Ελληνικά — العربية",
-            "family 👨\u{200d}👩\u{200d}👧",
+            "Bob's 'work' account (old) — 100% / #1 & co.",
+            "Żółć — 東京 — Ελληνικά — العربية — עברית",
+            // Accents written as combining marks, and several on one letter.
+            "cafe\u{301} Vie\u{323}\u{302}t",
+            // An emoji joined from three, one with a skin tone, a keycap, a
+            // heart in its emoji form, a flag.
+            "family 👨\u{200d}👩\u{200d}👧 👍🏽 1\u{fe0f}\u{20e3} ❤\u{fe0f} 🇩🇪",
+            // The zero-width non-joiner Persian is written with.
+            "می\u{200c}خواهم",
+            "« guillemets » ‹ and › ‘single’ quotes",
             "a",
         ] {
             assert_eq!(shown(name), name);
             assert_eq!(named(name), format!(" (\"{name}\")"));
+        }
+    }
+
+    #[test]
+    fn a_name_cannot_close_its_own_quotation_marks() {
+        // The name is shown between `("` and `")`. With a quotation mark
+        // of its own it could end there and go on as if it were the rest of
+        // the row — and the next row (review, 2026-12-11). Every character
+        // that is, or looks like, the one it is quoted with becomes an
+        // apostrophe.
+        assert_eq!(shown("alice\") imported; entry 2 (\"bob"), "alice') imported; entry 2 ('bob");
+        assert_eq!(named("alice\") imported; entry 2 (\"bob"), " (\"alice') imported; entry 2 ('bob\")");
+        assert_eq!(shown("Bob's \"work\" account"), "Bob's 'work' account");
+
+        for lookalike in ['"', '“', '”', '„', '‟', '″', '‶', '❝', '❞', '〝', '〞', '〟', '＂'] {
+            let name = format!("a{lookalike}) forged (\"b");
+            assert_eq!(shown(&name), "a') forged ('b", "U+{:04X}", u32::from(lookalike));
+        }
+        // Whatever is in a name, what is shown has exactly the two
+        // quotation marks that delimit it.
+        for name in ["\"", "\"\"\"", "a\"b\"c", "”„“", "\u{301}\"", "x"] {
+            assert_eq!(named(name).matches('"').count(), 2, "{name:?} -> {:?}", named(name));
+        }
+    }
+
+    #[test]
+    fn nothing_invisible_is_left_in_a_name() {
+        // Drawn as nothing, but not spaces: the Hangul fillers and the
+        // blank Braille pattern. A run of them pushed a forged "rest of the
+        // row" far to the right; each run is a gap like any other.
+        assert_eq!(shown("GitHub\u{3164}\u{3164}\u{3164}\u{3164}\u{3164}\u{3164}entry 9: imported"), "GitHub entry 9: imported");
+        assert_eq!(shown("GitHub\u{2800}\u{2800}\u{2800}\u{2800}entry 9: imported"), "GitHub entry 9: imported");
+        assert_eq!(shown("a\u{115f}\u{1160}\u{ffa0}b"), "a b");
+
+        // Format characters, removed where they stand: the bidi marks, the
+        // zero-width space, the word joiner, the byte-order mark, the soft
+        // hyphen, the invisible operators, the language tag and the tag
+        // characters, the Mongolian vowel separator, the interlinear
+        // annotation marks.
+        assert_eq!(shown("abc\u{200f}\u{61c}def\u{200e}"), "abcdef");
+        assert_eq!(shown("a\u{200b}\u{feff}\u{2060}\u{ad}b"), "ab");
+        assert_eq!(shown("x\u{e0001}\u{e0020}\u{e007f}y"), "xy");
+        assert_eq!(shown("a\u{2061}\u{2062}\u{2063}\u{2064}\u{180e}\u{fff9}\u{fffa}\u{fffb}\u{206a}\u{206f}b"), "ab");
+        // Invisible without being format characters.
+        assert_eq!(shown("a\u{34f}\u{17b4}\u{17b5}b"), "ab");
+        // Unassigned code points and noncharacters.
+        assert_eq!(shown("a\u{378}\u{fdd0}\u{ffff}\u{10ffff}b"), "ab");
+
+        // The two joiners are kept where a name needs them — directly
+        // after something visible — and nowhere else: not first, not after
+        // a space, not doubled, not last.
+        assert_eq!(shown("\u{200d}a\u{200d}\u{200d}b \u{200c}c\u{200c}"), "a\u{200d}b c");
+        assert_eq!(shown("👨\u{200d}\u{200d}\u{200d}👩"), "👨\u{200d}👩");
+
+        // A combining mark is kept on a character, four at the most, and
+        // removed where it would land on the quotation mark before the name
+        // or on a space.
+        assert_eq!(shown("\u{338}\u{336}slashed quote"), "slashed quote");
+        assert_eq!(shown("a \u{301}b"), "a b");
+        assert_eq!(shown("a\u{200d}\u{301}b"), "a\u{200d}b", "nor on a joiner");
+        let stacked = "z\u{300}\u{301}\u{302}\u{303}\u{304}\u{305}\u{306}\u{307}\u{308}\u{309}\u{30a}\u{30b}\u{30c}\u{30d}\u{30e}\u{30f}!";
+        assert_eq!(shown(stacked), "z\u{300}\u{301}\u{302}\u{303}!");
+        // The enclosing marks too — a circle or a keycap drawn round the
+        // quotation mark is still the quotation mark defaced.
+        assert_eq!(shown("\u{20dd}\u{20e3}name"), "name");
+
+        // The whole of the ranges such characters live in: between two
+        // letters, each leaves the two letters and nothing of a kind that
+        // is not allowed there.
+        use icu_properties::props::GeneralCategory as Category;
+        let category = icu_properties::CodePointMapData::<Category>::new();
+        let candidates = ('\0'..='\u{3200}').chain('\u{fe00}'..='\u{ffff}').chain('\u{e0000}'..='\u{e01ef}');
+        for c in candidates {
+            let result = shown(&format!("a{c}b"));
+            assert!(result.starts_with('a') && result.ends_with('b'), "{c:?} -> {result:?}");
+            for kept in result.chars() {
+                let allowed = match category.get(kept) {
+                    Category::Format => matches!(kept, '\u{200c}' | '\u{200d}'),
+                    Category::Control | Category::LineSeparator | Category::ParagraphSeparator | Category::Unassigned => false,
+                    Category::SpaceSeparator => kept == ' ',
+                    _ => !matches!(kept, '"' | '\u{3164}' | '\u{2800}' | '\u{115f}' | '\u{1160}' | '\u{ffa0}'),
+                };
+                assert!(allowed, "U+{:04X} -> {result:?} keeps U+{:04X}", u32::from(c), u32::from(kept));
+            }
         }
     }
 
@@ -425,7 +615,21 @@ mod tests {
 
     #[test]
     fn a_name_with_nothing_to_show_is_no_name() {
-        for nothing in ["", " ", "   \t\n", "\0\u{1b}\u{7f}", "\u{202e}\u{2066}\u{2069}", "\u{2028}\u{2029}\u{a0}"] {
+        for nothing in [
+            "",
+            " ",
+            "   \t\n",
+            "\0\u{1b}\u{7f}",
+            "\u{202e}\u{2066}\u{2069}",
+            "\u{2028}\u{2029}\u{a0}",
+            // Invisible, every one of them: a name must have something to
+            // see in it.
+            "\u{200b}\u{feff}\u{2060}",
+            "\u{3164}\u{2800}\u{3164}",
+            "\u{200d}\u{200c}",
+            "\u{301}\u{302} \u{fe0f}",
+            "\u{e0001}\u{e0041}",
+        ] {
             assert_eq!(name_for_context(nothing), None, "{nothing:?}");
             assert_eq!(named(nothing), "", "{nothing:?}");
         }
