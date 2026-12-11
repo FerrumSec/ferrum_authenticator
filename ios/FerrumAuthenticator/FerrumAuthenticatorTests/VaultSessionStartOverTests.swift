@@ -80,7 +80,7 @@ final class VaultSessionStartOverTests: XCTestCase {
         // file appears with the first saved account.
         let url = try sandbox.vaultFileURL()
         let handle = try VaultHandle(path: url.path, vaultKey: VaultSessionSandbox.key(seed: 1))
-        XCTAssertTrue(handle.listEntries().isEmpty)
+        XCTAssertTrue(try handle.listEntries().isEmpty)
 
         XCTAssertEqual(sandbox.vaultFilePresence, .absent, "set up, no account yet: no vault file")
 
@@ -374,6 +374,25 @@ final class VaultSessionStartOverTests: XCTestCase {
         XCTAssertTrue(session.startOverOffered)
         XCTAssertTrue(session.startOverWithNothingStored())
         XCTAssertFalse(sandbox.onboardingFlag)
+    }
+
+    func testAnErrorHandedBackByTheSecurityFrameworkIsReleasedOnceItsCodeHasBeenRead() {
+        // The three older failure paths in the key store (creating the
+        // access control, creating the wrapping key, wrapping the vault
+        // key) read the error with `takeUnretainedValue` and never
+        // released it. The reference handed over here stands for the one
+        // the Security framework hands back through its out-parameter.
+        weak var observed: AnyObject?
+        let status: OSStatus = autoreleasepool {
+            let error = CFErrorCreate(nil, NSOSStatusErrorDomain as CFString, CFIndex(errSecInteractionNotAllowed), nil)!
+            observed = error
+            return VaultKeyStore.osStatus(from: Unmanaged.passRetained(error))
+        }
+
+        XCTAssertEqual(status, errSecInteractionNotAllowed)
+        XCTAssertNil(observed, "the error must not outlive the call that read its code")
+        XCTAssertEqual(VaultKeyStore.osStatus(from: nil), errSecParam, "no error at all: the fallback")
+        XCTAssertEqual(VaultKeyStore.osStatus(from: nil, fallback: errSecAuthFailed), errSecAuthFailed)
     }
 
     // MARK: Never with a vault file present, or possibly present

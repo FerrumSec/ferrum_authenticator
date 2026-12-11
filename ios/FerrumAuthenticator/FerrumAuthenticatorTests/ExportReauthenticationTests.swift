@@ -193,8 +193,8 @@ final class ExportReauthenticationTests: XCTestCase {
 
     // MARK: What the screens say
 
-    func testACancelledPromptSaysNothingWasExportedInFixedWords() {
-        let message = ExportFailureMessage.message(for: VaultSessionError.authenticationFailed)
+    func testACancelledPromptSaysNothingWasExportedInFixedWords() throws {
+        let message = try XCTUnwrap(ExportFailureMessage.message(for: VaultSessionError.authenticationFailed))
 
         XCTAssertEqual(message, ExportFailureMessage.notAuthenticated)
         XCTAssertTrue(message.contains("nothing was exported"))
@@ -207,10 +207,10 @@ final class ExportReauthenticationTests: XCTestCase {
             raw,
             FfiVaultError.Kdf("RAW_ERROR_TEXT"),
             FfiVaultError.Io("RAW_ERROR_TEXT"),
-            VaultSessionError.vaultUnavailable("RAW_ERROR_TEXT"),
+            VaultSessionError.vaultFileError("RAW_ERROR_TEXT"),
         ]
         for error in errors {
-            XCTAssertFalse(ExportFailureMessage.message(for: error).contains("RAW_ERROR_TEXT"), "\(error)")
+            XCTAssertEqual(ExportFailureMessage.message(for: error)?.contains("RAW_ERROR_TEXT"), false, "\(error)")
         }
         XCTAssertEqual(ExportFailureMessage.message(for: raw), ExportFailureMessage.unexpected)
     }
@@ -219,9 +219,13 @@ final class ExportReauthenticationTests: XCTestCase {
         let tooShort = FfiVaultError.PassphraseTooShort(min: 12, got: 5)
 
         XCTAssertEqual(ExportFailureMessage.message(for: tooShort), VaultFileErrorMessage.message(for: tooShort))
-        XCTAssertEqual(
-            ExportFailureMessage.message(for: VaultSessionError.notUnlocked),
-            VaultSessionError.notUnlocked.message
-        )
+        XCTAssertNotNil(ExportFailureMessage.message(for: tooShort))
+    }
+
+    func testAnExportThatEndsBecauseTheVaultLockedSaysNothing() {
+        // It used to read "Unlock Ferrum before doing that." on a screen
+        // the Lock screen had already replaced.
+        XCTAssertNil(ExportFailureMessage.message(for: VaultSessionError.notUnlocked))
+        XCTAssertNil(ExportFailureMessage.message(for: FfiVaultError.Locked))
     }
 }

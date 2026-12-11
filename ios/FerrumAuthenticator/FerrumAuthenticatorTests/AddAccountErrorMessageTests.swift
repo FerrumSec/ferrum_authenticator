@@ -90,7 +90,9 @@ final class AddAccountErrorMessageTests: XCTestCase {
             guard case .WrongScheme(let scheme) = parseError else {
                 return XCTFail("expected .WrongScheme, got \(parseError)")
             }
-            XCTAssertEqual(scheme, "https")
+            // Core c4fd747: what the link had for a scheme is no longer
+            // repeated in the error at all. The payload is always empty.
+            XCTAssertEqual(scheme, "")
             XCTAssertFalse(AddAccountErrorMessage.message(for: parseError).contains("https"))
         }
     }
@@ -116,7 +118,7 @@ final class AddAccountErrorMessageTests: XCTestCase {
             guard case .UnsupportedType(let type) = parseError else {
                 return XCTFail("expected .UnsupportedType, got \(parseError)")
             }
-            XCTAssertEqual(type, "foo")
+            XCTAssertEqual(type, "", "the core no longer repeats what the link had for a type")
         }
     }
 
@@ -185,7 +187,58 @@ final class AddAccountErrorMessageTests: XCTestCase {
             guard let parseError = error as? FfiParseError, case .InvalidAlgorithm(let value) = parseError else {
                 return XCTFail("expected .InvalidAlgorithm, got \(error)")
             }
-            XCTAssertEqual(value, "MD5")
+            XCTAssertEqual(value, "", "the core no longer repeats what the link had for an algorithm")
+        }
+    }
+
+    // MARK: Nothing from the input, and nothing that reads as if something were missing
+
+    func testNoMessageShowsANumberTheLinkAskedFor() {
+        // The core caps a number taken from input at 100000, meaning
+        // "100000 or more" — a long run of digits can be a secret. So the
+        // number is not shown at all: "100000 digits isn't supported" would
+        // be odd, and untrue.
+        for got in [UInt32(9), 100, 100_000] {
+            let message = AddAccountErrorMessage.message(for: .DigitsOutOfRange(got))
+            XCTAssertFalse(message.contains(String(got)), message)
+            XCTAssertTrue(message.contains("6 to 8 digits"), message)
+        }
+        for got in [UInt64(7), 301, 100_000] {
+            let message = AddAccountErrorMessage.message(for: .PeriodOutOfRange(got))
+            XCTAssertFalse(message.contains(String(got)), message)
+            XCTAssertTrue(message.contains("15 to 300 seconds"), message)
+        }
+    }
+
+    func testAHugeNumberInALinkNeverReachesTheScreen() throws {
+        let digits = "otpauth://totp/GitHub:alex?secret=JBSWY3DPEHPK3PXP&digits=31415926"
+        let period = "otpauth://totp/GitHub:alex?secret=JBSWY3DPEHPK3PXP&period=27182818"
+        for (link, number) in [(digits, "31415926"), (period, "27182818")] {
+            XCTAssertThrowsError(try parseOtpauth(uri: link)) { error in
+                guard let parseError = error as? FfiParseError else {
+                    return XCTFail("expected FfiParseError, got \(error)")
+                }
+                let message = AddAccountErrorMessage.message(for: parseError)
+                XCTAssertFalse(message.contains(number), message)
+                XCTAssertFalse(message.contains("100000"), message)
+                XCTAssertFalse(String(describing: parseError).contains(number), "the core itself must not carry it")
+            }
+        }
+    }
+
+    func testNoMessageReadsAsIfAValueWereMissingFromIt() {
+        // These payloads are always empty now. A message built around one
+        // would read "'' isn't supported"; none is, and none ever was.
+        let emptied: [FfiParseError] = [
+            .WrongScheme(""), .UnsupportedType(""), .InvalidAlgorithm(""),
+            .InvalidDigitsValue(""), .InvalidPeriodValue(""), .InvalidCounterValue(""),
+        ]
+        for error in emptied {
+            let message = AddAccountErrorMessage.message(for: error)
+            for oddity in ["''", "\"\"", "()", "  ", " .", " ,", ": ."] {
+                XCTAssertFalse(message.contains(oddity), "\(error): \(message)")
+            }
+            XCTAssertTrue(message.hasSuffix("."), message)
         }
     }
 

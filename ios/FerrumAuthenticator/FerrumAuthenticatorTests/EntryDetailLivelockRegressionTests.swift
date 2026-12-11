@@ -120,7 +120,7 @@ final class EntryDetailLivelockRegressionTests: XCTestCase {
             "interleaving currentCode/setFavorite on the same handle must never hang or deadlock — took \(elapsed)s for 50 rounds"
         )
 
-        let final = handle.listEntries().first { $0.id == saved.id }
+        let final = try handle.listEntries().first { $0.id == saved.id }
         XCTAssertEqual(final?.favorite, false, "the loop's last setFavorite call (i = 48, even) must have landed")
 
         let _ = try? FileManager.default.removeItem(at: path)

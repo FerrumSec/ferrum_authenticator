@@ -266,7 +266,11 @@ private struct ConfirmEntryContent: View {
             path = NavigationPath()
         } catch {
             isSaving = false
-            saveErrorMessage = VaultSessionError.from(error).message
+            // `nil` — nothing shown — if the vault locked under the save:
+            // the Lock screen is already replacing this one.
+            saveErrorMessage = VaultFailureMessage.message(
+                for: error, otherwise: VaultFailureMessage.couldNotSaveAccount
+            )
         }
     }
 }

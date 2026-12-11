@@ -94,7 +94,7 @@ final class ThirdPartyImportRoundTripTests: XCTestCase {
         XCTAssertEqual(result.report.added, 1, "the TOTP credential must be imported")
         XCTAssertEqual(result.skipped.count, 1, "the HOTP credential must be reported, not silently dropped")
 
-        let entries = handle.listEntries()
+        let entries = try handle.listEntries()
         XCTAssertEqual(entries.count, 1)
         XCTAssertEqual(entries.first?.issuer, "Example")
         XCTAssertEqual(entries.first?.account, "alice@example.com")
@@ -112,6 +112,53 @@ final class ThirdPartyImportRoundTripTests: XCTestCase {
         XCTAssertFalse(ImportSummaryText.skippedItemDescription(warning).isEmpty)
     }
 
+    func testASkippedRecordIsShownByItsPositionAndNameAndNothingElseOfIt() throws {
+        // Core c4fd747: the row names the record that did not come over —
+        // where it was in the file and what it was called — and repeats
+        // nothing else from the file, its secret least of all.
+        let handle = try VaultHandle(path: try vaultPath("cxf-row"), vaultKey: Data(repeating: 5, count: 32))
+
+        let result = try handle.importCxf(text: cxfJSON)
+
+        let warning = try XCTUnwrap(result.skipped.first)
+        let row = ImportSummaryText.skippedItemDescription(warning)
+        XCTAssertEqual(row, "\(warning.context): \(warning.reason)")
+        XCTAssertTrue(row.contains("\"Carol's HOTP\""), row)
+        XCTAssertTrue(row.contains("item 2"), "its position, counted from 1: \(row)")
+        for notToBeShown in ["ONSWG4TFOQYTEMY2MI", "carol@example.com", "JBSWY3DPEHPK3PXP", "aXRlbS1jYXJvbA"] {
+            XCTAssertFalse(row.contains(notToBeShown), row)
+        }
+        XCTAssertFalse(row.contains("\n"), "one line")
+    }
+
+    func testABadLineIsShownByItsNumberAndAFixedReasonAndNothingOfTheLine() throws {
+        // A line that fails to parse may be a pasted secret. The row says
+        // which line and what was wrong with it, in the core's own words.
+        let handle = try VaultHandle(path: try vaultPath("list-rows"), vaultKey: Data(repeating: 6, count: 32))
+        let list = [
+            "otpauth://totp/Good:alice?secret=JBSWY3DPEHPK3PXP&issuer=Good",
+            "https://example.com/SECRETLOOKINGTOKEN12345",
+            "otpauth://totp/Bad:bob?secret=NOTBASE32SECRET!!!&issuer=Bad",
+            "otpauth://totp/Bad:carol?secret=JBSWY3DPEHPK3PXP&digits=31415926",
+        ].joined(separator: "\n")
+
+        let result = try handle.importPlainOtpauthList(text: list)
+
+        XCTAssertEqual(result.report.added, 1)
+        XCTAssertEqual(result.badLines.map(\.lineNumber), [2, 3, 4])
+        for badLine in result.badLines {
+            let row = ImportSummaryText.badLineDescription(badLine)
+            XCTAssertTrue(row.hasPrefix("Line \(badLine.lineNumber): "), row)
+            XCTAssertFalse(badLine.reason.isEmpty)
+            for notToBeShown in ["SECRETLOOKINGTOKEN12345", "NOTBASE32SECRET", "31415926", "example.com", "bob", "carol"] {
+                XCTAssertFalse(row.contains(notToBeShown), row)
+            }
+            for oddity in ["''", "\"\"", "``", "  "] {
+                XCTAssertFalse(row.contains(oddity), "nothing reads as if a value were missing: \(row)")
+            }
+        }
+    }
+
     func testImportingTheSameFileTwiceReportsTheSecondBatchAsSkippedDuplicates() throws {
         let handle = try VaultHandle(path: try vaultPath("cxf-import-twice"), vaultKey: Data(repeating: 9, count: 32))
 
@@ -122,6 +169,6 @@ final class ThirdPartyImportRoundTripTests: XCTestCase {
         // match keeps the existing entry and counts the incoming one as a
         // duplicate - it must not double the vault's entries.
         XCTAssertEqual(secondResult.report.added, 0)
-        XCTAssertEqual(handle.listEntries().count, 1)
+        XCTAssertEqual(try handle.listEntries().count, 1)
     }
 }

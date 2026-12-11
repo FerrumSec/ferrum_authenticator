@@ -71,14 +71,14 @@ final class ExportImportRoundTripTests: XCTestCase {
         // nothing about it is related to `sourceHandle` except the bytes
         // handed to `importFerrumvault`.
         let destinationHandle = try VaultHandle(path: try vaultPath("destination"), vaultKey: sampleVaultKey(seed: 99))
-        XCTAssertTrue(destinationHandle.listEntries().isEmpty, "destination must start empty")
+        XCTAssertTrue(try destinationHandle.listEntries().isEmpty, "destination must start empty")
 
         let report = try destinationHandle.importFerrumvault(bytes: exportedBytes, passphrase: "correct-horse-battery-staple")
         XCTAssertEqual(report.added, 2)
         XCTAssertEqual(report.updated, 0)
         XCTAssertEqual(report.skipped, 0)
 
-        let imported = destinationHandle.listEntries()
+        let imported = try destinationHandle.listEntries()
         XCTAssertEqual(imported.count, 2)
 
         let importedByID = Dictionary(uniqueKeysWithValues: imported.map { ($0.id, $0) })
@@ -116,7 +116,7 @@ final class ExportImportRoundTripTests: XCTestCase {
         }
 
         // FR-IM-1: nothing already in the destination vault changed.
-        let stillThere = destinationHandle.listEntries()
+        let stillThere = try destinationHandle.listEntries()
         XCTAssertEqual(stillThere.count, 1)
         XCTAssertEqual(stillThere.first?.account, "keep-me")
     }

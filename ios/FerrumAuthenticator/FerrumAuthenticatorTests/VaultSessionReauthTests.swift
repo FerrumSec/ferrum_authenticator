@@ -386,4 +386,87 @@ final class VaultSessionReauthTests: XCTestCase {
 
         XCTAssertEqual(wiring.sessionChangeCount, 0)
     }
+
+    // MARK: Coming back to a vault that was left open
+
+    func testComingBackWithNoPasscodeLocksAVaultThatWasLeftOpen() async {
+        // On a timed auto-lock, leaving the app does not lock. The user
+        // switches the device passcode off in Settings and is back inside
+        // the delay: the vault locks at once, and the cover — which went up
+        // on the way out — stays up, as after any lock on return, until
+        // nothing of the unlocked app can still be on screen.
+        let wiring = Wiring(timing: .fiveMinutes, name: "passcode.open")
+        wiring.keys.unlockResult = .success(
+            ReleasedVaultKey(key: Data(repeating: 7, count: 32), origin: .newlyGenerated)
+        )
+        let unlocked = await wiring.session.unlock()
+        XCTAssertTrue(unlocked, "test set-up: the session must be unlocked")
+
+        wiring.resignActive()
+        wiring.enterBackground()
+        wiring.clock.advance(by: 30)
+        XCTAssertTrue(wiring.session.isUnlocked, "five minutes: thirty seconds away locks nothing")
+        wiring.keys.devicePasscode = .notSet
+        wiring.becomeActive()
+
+        XCTAssertFalse(wiring.session.isUnlocked)
+        XCTAssertEqual(wiring.session.lastError, .devicePasscodeNotSet)
+        XCTAssertTrue(wiring.cover.isRaised, "locked on return: the cover is not lowered in the same turn")
+    }
+
+    func testComingBackWithThePasscodeStillSetLeavesAnOpenVaultOpen() async {
+        // The control.
+        let wiring = Wiring(timing: .fiveMinutes, name: "passcode.kept")
+        wiring.keys.unlockResult = .success(
+            ReleasedVaultKey(key: Data(repeating: 7, count: 32), origin: .newlyGenerated)
+        )
+        let unlocked = await wiring.session.unlock()
+        XCTAssertTrue(unlocked, "test set-up: the session must be unlocked")
+
+        wiring.resignActive()
+        wiring.enterBackground()
+        wiring.clock.advance(by: 30)
+        wiring.becomeActive()
+
+        XCTAssertTrue(wiring.session.isUnlocked)
+        XCTAssertNil(wiring.session.lastError)
+        XCTAssertFalse(wiring.cover.isRaised)
+    }
+
+    // MARK: An unlock prompt the user walked away from
+
+    func testAnUnlockThatCompletesAfterTheAppWasReallyLeftDoesNotOpenTheVault() async {
+        // The unlock prompt's own resign-active is excused; entering the
+        // background is not, and locks. If the key store then reports
+        // success — the authentication finished as the user left — the
+        // vault must not be open when they come back.
+        let wiring = Wiring(timing: .immediately, name: "unlock.left") { wiring in
+            wiring.resignActive()
+            wiring.enterBackground()
+        }
+        wiring.keys.unlockResult = .success(
+            ReleasedVaultKey(key: Data(repeating: 7, count: 32), origin: .newlyGenerated)
+        )
+
+        let unlocked = await wiring.session.unlock()
+
+        XCTAssertFalse(unlocked)
+        XCTAssertFalse(wiring.session.isUnlocked)
+        XCTAssertNil(wiring.session.lastError, "nothing failed; the Lock screen simply waits")
+    }
+
+    func testAnUnlockWhosePromptOnlyMadeTheAppResignActiveOpensTheVault() async {
+        // The control: the prompt's own resign-active ends nothing.
+        let wiring = Wiring(timing: .immediately, name: "unlock.stayed") { wiring in
+            wiring.resignActive()
+        }
+        wiring.keys.unlockResult = .success(
+            ReleasedVaultKey(key: Data(repeating: 7, count: 32), origin: .newlyGenerated)
+        )
+
+        let unlocked = await wiring.session.unlock()
+
+        XCTAssertTrue(unlocked)
+        XCTAssertTrue(wiring.session.isUnlocked)
+    }
 }

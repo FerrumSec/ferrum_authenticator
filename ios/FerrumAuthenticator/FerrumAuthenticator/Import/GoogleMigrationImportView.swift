@@ -226,10 +226,12 @@ struct GoogleMigrationImportView: View {
             unsupportedTotal += result.unsupported
             scannedAnyCode = true
             errorMessage = nil
-        } catch let error as FfiVaultError {
-            errorMessage = VaultFileErrorMessage.message(for: error)
         } catch {
-            errorMessage = error.localizedDescription
+            // One fixed sentence per kind of failure, and none at all if
+            // the vault locked under the scan (`ImportFailureMessage`).
+            errorMessage = ImportFailureMessage.message(
+                for: error, otherwise: ImportFailureMessage.couldNotReadScannedCode
+            )
         }
     }
 

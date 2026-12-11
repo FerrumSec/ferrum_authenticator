@@ -399,8 +399,13 @@ struct EntryDetailView: View {
                         // `session.setFavorite` call (and the `@Published
                         // entries` mutation it causes) is deferred past
                         // this closure's own return.
+                        //
+                        // Deferred means "later": the change is made only
+                        // if the vault is still in the opening the tap was
+                        // made in.
+                        let opening = session.opening
                         MainActorDeferral.run {
-                            toggleFavorite(entry, favorite: newValue)
+                            toggleFavorite(entry, favorite: newValue, in: opening)
                         }
                     }
                 )
@@ -510,11 +515,14 @@ struct EntryDetailView: View {
     /// both cases `entry.favorite` is the correct thing to show again, and
     /// the toggle visibly snaps back on failure rather than lying about
     /// what's actually persisted.
-    private func toggleFavorite(_ entry: FfiEntry, favorite: Bool) {
+    private func toggleFavorite(_ entry: FfiEntry, favorite: Bool, in opening: VaultOpening?) {
         do {
+            try session.requireStill(opening)
             try session.setFavorite(id: entry.id, favorite: favorite)
         } catch {
-            actionMessage = VaultSessionError.from(error).message
+            actionMessage = VaultFailureMessage.message(
+                for: error, otherwise: VaultFailureMessage.couldNotSaveChange
+            )
         }
         favoriteOverride = nil
         isPerformingAction = false
@@ -541,7 +549,9 @@ struct EntryDetailView: View {
         do {
             hotpCode = try session.generateHotpCode(entryId: entry.id)
         } catch {
-            actionMessage = VaultSessionError.from(error).message
+            actionMessage = VaultFailureMessage.message(
+                for: error, otherwise: VaultFailureMessage.couldNotGenerateCode
+            )
         }
         isPerformingAction = false
     }
@@ -553,22 +563,35 @@ struct EntryDetailView: View {
     /// dismissed, and at once if the vault locks while it is up
     /// (invariant I2: no incidental caching beyond what's needed to render
     /// the one QR image this action asked for).
+    ///
+    /// The link is the account's seed, and it comes back after a
+    /// suspension (the Face ID prompt). It is held and shown only if the
+    /// vault is still in the opening the tap was made in
+    /// (`VaultSession.requireStill`): a lock while the prompt was up has
+    /// already emptied `qrUri`, and a link arriving after it must not
+    /// refill it. A locked vault ends this with no message at all.
     private func showQrTapped(_ entry: FfiEntry) {
         isPerformingAction = true
         actionMessage = nil
+        let opening = session.opening
         Task {
+            defer { isPerformingAction = false }
             do {
                 let uri = try await session.withFreshAuthentication(
                     reason: "Confirm it's you to show this account as a QR code"
                 ) {
                     try session.entryOtpauthUri(id: entry.id)
                 }
+                try session.requireStill(opening)
                 qrUri.hold(uri)
                 showQrSheet = true
             } catch {
-                actionMessage = VaultSessionError.from(error).message
+                actionMessage = VaultFailureMessage.message(
+                    for: error,
+                    notAuthenticated: VaultFailureMessage.qrCodeNotAuthenticated,
+                    otherwise: VaultFailureMessage.couldNotShowQrCode
+                )
             }
-            isPerformingAction = false
         }
     }
 
@@ -583,16 +606,24 @@ struct EntryDetailView: View {
         isPerformingAction = true
         actionMessage = nil
         Task {
+            defer { isPerformingAction = false }
             do {
+                // `withFreshAuthentication` runs the delete only if the
+                // vault is still in the opening the prompt went up in: a
+                // delete confirmed before a lock is not carried out after
+                // the next unlock.
                 try await session.withFreshAuthentication(
                     reason: "Confirm it's you to delete this account"
                 ) {
                     try session.deleteEntry(id: entry.id)
                 }
             } catch {
-                actionMessage = VaultSessionError.from(error).message
+                actionMessage = VaultFailureMessage.message(
+                    for: error,
+                    notAuthenticated: VaultFailureMessage.deleteNotAuthenticated,
+                    otherwise: VaultFailureMessage.couldNotDeleteAccount
+                )
             }
-            isPerformingAction = false
         }
     }
 
@@ -685,7 +716,15 @@ private struct EntryEditSheet: View {
             dismiss()
         } catch {
             isSaving = false
-            errorMessage = VaultSessionError.from(error).message
+            errorMessage = VaultFailureMessage.message(
+                for: error, otherwise: VaultFailureMessage.couldNotSaveChange
+            )
+            if VaultFailureMessage.isLocked(error) {
+                // The vault locked under the edit. There is nothing to
+                // say and nothing to keep: the sheet goes, rather than
+                // stay half-finished over the Lock screen.
+                dismiss()
+            }
         }
     }
 }

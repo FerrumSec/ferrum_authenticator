@@ -42,12 +42,26 @@
 //  `VaultHandleProtocol` doc comments exactly (I4: no second KDF/cipher
 //  scheme added here to read them directly).
 //
+//  2026-12-11 (core c4fd747): the core gained `FfiVaultError.Locked` — the
+//  handle was locked before the call, or under it. That one case has no
+//  sentence: `message(for:)` returns `nil` for it, and so returns an
+//  optional. Whoever is told "locked" is already looking at the Lock
+//  screen, which says all there is to say; nothing else may appear, least
+//  of all "couldn't open your vault". Making it `nil` here, rather than a
+//  check each caller has to remember, is what makes that true at every
+//  catch site at once. (The core also stopped putting anything from the
+//  input into an error's text, and several payloads are now always empty;
+//  nothing here ever showed them, so nothing here changes for that.)
+//
 
 import Foundation
 
 enum VaultFileErrorMessage {
-    static func message(for error: FfiVaultError) -> String {
+    /// The fixed sentence for `error`, or `nil` for `Locked`: show nothing.
+    static func message(for error: FfiVaultError) -> String? {
         switch error {
+        case .Locked:
+            return nil
         case .WrongPassphrase:
             return "That passphrase doesn't open this file. Nothing in your vault has changed — check the passphrase and try again."
         case .Tampered:

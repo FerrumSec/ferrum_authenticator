@@ -280,6 +280,11 @@ struct ExportView: View {
         // This task's own copy, for the one call below; it goes when the
         // task ends.
         let passphrase = passphrase.text
+        // The export is asked of the vault as it is open now. What comes
+        // back — after the Face ID prompt, and after the key derivation,
+        // which runs off the main actor — is offered for saving only if
+        // the vault is still in this same opening.
+        let opening = session.opening
         Task {
             defer { isExporting = false }
             do {
@@ -288,9 +293,12 @@ struct ExportView: View {
                 // FR-EX-1 / invariant I3: the passphrase is handed straight
                 // to the core; nothing in this shell derives a key or
                 // encrypts anything itself.
-                exportedData = try await session.exportToPassphrase(passphrase: passphrase)
+                let data = try await session.exportToPassphrase(passphrase: passphrase)
+                try session.requireStill(opening)
+                exportedData = data
                 showFileExporter = true
             } catch {
+                // `nil` — nothing shown — if the vault locked meanwhile.
                 exportErrorMessage = ExportFailureMessage.message(for: error)
             }
         }
@@ -316,7 +324,7 @@ struct ExportView: View {
             if nsError.domain == NSCocoaErrorDomain, nsError.code == NSUserCancelledError {
                 break
             }
-            exportErrorMessage = "Couldn't save the file (\(error.localizedDescription))."
+            exportErrorMessage = ExportFailureMessage.notSaved
         }
         exportedData = nil
     }

@@ -93,6 +93,43 @@
 //  - A failed unlock goes through `lock()` like every other way the vault
 //    stops being open; there is no second place that handles it.
 //
+//  2026-12-11, the core's explicit lock (core c4fd747):
+//
+//  - `lock()` calls `VaultHandle.lock()` on the handle it is about to let
+//    go. The core overwrites the vault key and every seed it holds at that
+//    moment — also while a call is still running on the handle off the
+//    main actor, which dropping the last reference could not do.
+//  - **One opening of the vault is a thing with an identity**
+//    (`VaultOpening`): from the unlock that began it to the lock that ends
+//    it. Anything that suspends and then hands back something that came
+//    out of the vault — a link for a QR code, an export, an import's
+//    report — checks, in the same synchronous step as it delivers, that
+//    the vault is still in the opening it started in (`requireStill`). Not
+//    merely "open": a lock and an unlock in between make another opening,
+//    and what was asked of the first is not delivered into the second.
+//  - Every call on the handle goes through `onOpenVault` (on the main
+//    actor) or `offMainActor` (the two passphrase derivations). Both turn
+//    the core's `FfiVaultError.Locked` into `VaultSessionError.notUnlocked`,
+//    so a screen has one thing to recognise, and shows it as nothing
+//    (`VaultFailureMessage`): the lock has already put the Lock screen in
+//    front of the user.
+//  - The two calls that derive a key from a passphrase — an encrypted
+//    export and the import of one — now run off the main actor, as the
+//    core asks and as they always should have: they used to freeze the
+//    app, and hold up the lock itself, for the length of an Argon2id
+//    derivation. See `lock()` for what that means for how long a lock can
+//    wait.
+//  - An open vault locks at once when the device turns out to have no
+//    passcode any more (`assessDevice()`, called on every return to the
+//    app).
+//  - An unlock is held to the same rule as everything else that comes
+//    back from a suspension: if the vault was locked while its prompt was
+//    up — the app was really left — the key that then arrives opens
+//    nothing, and nothing is reported.
+//  - Nothing built from an error object's own description reaches a
+//    screen: `VaultSessionError.from(_:)` and `.vaultUnavailable` are
+//    gone, in favour of `VaultFailureMessage`'s fixed sentences.
+//
 
 import Foundation
 import LocalAuthentication
@@ -104,8 +141,17 @@ enum VaultSessionError: Error, Equatable {
     case devicePasscodeNotSet
     case authenticationFailed
     case biometryEnrollmentChanged
-    case vaultUnavailable(String)
+    /// A core error from opening the vault at unlock, already rendered as
+    /// one of `VaultFileErrorMessage`'s fixed sentences — never the error's
+    /// own text (I2). Stored rendered, not as the `FfiVaultError`, so that
+    /// what the Lock screen shows is decided in exactly one place.
     case vaultFileError(String)
+    /// The vault is not open: it never was, it has locked, or it locked and
+    /// was opened again since the call began (`VaultOpening`). Also what
+    /// the core's own `FfiVaultError.Locked` becomes on its way through the
+    /// session. **Shown as nothing, everywhere** (`VaultFailureMessage`):
+    /// whoever gets this is already looking at the Lock screen, or about
+    /// to be.
     case notUnlocked
     /// The vault can no longer be opened on this device, provably and for
     /// good. The Lock screen gives this its own layout (and the erase
@@ -119,6 +165,8 @@ enum VaultSessionError: Error, Equatable {
     /// underlying error was.
     case unlockFailed
 
+    /// What the Lock screen (and onboarding's lock step) shows for an error
+    /// in `VaultSession.lastError`. Fixed sentences only.
     var message: String {
         switch self {
         case .devicePasscodeNotSet:
@@ -128,17 +176,11 @@ enum VaultSessionError: Error, Equatable {
             return "Authentication was cancelled or didn't succeed. Try again."
         case .biometryEnrollmentChanged:
             return "Your enrolled Face ID or Touch ID changed. Enter your device passcode once to keep using Ferrum."
-        case .vaultUnavailable(let detail):
-            return "Ferrum couldn't open your vault (\(detail))."
         case .vaultFileError(let message):
-            // Already rendered by `VaultFileErrorMessage.message(for:)` in
-            // `from(_:)` below - the same fixed-string mapper Import/Export
-            // use (invariant I2). Stored pre-rendered, not as the raw
-            // `FfiVaultError`, because that type isn't `Equatable` and this
-            // enum needs to stay so (`LockScreenView`'s `== .biometry...`
-            // checks).
             return message
         case .notUnlocked:
+            // Never in `lastError` and never put on a screen — see the
+            // case's own comment. Here only because this switch is total.
             return "Unlock Ferrum before doing that."
         case .vaultUnopenable(let reason):
             return "\(UnopenableVaultCopy.headline). \(UnopenableVaultCopy.explanation(for: reason))"
@@ -147,29 +189,6 @@ enum VaultSessionError: Error, Equatable {
         case .unlockFailed:
             return "Ferrum couldn't open your vault. Try again."
         }
-    }
-
-    static func from(_ error: Error) -> VaultSessionError {
-        if let keyStoreError = error as? VaultKeyStoreError {
-            switch keyStoreError {
-            case .passcodeNotSet:
-                return .devicePasscodeNotSet
-            case .authenticationFailed:
-                return .authenticationFailed
-            case .biometryEnrollmentChanged:
-                return .biometryEnrollmentChanged
-            case .keyGenerationFailed, .keychainFailed, .inconsistentKeyState,
-                 .cryptoOperationFailed, .unexpectedKeyLength, .unwrapRefused:
-                return .vaultUnavailable(String(describing: keyStoreError))
-            }
-        }
-        if let vaultError = error as? FfiVaultError {
-            return .vaultFileError(VaultFileErrorMessage.message(for: vaultError))
-        }
-        if let pathError = error as? VaultPathsError {
-            return .vaultUnavailable(String(describing: pathError))
-        }
-        return .vaultUnavailable(error.localizedDescription)
     }
 
     /// What a failed `VaultSession.unlock()` is reported as. Separate from
@@ -196,7 +215,16 @@ enum VaultSessionError: Error, Equatable {
     /// errors (a file it cannot read, a format or version it does not
     /// know) do not prove the vault is lost — a newer build may well open
     /// it. None of them is ever treated as permanent.
+    ///
+    /// The core's `Locked` — the handle was locked while it was being
+    /// opened, which nothing in the shell does — is `.notUnlocked`, and so
+    /// is an attempt that a lock ended while its prompt was up; `unlock()`
+    /// reports that as nothing at all.
     static func forUnlockFailure(_ error: Error, keyOrigin: ReleasedVaultKey.Origin?) -> VaultSessionError {
+        if case .notUnlocked = error as? VaultSessionError {
+            // The attempt was ended by a lock (`unlock()`): not a failure.
+            return .notUnlocked
+        }
         if let keyStoreError = error as? VaultKeyStoreError {
             switch keyStoreError {
             case .passcodeNotSet:
@@ -216,7 +244,10 @@ enum VaultSessionError: Error, Equatable {
             if case .Tampered = vaultError, let keyOrigin {
                 return .vaultUnopenable(keyOrigin == .unwrappedExisting ? .keyRejected : .keyMissing)
             }
-            return .vaultFileError(VaultFileErrorMessage.message(for: vaultError))
+            guard let message = VaultFileErrorMessage.message(for: vaultError) else {
+                return .notUnlocked
+            }
+            return .vaultFileError(message)
         }
         return .unlockFailed
     }
@@ -231,9 +262,10 @@ enum VaultSessionError: Error, Equatable {
     /// (no device passcode; a changed biometric enrolment), nor after the
     /// one that already is an unopenable verdict. And not when the vault's
     /// location itself could not be resolved, since then nothing is known
-    /// about what is stored. After anything else — the key not released,
-    /// a Keychain failure, the core refusing, an error with no name —
-    /// unlocking failed for a reason the user did not cause.
+    /// about what is stored. Nor after the core's `Locked`, which is no
+    /// failure to open anything. After anything else — the key not
+    /// released, a Keychain failure, the core refusing, an error with no
+    /// name — unlocking failed for a reason the user did not cause.
     static func unlockFailureAllowsStartingOver(_ error: Error) -> Bool {
         if let keyStoreError = error as? VaultKeyStoreError {
             switch keyStoreError {
@@ -245,6 +277,14 @@ enum VaultSessionError: Error, Equatable {
             }
         }
         if error is VaultPathsError {
+            return false
+        }
+        if case .Locked = error as? FfiVaultError {
+            // Not a failure at all: the handle was locked as it was opened.
+            return false
+        }
+        if case .notUnlocked = error as? VaultSessionError {
+            // Nor is an attempt that a lock ended.
             return false
         }
         return true
@@ -266,6 +306,10 @@ struct VaultStorage {
     /// Which file the vault file is right now, without reading it; `nil`
     /// when there is none or it cannot be looked up.
     var vaultFileIdentity: () -> VaultFileIdentity?
+    /// Opens the vault file at a path with the vault key: in production the
+    /// core's `VaultHandle`. A test can stand in a handle that records what
+    /// it was asked and answers as a locked one would.
+    var openVault: (_ path: String, _ vaultKey: Data) throws -> any VaultHandleProtocol
 
     static func system(
         defaults: UserDefaults = .standard,
@@ -286,9 +330,22 @@ struct VaultStorage {
             },
             vaultFileIdentity: {
                 VaultPaths.vaultFileIdentity(applicationSupportDirectory: applicationSupportDirectory)
+            },
+            openVault: { path, vaultKey in
+                try VaultHandle(path: path, vaultKey: vaultKey)
             }
         )
     }
+}
+
+/// One opening of the vault: from the unlock that began it to the lock that
+/// ends it. A value of this type says *which* opening — two are equal only
+/// if they are the same one — so that something started in one can tell,
+/// when it comes back from a suspension, whether the vault is still in it
+/// (`VaultSession.opening`, `VaultSession.requireStill`). Only the session
+/// makes them.
+struct VaultOpening: Equatable, Sendable {
+    fileprivate let number: UInt64
 }
 
 /// FR-LK-5's re-authentication mechanism, factored out as a seam: the
@@ -349,7 +406,18 @@ final class VaultSession: ObservableObject {
     /// Everything outside this object that holds a seed, a passphrase or
     /// key bytes while the vault is open. Wiped in `lock()`.
     private let secrets: SecretHolderRegistry
-    private var handle: VaultHandle?
+    private var handle: (any VaultHandleProtocol)?
+    /// The opening in progress; `nil` while the vault is locked. A screen
+    /// reads this *before* it starts something that suspends, and hands it
+    /// to `requireStill` when that comes back. Not published: nothing is
+    /// drawn from it.
+    private(set) var opening: VaultOpening?
+    private var openingsSoFar: UInt64 = 0
+    /// How often `lock()` has run, whether or not a vault was open. An
+    /// unlock reads it before its prompt goes up and again when the key
+    /// comes back: a lock in between — really leaving the app does that —
+    /// ends the attempt.
+    private var locksSoFar: UInt64 = 0
     /// The vault file the core refused the key for, when the standing
     /// verdict is `.keyRejected`. That verdict is about this file and no
     /// other: the device's facts cannot show a wrong key, so it is kept
@@ -415,14 +483,26 @@ final class VaultSession: ObservableObject {
     /// existence queries and file attributes; no prompt, nothing released.
     /// Called at launch, when the app becomes active, when the Lock screen
     /// appears, before an erase is offered for confirmation, and by
-    /// `unlock()` before each attempt. While the vault is open there is
-    /// nothing to find out, and nothing is read. While an unlock is
-    /// running nothing is read either — the attempt read the device
+    /// `unlock()` before each attempt. While the vault is open only the
+    /// passcode is looked at (see the end of this comment). While an
+    /// unlock is running nothing is read — the attempt read the device
     /// itself, and what it finds decides what is reported — but the
     /// request is remembered and the reading taken when the attempt ends.
+    ///
+    /// The one thing an open vault *is* looked at for is the device
+    /// passcode. If it has gone — the user switched it off in Settings and
+    /// came back inside the auto-lock delay — the vault locks at once,
+    /// through `lock()`, and the reading goes on as for any locked vault:
+    /// the Lock screen says a passcode is needed. Without one there is
+    /// nothing the key was ever released against.
     @discardableResult
     func assessDevice() -> DeviceVaultAssessment {
-        guard handle == nil else { return deviceAssessment }
+        if handle != nil {
+            guard keyStore.devicePasscodePresence() == .notSet else {
+                return deviceAssessment
+            }
+            lock()
+        }
         guard unlocksInFlight == 0 else {
             readingAskedForDuringUnlock = true
             return deviceAssessment
@@ -639,6 +719,7 @@ final class VaultSession: ObservableObject {
         defer { released?.wipe() }
 
         var keyOrigin: ReleasedVaultKey.Origin?
+        let locksAtTheStart = locksSoFar
         do {
             // The unwrap is what raises Face ID/the passcode sheet; counted
             // as a self-initiated prompt only for as long as that call
@@ -651,9 +732,22 @@ final class VaultSession: ObservableObject {
             }
             released = key
             keyOrigin = key.origin
+            // The same rule as for everything else that comes back from a
+            // suspension: if the vault was locked while the prompt was up
+            // — the app was really left, or the prompt outstayed its
+            // allowance — the key that has now arrived opens nothing. It
+            // is wiped on the way out like any other, nothing is reported,
+            // and the user, who is on the Lock screen, unlocks again.
+            guard locksSoFar == locksAtTheStart else { throw VaultSessionError.notUnlocked }
             let path = try storage.vaultFilePath()
-            let handle = try VaultHandle(path: path, vaultKey: key.key)
+            let handle = try storage.openVault(path, key.key)
+            // Should a vault be open already — nothing in the app unlocks
+            // one twice — that opening ends here, the way every opening
+            // ends: its handle is locked, not merely let go.
+            self.handle?.lock()
             self.handle = handle
+            openingsSoFar += 1
+            self.opening = VaultOpening(number: openingsSoFar)
             self.isUnlocked = true
             self.deviceAssessment = .openable
             report(nil)
@@ -670,7 +764,10 @@ final class VaultSession: ObservableObject {
                 // A rejected key is a verdict about this particular file.
                 rejectedVaultFile = reason == .keyRejected ? storage.vaultFileIdentity() : nil
             }
-            self.lastError = failure
+            // (`.notUnlocked` is the core saying the handle was locked as
+            // it was opened. There is nothing to tell the user: they are
+            // on the Lock screen, and can try again.)
+            self.lastError = failure == .notUnlocked ? nil : failure
             // With no vault file there is nothing to lose: if this was not
             // the user's own doing, offer the way out. Read afresh — the
             // attempt itself may have created key material.
@@ -682,10 +779,10 @@ final class VaultSession: ObservableObject {
 
     /// **The one place in the shell where "the vault is no longer open" is
     /// handled.** Everything that locks the vault — the auto-lock policy
-    /// through `AppLockCoordinator`, a failed unlock, and anything added
-    /// later — calls this, and nothing else in the shell reacts to a lock
-    /// by clearing state of its own. Nothing sensitive survives it
-    /// (I2/I5/I8):
+    /// through `AppLockCoordinator`, a failed unlock, a device that turns
+    /// out to have no passcode any more, and anything added later — calls
+    /// this, and nothing else in the shell reacts to a lock by clearing
+    /// state of its own. Nothing sensitive survives it (I2/I5/I8):
     ///
     /// 1. Every seed, passphrase and key-bearing value the shell holds
     ///    outside the core is given up, synchronously, before anything is
@@ -698,46 +795,127 @@ final class VaultSession: ObservableObject {
     ///    that has been opened and not yet reached Confirm entry stays
     ///    held across a lock (`DeepLinkCoordinator`; owner's decision,
     ///    2026-12-11).
-    /// 2. The core's handle is let go, which today is what makes the core
-    ///    drop the vault key and the decrypted entries.
-    /// 3. The published state goes back to "locked", which is what swaps
+    /// 2. The core's handle is locked (`VaultHandle.lock()`), then let go.
+    ///    The vault key and every seed the core holds are overwritten now,
+    ///    and the handle is unusable for good — also for a call still
+    ///    running on it off the main actor, which either had the vault in
+    ///    hand and finishes first, or ends in `Locked` having written and
+    ///    returned nothing.
+    /// 3. The opening ends (`opening`). Whatever a call that began in it
+    ///    hands back from now on is discarded (`requireStill`), whether or
+    ///    not the vault has been opened again by then.
+    /// 4. The published state goes back to "locked", which is what swaps
     ///    the screens for the Lock screen.
     ///
     /// It is called on every resign-active under "Immediately", also when
     /// the vault is locked already; that is harmless.
+    ///
+    /// **How long this can hold up the main actor.** `VaultHandle.lock()`
+    /// waits only while another thread is inside the vault itself. Two
+    /// calls in this app run off the main actor at all — the encrypted
+    /// export and the import of one, `offMainActor` below — and neither
+    /// holds the vault while it derives its key, which is where their time
+    /// goes. So the most this can wait for is the short second half of one
+    /// of them: an export being serialized and encrypted in memory, or an
+    /// imported backup being merged and saved (at most 5,000 accounts
+    /// merged, sealed, read back and written to disk with a flush).
+    /// Everything else the app asks of the core runs on the main actor and
+    /// has therefore returned before this method can begin.
     func lock() {
+        locksSoFar &+= 1
         secrets.wipeAll()
 
-        // The core's explicit "wipe now" call on the handle belongs here,
-        // on the handle that is about to be released, once the core has
-        // one. Until then, dropping the last reference is the wipe.
+        // The core's own lock, on the handle that is about to be let go.
+        handle?.lock()
         handle = nil
+        opening = nil
 
         entries = []
         isUnlocked = false
     }
 
-    func refreshEntries() {
-        guard let handle else {
-            entries = []
-            return
+    // MARK: One opening of the vault, and what must not outlive it
+
+    /// **The one check behind "a late result is discarded".** Throws
+    /// `.notUnlocked` unless the vault is, right now, in the opening
+    /// `started` — the very same one. A vault that has locked fails it; so
+    /// does one that locked and was unlocked again, because what was asked
+    /// of the first opening is not owed to the second.
+    ///
+    /// Used in the same synchronous step as the delivery it guards: by
+    /// this class after each of its own suspensions, and by every screen
+    /// between an `await` on the session and what it then shows, holds or
+    /// hands to a save sheet. `started` is `opening` as read before the
+    /// work began.
+    func requireStill(_ started: VaultOpening?) throws {
+        guard let started, started == opening, handle != nil else {
+            throw VaultSessionError.notUnlocked
         }
-        entries = handle.listEntries()
+    }
+
+    /// Every call on the open handle that runs here, on the main actor.
+    /// With no vault open it throws `.notUnlocked`; and the core's own
+    /// answer for a locked handle, `FfiVaultError.Locked`, leaves here as
+    /// that same error, so nothing above this has two things to recognise.
+    ///
+    /// (The session never holds a locked handle — `lock()` locks it and
+    /// lets it go in one step — so `Locked` is not expected here at all.
+    /// The translation is for the day that stops being true.)
+    private func onOpenVault<T>(_ body: (any VaultHandleProtocol) throws -> T) throws -> T {
+        guard let handle else { throw VaultSessionError.notUnlocked }
+        do {
+            return try body(handle)
+        } catch FfiVaultError.Locked {
+            throw VaultSessionError.notUnlocked
+        }
+    }
+
+    /// The two calls that derive a key from a passphrase — about a second
+    /// of Argon2id each, more for an imported file that asks for more —
+    /// run through here, off the main actor, so that the app goes on
+    /// drawing, codes go on changing, and a lock is not held up behind
+    /// them.
+    ///
+    /// The handle the call runs on is the one open when it starts. If the
+    /// vault locks while it runs, that handle is locked under it: the core
+    /// ends the call in `Locked`, or lets it finish if it was already
+    /// saving. Either way, what comes back here comes back to a vault that
+    /// is no longer in the opening the call was made in, and is dropped —
+    /// value or error — in favour of `.notUnlocked`. That is the check on
+    /// the first line after the suspension; nothing a stale handle
+    /// produced can get past it.
+    private func offMainActor<T: Sendable>(
+        _ body: @escaping @Sendable (any VaultHandleProtocol) throws -> T
+    ) async throws -> T {
+        guard let handle, let started = opening else { throw VaultSessionError.notUnlocked }
+        let outcome = await Task.detached(priority: .userInitiated) { () -> Result<T, Error> in
+            Result { try body(handle) }
+        }.value
+        try requireStill(started)
+        do {
+            return try outcome.get()
+        } catch FfiVaultError.Locked {
+            throw VaultSessionError.notUnlocked
+        }
+    }
+
+    func refreshEntries() {
+        // A locked vault has no list — which is not the same as an empty
+        // one, but is what there is to show: nothing.
+        entries = (try? onOpenVault { try $0.listEntries() }) ?? []
     }
 
     /// FR-AC-5: the only place a draft becomes a saved entry. Called from
     /// Confirm entry's Save action, never earlier.
     @discardableResult
     func addEntry(draft: FfiEntryDraft) throws -> FfiEntry {
-        guard let handle else { throw VaultSessionError.notUnlocked }
-        let entry = try handle.addEntry(draft: draft)
+        let entry = try onOpenVault { try $0.addEntry(draft: draft) }
         refreshEntries()
         return entry
     }
 
     func currentCode(entryId: String) throws -> FfiCode {
-        guard let handle else { throw VaultSessionError.notUnlocked }
-        return try handle.currentCode(entryId: entryId)
+        return try onOpenVault { try $0.currentCode(entryId: entryId) }
     }
 
     /// FR-AC-4: generates `entryId`'s next HOTP code and **persists the
@@ -752,13 +930,12 @@ final class VaultSession: ObservableObject {
     /// gate on `entry.otpType == .hotp` first (see `HotpGenerateControl`),
     /// so this isn't expected to be hit in practice, but it still
     /// propagates like any other `FfiVaultError` would (same thin-forward
-    /// shape as `currentCode`/`nextCode` — no mapping here; callers map
-    /// via `VaultSessionError.from(_:)`/`VaultFileErrorMessage`, same as
-    /// every other `FfiVaultError` catch site).
+    /// shape as `currentCode` — no mapping here beyond `onOpenVault`'s;
+    /// callers map via `VaultFailureMessage`, same as every other catch
+    /// site).
     @discardableResult
     func generateHotpCode(entryId: String) throws -> FfiCode {
-        guard let handle else { throw VaultSessionError.notUnlocked }
-        let code = try handle.generateHotpCode(entryId: entryId)
+        let code = try onOpenVault { try $0.generateHotpCode(entryId: entryId) }
         refreshEntries()
         return code
     }
@@ -771,8 +948,10 @@ final class VaultSession: ObservableObject {
     // rather than reaching for a handle of its own. The three importers
     // mutate the vault, so each refreshes `entries` on success, same as
     // `addEntry`; `exportToPassphrase` and `hasChangedSince` are read-only
-    // and don't. `exportToPassphrase` is the one call here that is not a
-    // thin forward: it authenticates first (see its own comment).
+    // and don't. `exportToPassphrase` and `importFerrumvault` are the two
+    // that are not thin forwards: each derives a key from a passphrase, so
+    // each runs off the main actor (`offMainActor`), and the export
+    // authenticates first (see its own comment).
 
     /// FR-EX-1 and FR-LK-5: exports the vault's current entries, encrypted
     /// under `passphrase` — after a fresh authentication, every time. The
@@ -781,10 +960,14 @@ final class VaultSession: ObservableObject {
     /// authenticate once on opening and could then export any number of
     /// times. A cancelled or failed authentication throws
     /// `VaultSessionError.authenticationFailed` and nothing is sealed.
+    ///
+    /// The file comes back only to the opening of the vault it was asked
+    /// for in. If the vault locks while the prompt is up or while the key
+    /// is being derived — or locks and is opened again — this throws
+    /// `.notUnlocked` and no file is returned.
     func exportToPassphrase(passphrase: String) async throws -> Data {
         try await authenticateForExport(reason: Self.encryptedExportReason)
-        guard let handle else { throw VaultSessionError.notUnlocked }
-        return try handle.exportToPassphrase(passphrase: passphrase)
+        return try await offMainActor { try $0.exportToPassphrase(passphrase: passphrase) }
     }
 
     static let encryptedExportReason = "Confirm it's you to export your vault"
@@ -793,32 +976,37 @@ final class VaultSession: ObservableObject {
     /// One export, one authentication: never satisfied by an earlier one,
     /// and independent of `isUnlocked` (FR-LK-5). The vault has to be open
     /// both before the prompt — there is no point asking otherwise — and
-    /// after it, since leaving the app while the prompt is up locks it.
-    /// Whatever the authentication failed with is reported as the one
-    /// fixed `authenticationFailed`, never as its own text (I2).
+    /// after it, *in the same opening*, since leaving the app while the
+    /// prompt is up locks it (`withFreshAuthentication` checks that, and
+    /// throws `.notUnlocked`). A failed authentication is the one fixed
+    /// `authenticationFailed`, never the error's own text (I2).
     private func authenticateForExport(reason: String) async throws {
         guard handle != nil else { throw VaultSessionError.notUnlocked }
-        do {
-            try await withFreshAuthentication(reason: reason) {}
-        } catch {
-            throw VaultSessionError.authenticationFailed
-        }
+        try await withFreshAuthentication(reason: reason) {}
     }
 
-    /// FR-EX-2's backup-banner convenience, forwarded as-is.
+    /// FR-EX-2's backup-banner convenience. A locked vault cannot say; the
+    /// banner is not shown for it. (Called while a view is being drawn, so
+    /// it must not change anything the session publishes — and does not.)
     func hasChangedSince(unixTime: Int64) -> Bool {
-        guard let handle else { return false }
-        return handle.hasChangedSince(unixTime: unixTime)
+        (try? onOpenVault { try $0.hasChangedSince(unixTime: unixTime) }) ?? false
     }
 
     /// FR-IM-1: imports a `.ferrumvault` file's bytes under `passphrase`,
     /// merging into this session's vault. A wrong passphrase (or a
     /// corrupted file) throws before any state here changes — `entries` is
     /// only refreshed after a successful merge.
+    ///
+    /// Runs off the main actor (one Argon2id derivation). If the vault
+    /// locks meanwhile, this throws `.notUnlocked` and no report is
+    /// returned — whether the core stopped the import (nothing was merged
+    /// or written) or had just finished it (the accounts are in the vault,
+    /// and will be in the list after the next unlock). The same if the
+    /// vault was locked and opened again: the report belongs to an opening
+    /// that is over.
     @discardableResult
-    func importFerrumvault(bytes: Data, passphrase: String) throws -> FfiMergeReport {
-        guard let handle else { throw VaultSessionError.notUnlocked }
-        let report = try handle.importFerrumvault(bytes: bytes, passphrase: passphrase)
+    func importFerrumvault(bytes: Data, passphrase: String) async throws -> FfiMergeReport {
+        let report = try await offMainActor { try $0.importFerrumvault(bytes: bytes, passphrase: passphrase) }
         refreshEntries()
         return report
     }
@@ -828,8 +1016,7 @@ final class VaultSession: ObservableObject {
     /// owns accumulating `n of m` progress across several calls.
     @discardableResult
     func importGoogleMigration(migrationUri: String) throws -> FfiGoogleMigrationImportResult {
-        guard let handle else { throw VaultSessionError.notUnlocked }
-        let result = try handle.importGoogleMigration(migrationUri: migrationUri)
+        let result = try onOpenVault { try $0.importGoogleMigration(migrationUri: migrationUri) }
         refreshEntries()
         return result
     }
@@ -838,8 +1025,7 @@ final class VaultSession: ObservableObject {
     /// lines never fail the whole batch (see `FfiPlainListImportResult`).
     @discardableResult
     func importPlainOtpauthList(text: String) throws -> FfiPlainListImportResult {
-        guard let handle else { throw VaultSessionError.notUnlocked }
-        let result = try handle.importPlainOtpauthList(text: text)
+        let result = try onOpenVault { try $0.importPlainOtpauthList(text: text) }
         refreshEntries()
         return result
     }
@@ -862,14 +1048,37 @@ final class VaultSession: ObservableObject {
     /// failure and cancellation alike — so the resign-active it causes does
     /// not auto-lock the vault out from under `action`. `action` itself
     /// runs after the prompt has been counted back down.
+    ///
+    /// Two things about how it ends (2026-12-11):
+    ///
+    /// - A failed authentication is thrown as `.authenticationFailed`,
+    ///   whatever LocalAuthentication reported: its own error, and that
+    ///   error's text, go no further than here (I2).
+    /// - `action` runs only if the vault is still in the opening — or
+    ///   still in the same locked state — it was in when the prompt went
+    ///   up. If it locked meanwhile (really leaving the app does that),
+    ///   or locked and was opened again, this throws `.notUnlocked`
+    ///   instead, also when the authentication itself failed: a delete
+    ///   confirmed in one opening is not carried out in the next. What
+    ///   `action` returns still has to pass the caller's own
+    ///   `requireStill` before it is shown.
     @discardableResult
     func withFreshAuthentication<T>(
         reason: String,
         action: () throws -> T
     ) async throws -> T {
-        try await systemPrompts.withPrompt {
-            try await self.reauthProvider.reauthenticate(reason: reason)
+        let started = opening
+        let authenticated: Bool
+        do {
+            try await systemPrompts.withPrompt {
+                try await self.reauthProvider.reauthenticate(reason: reason)
+            }
+            authenticated = true
+        } catch {
+            authenticated = false
         }
+        guard opening == started else { throw VaultSessionError.notUnlocked }
+        guard authenticated else { throw VaultSessionError.authenticationFailed }
         return try action()
     }
 
@@ -887,8 +1096,7 @@ final class VaultSession: ObservableObject {
     /// no HOTP credential type).
     @discardableResult
     func importCxf(text: String) throws -> FfiThirdPartyImportResult {
-        guard let handle else { throw VaultSessionError.notUnlocked }
-        let result = try handle.importCxf(text: text)
+        let result = try onOpenVault { try $0.importCxf(text: text) }
         refreshEntries()
         return result
     }
@@ -898,8 +1106,7 @@ final class VaultSession: ObservableObject {
     /// changes at all.
     @discardableResult
     func importAegis(text: String) throws -> FfiThirdPartyImportResult {
-        guard let handle else { throw VaultSessionError.notUnlocked }
-        let result = try handle.importAegis(text: text)
+        let result = try onOpenVault { try $0.importAegis(text: text) }
         refreshEntries()
         return result
     }
@@ -908,8 +1115,7 @@ final class VaultSession: ObservableObject {
     /// protected) backup throws `FfiVaultError.TwoFasEncrypted`.
     @discardableResult
     func importTwofas(text: String) throws -> FfiThirdPartyImportResult {
-        guard let handle else { throw VaultSessionError.notUnlocked }
-        let result = try handle.importTwofas(text: text)
+        let result = try onOpenVault { try $0.importTwofas(text: text) }
         refreshEntries()
         return result
     }
@@ -920,8 +1126,7 @@ final class VaultSession: ObservableObject {
     /// warnings).
     @discardableResult
     func importEnte(text: String) throws -> FfiPlainListImportResult {
-        guard let handle else { throw VaultSessionError.notUnlocked }
-        let result = try handle.importEnte(text: text)
+        let result = try onOpenVault { try $0.importEnte(text: text) }
         refreshEntries()
         return result
     }
@@ -931,8 +1136,7 @@ final class VaultSession: ObservableObject {
     /// entry is counted in `skipped` (non-RFC scheme).
     @discardableResult
     func importProton(text: String) throws -> FfiThirdPartyImportResult {
-        guard let handle else { throw VaultSessionError.notUnlocked }
-        let result = try handle.importProton(text: text)
+        let result = try onOpenVault { try $0.importProton(text: text) }
         refreshEntries()
         return result
     }
@@ -946,8 +1150,7 @@ final class VaultSession: ObservableObject {
     /// `entries`.
     func exportOtpauthList() async throws -> String {
         try await authenticateForExport(reason: Self.plainTextExportReason)
-        guard let handle else { throw VaultSessionError.notUnlocked }
-        return handle.exportOtpauthList()
+        return try onOpenVault { try $0.exportOtpauthList() }
     }
 
     /// FR-EX-3: this handle's current entries as a plaintext CXF 1.0 JSON
@@ -956,8 +1159,7 @@ final class VaultSession: ObservableObject {
     /// and counted in `skippedHotp` (CXF has no HOTP credential type).
     func exportCxf() async throws -> FfiCxfExportResult {
         try await authenticateForExport(reason: Self.plainTextExportReason)
-        guard let handle else { throw VaultSessionError.notUnlocked }
-        return handle.exportCxf()
+        return try onOpenVault { try $0.exportCxf() }
     }
 
     // MARK: Sprint S6 — Entry detail actions (FR-OR-2 through FR-OR-5,
@@ -978,8 +1180,7 @@ final class VaultSession: ObservableObject {
     /// that could accidentally pass one through either.
     @discardableResult
     func updateEntry(id: String, issuer: String?, account: String, note: String?) throws -> FfiEntry {
-        guard let handle else { throw VaultSessionError.notUnlocked }
-        let entry = try handle.updateEntry(id: id, issuer: issuer, account: account, note: note)
+        let entry = try onOpenVault { try $0.updateEntry(id: id, issuer: issuer, account: account, note: note) }
         refreshEntries()
         return entry
     }
@@ -989,8 +1190,7 @@ final class VaultSession: ObservableObject {
     /// order itself — this session never re-sorts `entries` on its own.
     @discardableResult
     func setFavorite(id: String, favorite: Bool) throws -> FfiEntry {
-        guard let handle else { throw VaultSessionError.notUnlocked }
-        let entry = try handle.setFavorite(id: id, favorite: favorite)
+        let entry = try onOpenVault { try $0.setFavorite(id: id, favorite: favorite) }
         refreshEntries()
         return entry
     }
@@ -1002,8 +1202,7 @@ final class VaultSession: ObservableObject {
     /// caller reordering only part of the list (e.g. a search-filtered
     /// subset) doesn't corrupt the rest.
     func reorder(orderedIds: [String]) throws {
-        guard let handle else { throw VaultSessionError.notUnlocked }
-        try handle.reorder(orderedIds: orderedIds)
+        try onOpenVault { try $0.reorder(orderedIds: orderedIds) }
         refreshEntries()
     }
 
@@ -1013,8 +1212,7 @@ final class VaultSession: ObservableObject {
     /// `exportToPassphrase` already documents for itself — this method
     /// itself does not re-authenticate.
     func deleteEntry(id: String) throws {
-        guard let handle else { throw VaultSessionError.notUnlocked }
-        try handle.deleteEntry(id: id)
+        try onOpenVault { try $0.deleteEntry(id: id) }
         refreshEntries()
     }
 
@@ -1026,8 +1224,7 @@ final class VaultSession: ObservableObject {
     /// returned URI is read-only here and this method never refreshes
     /// `entries` or caches the result anywhere beyond returning it.
     func entryOtpauthUri(id: String) throws -> String {
-        guard let handle else { throw VaultSessionError.notUnlocked }
-        return try handle.entryOtpauthUri(id: id)
+        return try onOpenVault { try $0.entryOtpauthUri(id: id) }
     }
 
     /// FR-AC-6: checks whether `draft` matches an entry already in this
@@ -1036,7 +1233,6 @@ final class VaultSession: ObservableObject {
     /// when `handle` is unavailable, same as a vault with no matching
     /// entry — there's nothing to warn about either way.
     func findDuplicate(draft: FfiEntryDraft) -> FfiEntry? {
-        guard let handle else { return nil }
-        return handle.findDuplicate(draft: draft)
+        try? onOpenVault { try $0.findDuplicate(draft: draft) }
     }
 }

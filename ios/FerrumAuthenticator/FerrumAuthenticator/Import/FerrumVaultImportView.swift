@@ -21,6 +21,18 @@
 //  means dropped, not overwritten. A wrong passphrase leaves it in the
 //  field to be corrected.
 //
+//  2026-12-11 (core c4fd747): the import runs off the main actor, inside
+//  `VaultSession.importFerrumvault`. Opening a backup means deriving its
+//  key from the passphrase — about a second of Argon2id, more for a file
+//  that asks for more — and that used to run right here on the main
+//  thread: the app froze, the spinner below never drew, and a lock could
+//  not happen until it was over. Its report now arrives after a
+//  suspension, so it is used only if the vault is still in the opening the
+//  import was started in (`VaultSession.requireStill`) and this screen is
+//  still there; a vault that locked meanwhile ends the import with no
+//  message at all. While it runs the back button is hidden, so that the
+//  pop at the end is always this screen's own.
+//
 
 import SwiftUI
 import UniformTypeIdentifiers
@@ -36,6 +48,8 @@ struct FerrumVaultImportView: View {
     @StateObject private var passphrase = SecretText()
     @State private var errorMessage: String?
     @State private var isImporting = false
+    /// The import in progress, so that it can be told this screen has gone.
+    @State private var importTask: Task<Void, Never>?
 
     /// Now resolves to the real `com.ferrumsec.authenticator.ferrumvault`
     /// type declared in `Info.plist`'s `UTExportedTypeDeclarations` —
@@ -103,7 +117,13 @@ struct FerrumVaultImportView: View {
         }
         .navigationTitle("Ferrum vault file")
         .navigationBarTitleDisplayMode(.inline)
-        .onDisappear { passphrase.wipe() }
+        .navigationBarBackButtonHidden(isImporting)
+        .onDisappear {
+            passphrase.wipe()
+            // An import still running finishes in the vault or not at all;
+            // either way it has no screen left to report to.
+            importTask?.cancel()
+        }
         .fileImporter(
             isPresented: $showFileImporter,
             // Scoped to just `.ferrumvault` now that it's a real declared
@@ -124,45 +144,64 @@ struct FerrumVaultImportView: View {
         case .success(let urls):
             pickedFileURL = urls.first
             errorMessage = nil
-        case .failure(let error):
-            errorMessage = "Couldn't open that file (\(error.localizedDescription))."
+        case .failure:
+            errorMessage = ImportFailureMessage.couldNotOpenFile
         }
     }
 
     private func importTapped() {
-        guard let pickedFileURL else { return }
+        guard let pickedFileURL, !isImporting else { return }
         isImporting = true
         errorMessage = nil
 
-        let didStartAccessing = pickedFileURL.startAccessingSecurityScopedResource()
-        defer {
-            if didStartAccessing { pickedFileURL.stopAccessingSecurityScopedResource() }
-        }
-
+        // I3: this shell only reads raw bytes off disk here — parsing and
+        // decrypting the `.ferrumvault` payload happens entirely inside
+        // `importFerrumvault`, in Rust. The read refuses a file over the
+        // import limit before loading it (`ImportSizeLimit`).
+        let data: Data
         do {
-            // I3: this shell only reads raw bytes off disk here — parsing
-            // and decrypting the `.ferrumvault` payload happens entirely
-            // inside `importFerrumvault`, in Rust. The read refuses a file
-            // over the import limit before loading it (`ImportSizeLimit`).
-            let data = try ImportSizeLimit.read(contentsOf: pickedFileURL)
-            let report = try session.importFerrumvault(bytes: data, passphrase: passphrase.text)
-            isImporting = false
-            // Its one use is over.
-            passphrase.wipe()
-            onImported(report)
-            // Pop exactly one level — back to Import's own root list, not
-            // past it (see `ImportView`'s header comment: this path is now
-            // shared with whichever ancestor stack pushed Import itself).
-            path.removeLast()
-        } catch let error as FfiVaultError {
-            isImporting = false
-            errorMessage = VaultFileErrorMessage.message(for: error)
-        } catch is ImportSizeLimit.TooLarge {
-            isImporting = false
-            errorMessage = ImportSizeLimit.tooLargeMessage
+            let didStartAccessing = pickedFileURL.startAccessingSecurityScopedResource()
+            defer {
+                if didStartAccessing { pickedFileURL.stopAccessingSecurityScopedResource() }
+            }
+            data = try ImportSizeLimit.read(contentsOf: pickedFileURL)
         } catch {
             isImporting = false
-            errorMessage = "Couldn't read that file (\(error.localizedDescription))."
+            errorMessage = ImportFailureMessage.message(for: error)
+            return
+        }
+
+        // This task's own copy, for the one call below; it goes when the
+        // task ends.
+        let passphraseText = passphrase.text
+        let opening = session.opening
+        importTask = Task {
+            defer { isImporting = false }
+            do {
+                let report = try await session.importFerrumvault(bytes: data, passphrase: passphraseText)
+                // Back from the key derivation. The report is this
+                // screen's to show only if the vault is still in the
+                // opening the import was started in…
+                try session.requireStill(opening)
+                // …and only if this screen is still here. (If it is not,
+                // the accounts are in the vault and in the list all the
+                // same; there is nothing left to report on, or to pop.)
+                guard !Task.isCancelled else { return }
+                // Its one use is over.
+                passphrase.wipe()
+                onImported(report)
+                // Pop exactly one level — back to Import's own root list,
+                // not past it (see `ImportView`'s header comment: this
+                // path is now shared with whichever ancestor stack pushed
+                // Import itself).
+                path.removeLast()
+            } catch {
+                // One fixed sentence per kind of failure — a wrong
+                // passphrase leaves it in the field to be corrected — and
+                // none at all if the vault locked under the import
+                // (`ImportFailureMessage`).
+                errorMessage = ImportFailureMessage.message(for: error)
+            }
         }
     }
 }

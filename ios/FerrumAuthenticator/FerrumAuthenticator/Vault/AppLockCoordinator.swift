@@ -34,7 +34,11 @@
 //  passcode set, or removed. `VaultSession.assessDevice()` is called here,
 //  after the lock decision and before the cover is lowered, so that what
 //  the Lock screen says about the vault (a passcode is needed; it cannot
-//  be opened; start over) is never left over from before.
+//  be opened; start over) is never left over from before. The same call
+//  locks a vault that was left open — on a timed auto-lock, back inside
+//  the delay — if the device has no passcode any more; the cover, raised
+//  on the way out, then stays up exactly as after any other lock on
+//  return.
 //
 
 import Combine
@@ -210,8 +214,11 @@ final class AppLockCoordinator: ObservableObject {
         // The user may be coming back from Settings: a passcode set or
         // removed, Face ID re-enrolled. Whatever the Lock screen was
         // saying about the vault is read again now — after the lock
-        // decision, since nothing is read while the vault is open, and
-        // before the cover comes down, so a stale verdict is never shown.
+        // decision and before the cover comes down, so a stale verdict is
+        // never shown. A vault that is still open is looked at for one
+        // thing only, whether the device still has a passcode, and is
+        // locked here and now if it has not; the cover then waits, below,
+        // as it does after any lock.
         deviceMayHaveChanged()
         lowerCoverOnceNothingLockedCanShow()
     }

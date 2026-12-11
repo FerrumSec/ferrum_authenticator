@@ -21,6 +21,15 @@
 //
 //  - `DuringUnlock` lets a test do something to a session at the moment
 //    its unlock prompt would be on screen.
+//  - `FakeVaultHandle` stands in for the core's `VaultHandle` behind
+//    `VaultStorage.openVault`: it records what the session asked of it,
+//    answers `Locked` to everything once it has been locked, and can hold
+//    one of the two slow calls "inside the core" until a test lets it go —
+//    which is how "the lock arrived while an import was running" is made
+//    to happen at an exact moment instead of by luck.
+//  - `InterposingReauthentication` runs an `async` closure where the
+//    re-authentication prompt would be on screen, so a test can lock the
+//    vault *and unlock it again* under a prompt.
 //
 //  Shared by every test file that drives a real `VaultSession`.
 //
@@ -249,6 +258,264 @@ final class VaultSessionSandbox {
                 secretBase32: "JBSWY3DPEHPK3PXP", algorithm: .sha1, digits: 6, periodSecs: 30, counter: nil
             )
             return try handle.addEntry(draft: draft)
+        }
+    }
+}
+
+// MARK: - A handle that records, locks, and can be held mid-call
+
+final class FakeVaultHandle: VaultHandleProtocol, @unchecked Sendable {
+    /// How a slow call that was held, and released after the handle was
+    /// locked, ends — the two ways the core documents.
+    enum HeldCallEnding {
+        /// It had not reached the vault: `Locked`, nothing written.
+        case stoppedByTheLock
+        /// It was already in the vault and finished first; its result
+        /// stands, and reaches the shell after the lock.
+        case finishedFirst
+    }
+
+    private let condition = NSCondition()
+    private var _calls: [String] = []
+    private var _lockCallCount = 0
+    private var _isLocked = false
+    private var _answersLockedAnyway = false
+    private var _holdsSlowCalls = false
+    private var _heldCallEnding = HeldCallEnding.stoppedByTheLock
+    private var _insideSlowCall = 0
+
+    let label: String
+    let entry: FfiEntry
+    let importReport = FfiMergeReport(added: 3, updated: 1, skipped: 0)
+    let exportedFile = Data("FAKE-FERRUMVAULT-FILE".utf8)
+    static let link = "otpauth://totp/Example:fake?secret=JBSWY3DPEHPK3PXP&issuer=Example"
+
+    init(label: String = "handle") {
+        self.label = label
+        entry = FfiEntry(
+            id: "entry-of-\(label)", otpType: .totp, issuer: "Example", account: label, algorithm: .sha1,
+            digits: 6, periodSecs: 30, counter: nil, note: nil, favorite: false, sort: 0, createdAt: 1, updatedAt: 1
+        )
+    }
+
+    private func synchronized<T>(_ body: () throws -> T) rethrows -> T {
+        condition.lock()
+        defer { condition.unlock() }
+        return try body()
+    }
+
+    // MARK: What a test sets and reads
+
+    /// Every method called, in order, by name.
+    var calls: [String] { synchronized { _calls } }
+    var lockCallCount: Int { synchronized { _lockCallCount } }
+    var isLocked: Bool { synchronized { _isLocked } }
+
+    /// The core answering `Locked` on a handle the session still believes
+    /// is open. Nothing in the shell produces this; it is how the mapping
+    /// of that answer is tested at every call.
+    var answersLockedAnyway: Bool {
+        get { synchronized { _answersLockedAnyway } }
+        set { synchronized { _answersLockedAnyway = newValue } }
+    }
+
+    /// While set, `importFerrumvault` and `exportToPassphrase` stop inside
+    /// the call until `releaseSlowCalls()`.
+    var holdsSlowCalls: Bool {
+        get { synchronized { _holdsSlowCalls } }
+        set { synchronized { _holdsSlowCalls = newValue } }
+    }
+
+    var heldCallEnding: HeldCallEnding {
+        get { synchronized { _heldCallEnding } }
+        set { synchronized { _heldCallEnding = newValue } }
+    }
+
+    /// Whether a slow call is, right now, stopped inside the handle.
+    var isInsideSlowCall: Bool { synchronized { _insideSlowCall > 0 } }
+
+    func releaseSlowCalls() {
+        condition.lock()
+        _holdsSlowCalls = false
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    /// Suspends until a slow call has stopped inside the handle.
+    func waitUntilInsideSlowCall(file: StaticString = #filePath, line: UInt = #line) async {
+        for _ in 0..<5_000 {
+            if isInsideSlowCall { return }
+            try? await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTFail("no slow call reached the handle", file: file, line: line)
+    }
+
+    // MARK: How every call begins
+
+    private func begin(_ name: String) throws {
+        try synchronized {
+            _calls.append(name)
+            if _isLocked || _answersLockedAnyway { throw FfiVaultError.Locked }
+        }
+    }
+
+    /// The two calls the core does its slow work in without holding the
+    /// vault: refused at once on a locked handle; otherwise (if a test
+    /// asked) held, and on release ended as `heldCallEnding` says when the
+    /// handle was locked meanwhile.
+    private func slow<T>(_ name: String, _ result: T) throws -> T {
+        try begin(name)
+        condition.lock()
+        _insideSlowCall += 1
+        while _holdsSlowCalls {
+            condition.wait()
+        }
+        _insideSlowCall -= 1
+        let stopped = _isLocked && _heldCallEnding == .stoppedByTheLock
+        condition.unlock()
+        if stopped { throw FfiVaultError.Locked }
+        return result
+    }
+
+    // MARK: VaultHandleProtocol
+
+    func lock() {
+        synchronized {
+            _calls.append("lock")
+            _lockCallCount += 1
+            _isLocked = true
+        }
+    }
+
+    func listEntries() throws -> [FfiEntry] {
+        try begin("listEntries")
+        return [entry]
+    }
+
+    func addEntry(draft: FfiEntryDraft) throws -> FfiEntry {
+        try begin("addEntry")
+        return entry
+    }
+
+    func currentCode(entryId: String) throws -> FfiCode {
+        try begin("currentCode")
+        return FfiCode(code: "123456", validUntil: 30)
+    }
+
+    func nextCode(entryId: String) throws -> FfiCode {
+        try begin("nextCode")
+        return FfiCode(code: "654321", validUntil: 60)
+    }
+
+    func generateHotpCode(entryId: String) throws -> FfiCode {
+        try begin("generateHotpCode")
+        return FfiCode(code: "123456", validUntil: UInt64.max)
+    }
+
+    func deleteEntry(id: String) throws {
+        try begin("deleteEntry")
+    }
+
+    func entryOtpauthUri(id: String) throws -> String {
+        try begin("entryOtpauthUri")
+        return Self.link
+    }
+
+    func exportCxf() throws -> FfiCxfExportResult {
+        try begin("exportCxf")
+        return FfiCxfExportResult(data: Data(Self.link.utf8), exported: 1, skippedHotp: 0)
+    }
+
+    func exportOtpauthList() throws -> String {
+        try begin("exportOtpauthList")
+        return Self.link
+    }
+
+    func exportToPassphrase(passphrase: String) throws -> Data {
+        try slow("exportToPassphrase", exportedFile)
+    }
+
+    func findDuplicate(draft: FfiEntryDraft) throws -> FfiEntry? {
+        try begin("findDuplicate")
+        return entry
+    }
+
+    func hasChangedSince(unixTime: Int64) throws -> Bool {
+        try begin("hasChangedSince")
+        return true
+    }
+
+    func importFerrumvault(bytes: Data, passphrase: String) throws -> FfiMergeReport {
+        try slow("importFerrumvault", importReport)
+    }
+
+    func importGoogleMigration(migrationUri: String) throws -> FfiGoogleMigrationImportResult {
+        try begin("importGoogleMigration")
+        return FfiGoogleMigrationImportResult(
+            report: importReport, total: 4, unsupported: 0, batchSize: nil, batchIndex: nil
+        )
+    }
+
+    func importPlainOtpauthList(text: String) throws -> FfiPlainListImportResult {
+        try begin("importPlainOtpauthList")
+        return FfiPlainListImportResult(report: importReport, badLines: [])
+    }
+
+    func importEnte(text: String) throws -> FfiPlainListImportResult {
+        try begin("importEnte")
+        return FfiPlainListImportResult(report: importReport, badLines: [])
+    }
+
+    func importAegis(text: String) throws -> FfiThirdPartyImportResult {
+        try begin("importAegis")
+        return FfiThirdPartyImportResult(report: importReport, total: 4, skipped: [])
+    }
+
+    func importCxf(text: String) throws -> FfiThirdPartyImportResult {
+        try begin("importCxf")
+        return FfiThirdPartyImportResult(report: importReport, total: 4, skipped: [])
+    }
+
+    func importProton(text: String) throws -> FfiThirdPartyImportResult {
+        try begin("importProton")
+        return FfiThirdPartyImportResult(report: importReport, total: 4, skipped: [])
+    }
+
+    func importTwofas(text: String) throws -> FfiThirdPartyImportResult {
+        try begin("importTwofas")
+        return FfiThirdPartyImportResult(report: importReport, total: 4, skipped: [])
+    }
+
+    func reorder(orderedIds: [String]) throws {
+        try begin("reorder")
+    }
+
+    func setFavorite(id: String, favorite: Bool) throws -> FfiEntry {
+        try begin("setFavorite")
+        return entry
+    }
+
+    func updateEntry(id: String, issuer: String?, account: String, note: String?) throws -> FfiEntry {
+        try begin("updateEntry")
+        return entry
+    }
+}
+
+/// Runs `whilePromptIsUp` — which may itself suspend — at the point where
+/// the re-authentication prompt would be on screen, then succeeds or fails
+/// as told.
+struct InterposingReauthentication: ReauthenticationProvider {
+    let succeeds: Bool
+    let whilePromptIsUp: @MainActor @Sendable () async -> Void
+
+    func reauthenticate(reason: String) async throws {
+        await whilePromptIsUp()
+        if !succeeds {
+            throw NSError(
+                domain: "com.apple.LocalAuthentication",
+                code: -2,
+                userInfo: [NSLocalizedDescriptionKey: "RAW_LOCALAUTHENTICATION_TEXT"]
+            )
         }
     }
 }

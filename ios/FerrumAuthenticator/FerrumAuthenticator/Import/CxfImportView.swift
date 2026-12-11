@@ -131,8 +131,8 @@ struct CxfImportView: View {
         case .success(let urls):
             guard let url = urls.first else { return }
             importFile(at: url)
-        case .failure(let error):
-            errorMessage = "Couldn't open that file (\(error.localizedDescription))."
+        case .failure:
+            errorMessage = ImportFailureMessage.couldNotOpenFile
         }
     }
 
@@ -151,21 +151,17 @@ struct CxfImportView: View {
             // once they are decoded (`ImportSizeLimit.readText`).
             guard let text = try ImportSizeLimit.readText(contentsOf: url) else {
                 isImporting = false
-                errorMessage = "That file isn't readable text."
+                errorMessage = ImportFailureMessage.notReadableText
                 return
             }
             let imported = try session.importCxf(text: text)
             isImporting = false
             self.result = imported
-        } catch let error as FfiVaultError {
-            isImporting = false
-            errorMessage = VaultFileErrorMessage.message(for: error)
-        } catch is ImportSizeLimit.TooLarge {
-            isImporting = false
-            errorMessage = ImportSizeLimit.tooLargeMessage
         } catch {
             isImporting = false
-            errorMessage = "Couldn't read that file (\(error.localizedDescription))."
+            // One fixed sentence per kind of failure, and none at all if
+            // the vault locked under the import (`ImportFailureMessage`).
+            errorMessage = ImportFailureMessage.message(for: error)
         }
     }
 }

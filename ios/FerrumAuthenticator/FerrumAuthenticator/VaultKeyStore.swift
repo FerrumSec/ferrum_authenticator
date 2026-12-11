@@ -841,9 +841,20 @@ final class VaultKeyStore: VaultKeyProviding, @unchecked Sendable {
         return bytes
     }
 
-    private static func osStatus(from error: Unmanaged<CFError>?, fallback: OSStatus = errSecParam) -> OSStatus {
-        guard let error else { return fallback }
-        return OSStatus(CFErrorGetCode(error.takeUnretainedValue()))
+    /// The code of an error one of the Security framework's `…Create…`
+    /// functions handed back through its `error` out-parameter, or
+    /// `fallback` if it handed back none.
+    ///
+    /// That error comes with a reference the caller owns (the Create
+    /// Rule), and this takes it: `takeRetainedValue` gives it to ARC, which
+    /// releases the error when this returns. Until 2026-12-11 it was read
+    /// with `takeUnretainedValue`, which left that reference — and so one
+    /// `CFError` for every failed call, in each of the three places below
+    /// that create the access control, create the wrapping key and wrap
+    /// the vault key — never released. Call it once per error.
+    static func osStatus(from error: Unmanaged<CFError>?, fallback: OSStatus = errSecParam) -> OSStatus {
+        guard let error = error?.takeRetainedValue() else { return fallback }
+        return OSStatus(truncatingIfNeeded: CFErrorGetCode(error))
     }
 
     // MARK: - Test-only introspection and cleanup

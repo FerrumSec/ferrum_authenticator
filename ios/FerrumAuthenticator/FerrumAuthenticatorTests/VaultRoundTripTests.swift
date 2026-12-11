@@ -71,7 +71,7 @@ final class VaultRoundTripTests: XCTestCase {
         XCTAssertEqual(saved.issuer, "GitHub")
         XCTAssertEqual(saved.account, "alex-dev")
 
-        let listed = handle.listEntries()
+        let listed = try handle.listEntries()
         XCTAssertEqual(listed.count, 1)
         XCTAssertEqual(listed.first?.id, saved.id)
         XCTAssertEqual(listed.first?.account, "alex-dev")
@@ -103,7 +103,7 @@ final class VaultRoundTripTests: XCTestCase {
         // with the same key — this is the real round trip, not the first
         // handle's in-memory state.
         let secondHandle = try VaultHandle(path: path, vaultKey: vaultKey)
-        let reopenedEntries = secondHandle.listEntries()
+        let reopenedEntries = try secondHandle.listEntries()
 
         XCTAssertEqual(reopenedEntries.count, 1)
         XCTAssertEqual(reopenedEntries.first?.id, firstHandleEntry.id)

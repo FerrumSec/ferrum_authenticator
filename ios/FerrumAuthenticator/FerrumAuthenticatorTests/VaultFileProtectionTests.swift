@@ -123,7 +123,7 @@ final class VaultFileProtectionTests: XCTestCase {
         let handle = try VaultHandle(path: url.path, vaultKey: key())
 
         XCTAssertEqual(url.lastPathComponent, VaultPaths.vaultFileName)
-        XCTAssertTrue(handle.listEntries().isEmpty)
+        XCTAssertTrue(try handle.listEntries().isEmpty)
     }
 
     func testProtectReportsWhetherEveryRequestWasHonoured() throws {

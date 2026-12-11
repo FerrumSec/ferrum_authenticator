@@ -80,7 +80,7 @@ final class EntryDetailActionsTests: XCTestCase {
         XCTAssertEqual(updated.note, "work account")
         XCTAssertGreaterThanOrEqual(updated.updatedAt, saved.createdAt)
 
-        let relisted = handle.listEntries().first { $0.id == saved.id }
+        let relisted = try handle.listEntries().first { $0.id == saved.id }
         XCTAssertEqual(relisted?.issuer, "GitHub Inc")
         XCTAssertEqual(relisted?.account, "alex-dev-2")
         XCTAssertEqual(relisted?.note, "work account")
@@ -117,7 +117,7 @@ final class EntryDetailActionsTests: XCTestCase {
         // ahead of `first`.
         _ = try handle.setFavorite(id: second.id, favorite: true)
 
-        let listed = handle.listEntries()
+        let listed = try handle.listEntries()
         XCTAssertEqual(listed.first?.id, second.id, "a favorited entry must come first, regardless of creation order")
         XCTAssertTrue(listed.first(where: { $0.id == second.id })?.favorite == true)
     }
@@ -131,7 +131,7 @@ final class EntryDetailActionsTests: XCTestCase {
         // Reverse the natural creation order.
         try handle.reorder(orderedIds: [c.id, b.id, a.id])
 
-        let listed = handle.listEntries()
+        let listed = try handle.listEntries()
         XCTAssertEqual(listed.map(\.id), [c.id, b.id, a.id])
     }
 
@@ -145,7 +145,7 @@ final class EntryDetailActionsTests: XCTestCase {
         // position (per `VaultHandle.reorder`'s own doc comment).
         try handle.reorder(orderedIds: [b.id, a.id])
 
-        let listed = handle.listEntries()
+        let listed = try handle.listEntries()
         XCTAssertEqual(Set(listed.map(\.id)), Set([a.id, b.id, c.id]))
         // b now sorts before a; c's sort (0, the default) was never
         // touched, so it should be no later than either of them.
@@ -159,11 +159,11 @@ final class EntryDetailActionsTests: XCTestCase {
     func testDeleteEntryRemovesItFromASubsequentListEntriesCall() throws {
         let handle = try makeHandle()
         let saved = try addSampleEntry(to: handle)
-        XCTAssertEqual(handle.listEntries().count, 1)
+        XCTAssertEqual(try handle.listEntries().count, 1)
 
         try handle.deleteEntry(id: saved.id)
 
-        XCTAssertTrue(handle.listEntries().isEmpty, "a deleted entry must never come back from listEntries")
+        XCTAssertTrue(try handle.listEntries().isEmpty, "a deleted entry must never come back from listEntries")
     }
 
     func testDeletingTheSameEntryTwiceThrowsEntryNotFoundTheSecondTime() throws {
@@ -187,7 +187,7 @@ final class EntryDetailActionsTests: XCTestCase {
         }()
 
         let reopened = try VaultHandle(path: path, vaultKey: vaultKey)
-        XCTAssertFalse(reopened.listEntries().contains { $0.id == savedId }, "a tombstone must persist to disk, not just live in memory")
+        XCTAssertFalse(try reopened.listEntries().contains { $0.id == savedId }, "a tombstone must persist to disk, not just live in memory")
     }
 
     // MARK: FR-OR-5/I2 — show as QR
@@ -228,7 +228,7 @@ final class EntryDetailActionsTests: XCTestCase {
             algorithm: .sha1, digits: 6, periodSecs: 30, counter: nil
         )
 
-        let duplicate = handle.findDuplicate(draft: draft)
+        let duplicate = try handle.findDuplicate(draft: draft)
         XCTAssertNotNil(duplicate, "a draft with the same secret/issuer/account must be flagged as a duplicate")
         XCTAssertEqual(duplicate?.account, "alex-dev")
     }
@@ -244,7 +244,7 @@ final class EntryDetailActionsTests: XCTestCase {
             algorithm: .sha1, digits: 6, periodSecs: 30, counter: nil
         )
 
-        XCTAssertNil(handle.findDuplicate(draft: draft), "a different secret must never be treated as the same account")
+        XCTAssertNil(try handle.findDuplicate(draft: draft), "a different secret must never be treated as the same account")
     }
 
     func testFindDuplicateDoesNotMatchADifferentAccount() throws {
@@ -256,7 +256,7 @@ final class EntryDetailActionsTests: XCTestCase {
             algorithm: .sha1, digits: 6, periodSecs: 30, counter: nil
         )
 
-        XCTAssertNil(handle.findDuplicate(draft: draft))
+        XCTAssertNil(try handle.findDuplicate(draft: draft))
     }
 
     // MARK: FR-AC-4 — HOTP counter advance (generateHotpCode)
@@ -288,7 +288,7 @@ final class EntryDetailActionsTests: XCTestCase {
 
         _ = try handle.generateHotpCode(entryId: saved.id)
 
-        let relisted = handle.listEntries().first { $0.id == saved.id }
+        let relisted = try handle.listEntries().first { $0.id == saved.id }
         XCTAssertEqual(relisted?.counter, 1, "generateHotpCode must advance and persist the counter")
 
         // "Persisted," not just updated in memory: a fresh handle at the
@@ -296,7 +296,7 @@ final class EntryDetailActionsTests: XCTestCase {
         // as `testDeleteSurvivesAFreshHandleAtTheSamePath` above.
         let path = try VaultPaths.vaultFileURL(applicationSupportDirectory: tempDirectory).path
         let reopened = try VaultHandle(path: path, vaultKey: sampleVaultKey())
-        XCTAssertEqual(reopened.listEntries().first { $0.id == saved.id }?.counter, 1)
+        XCTAssertEqual(try reopened.listEntries().first { $0.id == saved.id }?.counter, 1)
     }
 
     func testGenerateHotpCodeReturnsTheCodeForTheCounterItAdvancesFrom() throws {
@@ -318,7 +318,7 @@ final class EntryDetailActionsTests: XCTestCase {
             "generateHotpCode must return the code for the counter's value before advancing it"
         )
 
-        let finalCounter = handle.listEntries().first { $0.id == saved.id }?.counter
+        let finalCounter = try handle.listEntries().first { $0.id == saved.id }?.counter
         XCTAssertEqual(finalCounter, 2)
     }
 
@@ -331,7 +331,7 @@ final class EntryDetailActionsTests: XCTestCase {
         }
 
         // Must never have mutated anything on the failed attempt.
-        XCTAssertNil(handle.listEntries().first { $0.id == saved.id }?.counter)
+        XCTAssertNil(try handle.listEntries().first { $0.id == saved.id }?.counter)
     }
 
     func testGenerateHotpCodeOnAnUnknownIdThrowsEntryNotFound() throws {
@@ -410,7 +410,7 @@ final class EntryDetailActionsTests: XCTestCase {
             // expected
         }
 
-        XCTAssertEqual(handle.listEntries().count, 1, "delete must never run before fresh re-authentication succeeds")
+        XCTAssertEqual(try handle.listEntries().count, 1, "delete must never run before fresh re-authentication succeeds")
     }
 
     // Note: `VaultSession.updateEntry`/`setFavorite`/`reorder`/

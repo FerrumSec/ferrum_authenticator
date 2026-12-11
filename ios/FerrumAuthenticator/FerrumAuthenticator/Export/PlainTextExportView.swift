@@ -204,6 +204,12 @@ struct PlainTextExportView: View {
         saveConfirmationMessage = nil
         skippedHotpCount = nil
 
+        // Every seed in the vault is about to come back in the clear,
+        // after a suspension (the Face ID prompt). It is held for the save
+        // sheet only if the vault is still in the opening it was asked of:
+        // a lock while the prompt was up has already emptied `exported`,
+        // and a list arriving after it must not refill it.
+        let opening = session.opening
         Task {
             defer { isExporting = false }
             do {
@@ -219,18 +225,22 @@ struct PlainTextExportView: View {
                     // into the buffer `exported` will overwrite, and the
                     // `String` is dropped at the end of this scope.
                     let text = try await session.exportOtpauthList()
+                    try session.requireStill(opening)
                     exported.hold(WipeableBytes.utf8(of: text))
                 case .cxf:
                     var result = try await session.exportCxf()
-                    exported.hold(WipeableBytes(copying: result.data))
                     // The copy the binding handed over is this function's
-                    // alone; overwrite it rather than just let it go.
-                    result.data.overwriteWithZeros()
+                    // alone; overwrite it rather than just let it go —
+                    // also when it arrived too late to be used.
+                    defer { result.data.overwriteWithZeros() }
+                    try session.requireStill(opening)
+                    exported.hold(WipeableBytes(copying: result.data))
                     skippedHotpCount = result.skippedHotp
                 }
                 exportedFilename = format.defaultFilename
                 showFileExporter = true
             } catch {
+                // `nil` — nothing shown — if the vault locked meanwhile.
                 errorMessage = ExportFailureMessage.message(for: error)
             }
         }
@@ -245,7 +255,7 @@ struct PlainTextExportView: View {
             if nsError.domain == NSCocoaErrorDomain, nsError.code == NSUserCancelledError {
                 break
             }
-            errorMessage = "Couldn't save the file (\(error.localizedDescription))."
+            errorMessage = ExportFailureMessage.notSaved
         }
         // Saved or cancelled, the save sheet is finished with the bytes.
         exported.wipe()

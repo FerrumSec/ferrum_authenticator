@@ -270,7 +270,9 @@ struct AddAccountView: View {
         } catch let error as FfiParseError {
             scanErrorMessage = AddAccountErrorMessage.message(for: error)
         } catch {
-            scanErrorMessage = error.localizedDescription
+            // Not something the core's parser is expected to throw — and
+            // whatever it is, its own description stays off the screen.
+            scanErrorMessage = VaultFailureMessage.couldNotReadCode
             isProcessingScan = false
         }
     }

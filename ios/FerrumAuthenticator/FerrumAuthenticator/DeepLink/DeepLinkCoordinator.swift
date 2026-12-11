@@ -76,8 +76,10 @@ final class DeepLinkCoordinator: ObservableObject {
             pendingDraft = nil
             pendingErrorMessage = AddAccountErrorMessage.message(for: error)
         } catch {
+            // Not something the core's parser is expected to throw — and
+            // whatever it is, its own description stays off the screen.
             pendingDraft = nil
-            pendingErrorMessage = error.localizedDescription
+            pendingErrorMessage = VaultFailureMessage.couldNotReadLink
         }
     }
 

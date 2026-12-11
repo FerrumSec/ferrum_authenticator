@@ -62,7 +62,7 @@ final class EntryOrderingTests: XCTestCase {
 
         _ = try handle.setFavorite(id: charlie.id, favorite: true)
 
-        let listed = handle.listEntries()
+        let listed = try handle.listEntries()
         XCTAssertEqual(listed.map(\.id), [charlie.id, alpha.id, bravo.id], "listEntries must put the favorite first")
 
         // The exact call `CodeListView.syncDisplayOrder()` makes with an
@@ -83,7 +83,7 @@ final class EntryOrderingTests: XCTestCase {
         // full list of currently-visible ids, in the user's chosen order.
         try handle.reorder(orderedIds: [c.id, a.id, b.id])
 
-        let listed = handle.listEntries()
+        let listed = try handle.listEntries()
         XCTAssertEqual(listed.map(\.id), [c.id, a.id, b.id])
 
         // "match" matches a and c but not b — search narrows the set but
@@ -112,7 +112,7 @@ final class EntryOrderingTests: XCTestCase {
         let c = try addEntry(to: handle, issuer: "C", account: "match-c")
         let d = try addEntry(to: handle, issuer: "D", account: "skip-d")
         try handle.reorder(orderedIds: [d.id, c.id, b.id, a.id])
-        XCTAssertEqual(handle.listEntries().map(\.id), [d.id, c.id, b.id, a.id])
+        XCTAssertEqual(try handle.listEntries().map(\.id), [d.id, c.id, b.id, a.id])
 
         // Searching "match" narrows the visible set to c and a. If the UI
         // reordered *just that filtered subset* (the bug) and sent only
@@ -124,7 +124,7 @@ final class EntryOrderingTests: XCTestCase {
         // is no longer well-defined by sort alone.
         try handle.reorder(orderedIds: [a.id, c.id])
 
-        let afterPartialReorder = handle.listEntries().map(\.id)
+        let afterPartialReorder = try handle.listEntries().map(\.id)
         XCTAssertNotEqual(
             afterPartialReorder, [d.id, c.id, b.id, a.id],
             "reordering only a filtered subset does change the overall order - proving the view must never do this"
@@ -135,6 +135,6 @@ final class EntryOrderingTests: XCTestCase {
         // did before this bug existed) keeps every entry's relative order
         // well-defined, by construction.
         try handle.reorder(orderedIds: [a.id, c.id, b.id, d.id])
-        XCTAssertEqual(handle.listEntries().map(\.id), [a.id, c.id, b.id, d.id])
+        XCTAssertEqual(try handle.listEntries().map(\.id), [a.id, c.id, b.id, d.id])
     }
 }

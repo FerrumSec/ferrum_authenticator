@@ -323,20 +323,54 @@ final class VaultSessionPasscodeFirstTests: XCTestCase {
     }
 
     @MainActor
-    func testNothingIsReadWhileTheVaultIsOpen() async throws {
+    func testNothingButThePasscodeIsLookedAtWhileTheVaultIsOpen() async throws {
         try sandbox.createVault(sealedUnder: VaultSessionSandbox.key(seed: 1))
         let keys = FakeVaultKeyProvider(presence: .complete, unlockResult: released(1))
         let session = makeSession(keys)
         let unlocked = await session.unlock()
         XCTAssertTrue(unlocked)
 
-        // Whatever the Keychain would say now, an open vault is open.
-        keys.devicePasscode = .notSet
+        // Whatever the Keychain would say about the key now, an open
+        // vault is open.
         keys.presence = .none
 
         XCTAssertEqual(session.assessDevice(), .openable)
         XCTAssertNil(session.lastError)
         XCTAssertTrue(session.isUnlocked)
+    }
+
+    @MainActor
+    func testAnOpenVaultLocksAtOnceWhenThePasscodeIsGone() async throws {
+        // The one thing an open vault is looked at for. On a timed
+        // auto-lock the user can switch the passcode off in Settings and
+        // be back inside the delay; the vault does not stay open on a
+        // device that can no longer authenticate its owner. (More of this,
+        // with the core's handle watched, in `VaultSessionCoreLockTests`.)
+        let saved = try sandbox.createVault(sealedUnder: VaultSessionSandbox.key(seed: 1), accounts: 2)
+        let keys = FakeVaultKeyProvider(presence: .complete, unlockResult: released(1))
+        let session = makeSession(keys)
+        let unlocked = await session.unlock()
+        XCTAssertTrue(unlocked)
+        XCTAssertEqual(session.entries.count, 2)
+
+        keys.devicePasscode = .notSet
+
+        XCTAssertEqual(session.assessDevice(), .noDevicePasscode)
+        XCTAssertFalse(session.isUnlocked)
+        XCTAssertTrue(session.entries.isEmpty)
+        XCTAssertEqual(session.lastError, .devicePasscodeNotSet)
+        XCTAssertThrowsError(try session.currentCode(entryId: saved[0].id)) { error in
+            XCTAssertEqual(error as? VaultSessionError, .notUnlocked)
+        }
+        XCTAssertFalse(session.eraseUnopenableVault(), "and it is a passcode message, not an erasable vault")
+        XCTAssertEqual(sandbox.vaultFilePresence, .present)
+
+        // With a passcode again, the vault is there as it was.
+        keys.devicePasscode = .set
+        XCTAssertEqual(session.assessDevice(), .openable)
+        let reopened = await session.unlock()
+        XCTAssertTrue(reopened)
+        XCTAssertEqual(Set(session.entries.map(\.id)), Set(saved.map(\.id)))
     }
 
     // MARK: While an unlock is running

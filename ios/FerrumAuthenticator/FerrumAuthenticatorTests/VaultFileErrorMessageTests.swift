@@ -47,8 +47,9 @@ final class VaultFileErrorMessageTests: XCTestCase {
             .ProtonPasswordProtected,
         ]
 
-        let messages = allCases.map(VaultFileErrorMessage.message(for:))
+        let messages = allCases.compactMap(VaultFileErrorMessage.message(for:))
 
+        XCTAssertEqual(messages.count, allCases.count, "every case but Locked has a sentence")
         for message in messages {
             XCTAssertFalse(message.isEmpty)
         }
@@ -81,8 +82,8 @@ final class VaultFileErrorMessageTests: XCTestCase {
         ]
 
         for error in detailBearingCases {
-            XCTAssertFalse(
-                VaultFileErrorMessage.message(for: error).contains(marker),
+            XCTAssertEqual(
+                VaultFileErrorMessage.message(for: error)?.contains(marker), false,
                 "\(error) must not interpolate its associated detail into the rendered message"
             )
         }
@@ -90,31 +91,66 @@ final class VaultFileErrorMessageTests: XCTestCase {
 
     // MARK: Each "this export is protected" case names that app's own fix
 
-    func testAegisEncryptedPointsAtAegissOwnUnencryptedExportOption() {
-        let message = VaultFileErrorMessage.message(for: .AegisEncrypted)
+    func testAegisEncryptedPointsAtAegissOwnUnencryptedExportOption() throws {
+        let message = try XCTUnwrap(VaultFileErrorMessage.message(for: .AegisEncrypted))
         XCTAssertTrue(message.localizedCaseInsensitiveContains("Aegis"))
         XCTAssertTrue(message.localizedCaseInsensitiveContains("without encryption"))
     }
 
-    func testTwoFasEncryptedPointsAtTwoFassOwnUnencryptedBackupOption() {
-        let message = VaultFileErrorMessage.message(for: .TwoFasEncrypted)
+    func testTwoFasEncryptedPointsAtTwoFassOwnUnencryptedBackupOption() throws {
+        let message = try XCTUnwrap(VaultFileErrorMessage.message(for: .TwoFasEncrypted))
         XCTAssertTrue(message.localizedCaseInsensitiveContains("2FAS"))
         XCTAssertTrue(message.localizedCaseInsensitiveContains("password"))
     }
 
-    func testProtonPasswordProtectedPointsAtProtonsOwnUnprotectedExportOption() {
-        let message = VaultFileErrorMessage.message(for: .ProtonPasswordProtected)
+    func testProtonPasswordProtectedPointsAtProtonsOwnUnprotectedExportOption() throws {
+        let message = try XCTUnwrap(VaultFileErrorMessage.message(for: .ProtonPasswordProtected))
         XCTAssertTrue(message.localizedCaseInsensitiveContains("Proton"))
         XCTAssertTrue(message.localizedCaseInsensitiveContains("password"))
     }
 
     // MARK: Wrong-format-file-on-the-wrong-row cases are still specific
 
-    func testCxfMalformedNamesCxfSpecifically() {
-        XCTAssertTrue(VaultFileErrorMessage.message(for: .CxfMalformed("x")).localizedCaseInsensitiveContains("Credential Exchange"))
+    func testCxfMalformedNamesCxfSpecifically() throws {
+        let message = try XCTUnwrap(VaultFileErrorMessage.message(for: .CxfMalformed("x")))
+        XCTAssertTrue(message.localizedCaseInsensitiveContains("Credential Exchange"))
     }
 
-    func testAegisMalformedNamesAegisSpecifically() {
-        XCTAssertTrue(VaultFileErrorMessage.message(for: .AegisMalformed("x")).localizedCaseInsensitiveContains("Aegis"))
+    func testAegisMalformedNamesAegisSpecifically() throws {
+        let message = try XCTUnwrap(VaultFileErrorMessage.message(for: .AegisMalformed("x")))
+        XCTAssertTrue(message.localizedCaseInsensitiveContains("Aegis"))
+    }
+
+    // MARK: Locked is the one case with no sentence
+
+    func testLockedHasNoMessageAtAll() {
+        // Whoever is told "locked" is already looking at the Lock screen.
+        // `nil`, so that no caller can show something by forgetting to ask.
+        XCTAssertNil(VaultFileErrorMessage.message(for: .Locked))
+    }
+
+    // MARK: Nothing the core capped, and nothing that reads as if a value were missing
+
+    func testNoMessageShowsAVersionNumberFromAFile() throws {
+        // A number taken from input is capped at 100000 by the core
+        // ("100000 or more"); none is shown either way.
+        for error in [FfiVaultError.UnsupportedVersion(100_000), .ProtonUnsupportedVersion(100_000), .UnsupportedVersion(7)] {
+            let message = try XCTUnwrap(VaultFileErrorMessage.message(for: error))
+            XCTAssertNil(message.rangeOfCharacter(from: .decimalDigits), message)
+        }
+    }
+
+    func testNoMessageReadsAsIfAValueWereMissingFromIt() throws {
+        // These payloads are always empty since core c4fd747.
+        let emptied: [FfiVaultError] = [
+            .UnsupportedFormat(""), .UnsupportedCipher(""), .MigrationWrongScheme(""), .MigrationInvalidBase64(""),
+        ]
+        for error in emptied {
+            let message = try XCTUnwrap(VaultFileErrorMessage.message(for: error))
+            for oddity in ["''", "\"\"", "()", "  ", " .", " ,", ": ."] {
+                XCTAssertFalse(message.contains(oddity), "\(error): \(message)")
+            }
+            XCTAssertTrue(message.hasSuffix("."), message)
+        }
     }
 }

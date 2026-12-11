@@ -99,4 +99,25 @@ final class ImportSummaryTextTests: XCTestCase {
             "Carol's HOTP: HOTP isn't supported by CXF"
         )
     }
+
+    func testASkippedRecordsPositionAndNameReadAsOneRow() {
+        // Since core c4fd747 a skipped record's context is its position —
+        // counted from 1 — and its name, made safe for one line by the
+        // core; the reason beside it is a fixed text of the core's. The
+        // row is the two as they come, and reads as a sentence fragment
+        // either way round.
+        let simple = FfiImportWarning(context: "entry 3 (\"Valve: gaben\")", reason: "Steam Guard codes aren't supported")
+        let nested = FfiImportWarning(
+            context: "account 1, item 2 (\"Work email\"), credential 1", reason: "counter-based codes aren't supported"
+        )
+
+        XCTAssertEqual(
+            ImportSummaryText.skippedItemDescription(simple),
+            "entry 3 (\"Valve: gaben\"): Steam Guard codes aren't supported"
+        )
+        XCTAssertEqual(
+            ImportSummaryText.skippedItemDescription(nested),
+            "account 1, item 2 (\"Work email\"), credential 1: counter-based codes aren't supported"
+        )
+    }
 }

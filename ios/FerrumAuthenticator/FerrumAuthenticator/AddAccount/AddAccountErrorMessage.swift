@@ -22,10 +22,16 @@
 //  secret-decode-detail values below are substrings taken directly from
 //  the scanned QR code or hand-typed text (attacker/third-party-controlled
 //  on the QR path), and echoing them into UI risks invariant I2 the same
-//  way a scanned secret would. `DigitsOutOfRange`/`PeriodOutOfRange`'s
-//  `got` values are kept as plain integers the core itself computed by
-//  parsing a query parameter as a number, not echoed input text — same
-//  exception `PassphraseTooShort`'s counts get elsewhere.
+//  way a scanned secret would.
+//
+//  2026-12-11 (core c4fd747): that now includes the two numbers this file
+//  used to show. `DigitsOutOfRange`/`PeriodOutOfRange` carry what the link
+//  asked for, and the core caps it at 100000 ("100000 or more" — a long
+//  run of digits can be a secret), so "100000 digits isn't supported"
+//  would be both odd and untrue. Each is now a fixed sentence that states
+//  the range and no number from the input. The string payloads of
+//  `WrongScheme`, `UnsupportedType`, `InvalidAlgorithm` and the three
+//  `Invalid…Value` cases are always empty now; they were never shown.
 //
 
 import Foundation
@@ -51,12 +57,12 @@ enum AddAccountErrorMessage {
             return "This code uses an algorithm Ferrum doesn't support — only SHA-1, SHA-256, and SHA-512 are."
         case .InvalidDigitsValue:
             return "The number of digits isn't valid."
-        case .DigitsOutOfRange(let got):
-            return "\(got) digits isn't supported — codes must be 6 to 8 digits long."
+        case .DigitsOutOfRange:
+            return "This code asks for a number of digits Ferrum doesn't support — codes must be 6 to 8 digits long."
         case .InvalidPeriodValue:
             return "The time period isn't valid."
-        case .PeriodOutOfRange(let got):
-            return "A \(got)-second period isn't supported — periods must be 15 to 300 seconds."
+        case .PeriodOutOfRange:
+            return "This code's time period isn't one Ferrum supports — periods must be 15 to 300 seconds."
         case .MissingCounter:
             return "This counter-based (HOTP) code is missing its starting counter value."
         case .InvalidCounterValue:

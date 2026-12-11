@@ -9,7 +9,14 @@
 //  has to say that nothing was exported, in words of its own.
 //
 //  Fixed strings only (I2): neither LocalAuthentication's nor the core's
-//  error text is shown.
+//  error text is shown, and neither is the system's for a save that
+//  failed.
+//
+//  An export that ends because the vault locked — while the prompt was up,
+//  or while the key was being derived — says nothing: `message(for:)` is
+//  `nil` for it (`VaultFailureMessage`'s first rule). It used to read
+//  "Unlock Ferrum before doing that." on a screen the Lock screen had
+//  already replaced.
 //
 
 import Foundation
@@ -17,18 +24,11 @@ import Foundation
 enum ExportFailureMessage {
     static let notAuthenticated = "Ferrum couldn't confirm it's you, so nothing was exported. Try again."
     static let unexpected = "Ferrum couldn't create the export. Try again."
+    /// The system save sheet reported a failure (not a cancel).
+    static let notSaved = "Couldn't save the file. Try again."
 
-    static func message(for error: Error) -> String {
-        if let vaultError = error as? FfiVaultError {
-            return VaultFileErrorMessage.message(for: vaultError)
-        }
-        switch error as? VaultSessionError {
-        case .authenticationFailed:
-            return notAuthenticated
-        case .notUnlocked:
-            return VaultSessionError.notUnlocked.message
-        default:
-            return unexpected
-        }
+    /// The sentence to show, or `nil` to show nothing (the vault locked).
+    static func message(for error: Error) -> String? {
+        VaultFailureMessage.message(for: error, notAuthenticated: notAuthenticated, otherwise: unexpected)
     }
 }

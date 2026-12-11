@@ -162,15 +162,13 @@ struct PlainListImportView: View {
             // is built from the core's report, not from the list.
             pasted.wipe()
             result = imported
-        } catch let error as FfiVaultError {
-            isImporting = false
-            errorMessage = VaultFileErrorMessage.message(for: error)
-        } catch is ImportSizeLimit.TooLarge {
-            isImporting = false
-            errorMessage = ImportSizeLimit.tooLargeMessage
         } catch {
             isImporting = false
-            errorMessage = error.localizedDescription
+            // One fixed sentence per kind of failure, and none at all if
+            // the vault locked under the import (`ImportFailureMessage`).
+            errorMessage = ImportFailureMessage.message(
+                for: error, otherwise: ImportFailureMessage.couldNotImportList
+            )
         }
     }
 }

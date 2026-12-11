@@ -534,7 +534,10 @@ struct CodeListView: View {
             _ = try session.generateHotpCode(entryId: entry.id)
             refreshCodes()
         } catch {
-            hotpGenerateErrorMessage = VaultSessionError.from(error).message
+            // `nil` — no alert — if the vault locked under the tap.
+            hotpGenerateErrorMessage = VaultFailureMessage.message(
+                for: error, otherwise: VaultFailureMessage.couldNotGenerateCode
+            )
         }
     }
 

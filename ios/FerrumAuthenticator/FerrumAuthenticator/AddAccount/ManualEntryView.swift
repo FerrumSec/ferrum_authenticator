@@ -128,7 +128,9 @@ struct ManualEntryView: View {
             // Rejected inline, right here — nothing is saved.
             inlineErrorMessage = AddAccountErrorMessage.message(for: error)
         } catch {
-            inlineErrorMessage = error.localizedDescription
+            // Not something the core's validation is expected to throw —
+            // and whatever it is, its own description stays off the screen.
+            inlineErrorMessage = VaultFailureMessage.couldNotCheckDetails
         }
     }
 }
