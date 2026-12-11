@@ -11,7 +11,10 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import java.security.Key
 import java.security.KeyStore
+import java.security.KeyStoreException
+import java.security.UnrecoverableKeyException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -96,14 +99,19 @@ import kotlinx.coroutines.suspendCancellableCoroutine
  * legitimate user who cancels by accident just retries and succeeds on their own passcode, which
  * is what actually clears it.
  */
-class VaultKeyStore(
+class VaultKeyStore internal constructor(
     private val context: Context,
     /** The vault-wrapping key's Keystore alias. Production uses the default; tests use a scratch alias. */
     private val vaultKeyAlias: String = VAULT_KEY_ALIAS,
     /** The biometric-enrolment detector key's alias. Likewise. */
     private val detectionKeyAlias: String = DETECTION_KEY_ALIAS,
     prefsName: String = PREFS_NAME,
+    /** Tests replace the Keystore calls a reading is made of, to make the Keystore fail to answer. */
+    platformOverride: KeystorePlatform? = null,
 ) {
+
+    /** The app's own Keystore, aliases and preferences. */
+    constructor(context: Context) : this(context, VAULT_KEY_ALIAS, DETECTION_KEY_ALIAS, PREFS_NAME, null)
 
     companion object {
         const val VAULT_KEY_ALIAS = "ferrum_vault_key"
@@ -159,6 +167,8 @@ class VaultKeyStore(
 
     private val keyStore: KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
     private val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+    private val platform: KeystorePlatform =
+        platformOverride ?: AndroidKeystorePlatform(keyStore, probeAlias = "${vaultKeyAlias}_keystore_probe")
 
     // The *only* in-memory state this wrapper itself holds: a handle to the last Cipher released
     // by a successful BiometricPrompt authentication, kept only for the unlocked session. This is
@@ -195,8 +205,35 @@ class VaultKeyStore(
         }
     }
 
-    /** True if a vault key already exists under [VAULT_KEY_ALIAS] in `AndroidKeyStore`. */
+    /**
+     * `KeyStore.containsAlias` for the vault key. **Not evidence that a key is missing:** it is
+     * `false` for a key that is not there and equally for a Keystore that failed to answer
+     * (Android 12+: any error from the Keystore service; Android 11: any error, or a failed
+     * binder call). First-time setup uses it to decide whether to generate — where a wrong
+     * `false` only replaces a key nothing is wrapped under. Whether an *existing vault's* key
+     * is gone is [readVaultKey]'s question, never this one's.
+     */
     fun hasVaultKey(): Boolean = keyStore.containsAlias(vaultKeyAlias)
+
+    /**
+     * What the Keystore says about the vault key right now — without prompting, and without
+     * creating or changing anything that outlives the call. See [KeystoreKeyReading] for what
+     * counts as an answer.
+     *
+     * [iv] is the wrapped key's GCM nonce: preparing the very cipher an unlock would use is
+     * what surfaces a key the platform has permanently invalidated.
+     */
+    fun readVaultKey(iv: ByteArray): KeystoreKeyState = readVaultKeyWithCipher(iv).first
+
+    /** The liveness probe behind an Android 11 "absent" — see [KeystorePlatform.answersNow]. Visible for testing. */
+    internal fun keystoreAnswersNow(): Boolean = platform.answersNow()
+
+    private fun readVaultKeyWithCipher(iv: ByteArray): Pair<KeystoreKeyState, Cipher?> =
+        KeystoreKeyReading.read(platform, vaultKeyAlias) { key ->
+            Cipher.getInstance(TRANSFORMATION).apply {
+                init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            }
+        }
 
     /**
      * Generates the vault-wrapping key on first-ever use, or reports the existing one on every
@@ -444,7 +481,9 @@ class VaultKeyStore(
      * Visible for testing: the catch/recovery step alone, decoupled from whether a detector key
      * exists at all or from what the real [KeyStore] is doing. [probe] is called; a
      * [KeyPermanentlyInvalidatedException] — and *only* that exception, deliberately not a broad
-     * catch (I5: don't mask an unrelated Keystore failure as "enrollment changed") — means
+     * catch (I5: don't mask an unrelated Keystore failure as "enrollment changed"; "that
+     * exception" includes the bare `UnrecoverableKeyException` Android 11's `getKey` turns it
+     * into) — means
      * [onInvalidated] runs (production: delete the stale [DETECTION_KEY_ALIAS] entry and mark the
      * change pending — see [markEnrollmentChangePending]/[isEnrollmentChangePending]; regeneration
      * only happens later, from [resolveEnrollmentChangePending], once a passcode re-auth actually
@@ -457,7 +496,13 @@ class VaultKeyStore(
         return try {
             probe()
             false
-        } catch (e: KeyPermanentlyInvalidatedException) {
+        } catch (e: Exception) {
+            // Still only the platform reporting this key permanently invalidated — but in
+            // either shape it does so ([KeystoreKeyReading.isInvalidation]): on Android 11 the
+            // report comes from `KeyStore.getKey`, as an `UnrecoverableKeyException`, and a
+            // catch that named only `KeyPermanentlyInvalidatedException` let it through as a
+            // failed unlock. Anything else propagates, as before.
+            if (!KeystoreKeyReading.isInvalidation(e)) throw e
             onInvalidated()
             true
         }
@@ -470,9 +515,7 @@ class VaultKeyStore(
      * demanding a passcode even after the detector key itself is gone.
      */
     fun deleteDetectionKey() {
-        if (hasDetectionKey()) {
-            keyStore.deleteEntry(detectionKeyAlias)
-        }
+        deleteQuietly(detectionKeyAlias)
         prefs.edit().putBoolean(KEY_ENROLLMENT_CHANGE_PENDING, false).apply()
     }
 
@@ -481,7 +524,13 @@ class VaultKeyStore(
      * [KeyInfo.getSecurityLevel]. Diagnostic/test use — never shown in product UI.
      */
     fun isStrongBoxBacked(): Boolean {
-        val key = keyStore.getKey(vaultKeyAlias, null) as? SecretKey ?: return false
+        val key = try {
+            keyStore.getKey(vaultKeyAlias, null) as? SecretKey
+        } catch (e: Exception) {
+            // A key that cannot be read (Android 11 throws here for an invalidated one) is not
+            // one this can vouch for; whoever needs the key itself gets the real failure.
+            null
+        } ?: return false
         val factory = SecretKeyFactory.getInstance(key.algorithm, ANDROID_KEYSTORE)
         val keyInfo = factory.getKeySpec(key, KeyInfo::class.java) as KeyInfo
         // KeyInfo.getSecurityLevel()/SECURITY_LEVEL_STRONGBOX were added in API 31, one above
@@ -524,16 +573,16 @@ class VaultKeyStore(
      * the Lock screen only shows the "your biometrics changed" explanation when that's actually why.
      */
     suspend fun unlockVaultKey(activity: FragmentActivity, userRequestedPasscodeOnly: Boolean = false): Cipher {
-        ensureVaultKeyExists() // throws NoDeviceCredentialException per FR-LK-6; no-op if key exists
+        // Making sure the key exists is part of what is retried: on Android 11 even looking at
+        // a leftover, invalidated key ([ensureVaultKeyExists] reads it) throws.
+        val cipher = setupCipherReplacingInvalidated(
+            prepare = {
+                ensureVaultKeyExists() // throws NoDeviceCredentialException per FR-LK-6; no-op if key exists
+                encryptCipherForSetup()
+            },
+            replaceKey = ::deleteVaultKey,
+        )
         val enrollmentChanged = checkBiometricEnrollmentInvalidated()
-
-        val cipher = try {
-            encryptCipherForSetup()
-        } catch (e: KeyPermanentlyInvalidatedException) {
-            deleteVaultKey()
-            ensureVaultKeyExists()
-            encryptCipherForSetup()
-        }
 
         val authenticated = authenticate(activity, cipher, enrollmentChanged, userRequestedPasscodeOnly)
         if (enrollmentChanged) {
@@ -546,6 +595,25 @@ class VaultKeyStore(
         cachedUnlockedCipher = authenticated
         return authenticated
     }
+
+    /**
+     * First-time setup's cipher, replacing a leftover key the platform reports permanently
+     * invalidated — in either shape it reports that ([KeystoreKeyReading.isInvalidation]): on
+     * Android 12+ from `Cipher.init`, on Android 11 already from `KeyStore.getKey`, as an
+     * `UnrecoverableKeyException`. The old catch named only the first, so on Android 11 a key
+     * left by an unfinished setup, then invalidated, failed setup for ever.
+     *
+     * Any other failure propagates: a Keystore that did not answer is not a reason to delete
+     * a key. `internal` so the rule is tested without a real invalidated key.
+     */
+    internal fun setupCipherReplacingInvalidated(prepare: () -> Cipher, replaceKey: () -> Unit): Cipher =
+        try {
+            prepare()
+        } catch (e: Exception) {
+            if (!KeystoreKeyReading.isInvalidation(e)) throw e
+            replaceKey()
+            prepare()
+        }
 
     /**
      * S3 addition: the unwrap half of the wrap/unwrap vault-key pattern (see `VaultKeyManager`
@@ -563,10 +631,13 @@ class VaultKeyStore(
      * why. A missing or invalidated key is now reported as what it is,
      * [VaultUnopenableException], before any prompt is shown.
      *
-     * @throws VaultUnopenableException if the key is missing ([VaultUnopenable.KEY_MISSING]) or
-     *   permanently invalidated ([VaultUnopenable.KEY_INVALIDATED]).
-     * @throws NoDeviceCredentialException if the key is intact but the phone has no screen lock
-     *   to authenticate with.
+     * @throws VaultUnopenableException if the platform reports the key missing
+     *   ([VaultUnopenable.KEY_MISSING]) or permanently invalidated
+     *   ([VaultUnopenable.KEY_INVALIDATED]).
+     * @throws NoDeviceCredentialException if the phone has no screen lock to authenticate with
+     *   and the key is not reported gone.
+     * @throws DeviceStateUnknownException if the Keystore gave no answer that can be relied
+     *   on. That is "try again", never a verdict.
      */
     suspend fun unwrapVaultKey(
         activity: FragmentActivity,
@@ -576,13 +647,18 @@ class VaultKeyStore(
         // The key's own state first: it is the more specific truth. A phone with no screen
         // lock normally has no usable key either, and "set a screen lock and come back" would
         // then be a promise the platform has already broken.
-        val cipher = decryptCipherOrFault(iv).let { (cipher, fault) ->
-            if (fault != null) throw VaultUnopenableException(fault)
-            checkNotNull(cipher)
+        val (state, prepared) = readVaultKeyWithCipher(iv)
+        val noCredential = checkCredentialAvailability() is CredentialAvailability.NoDeviceCredential
+        val cipher = when (state) {
+            KeystoreKeyState.ABSENT -> throw VaultUnopenableException(VaultUnopenable.KEY_MISSING)
+            KeystoreKeyState.INVALIDATED -> throw VaultUnopenableException(VaultUnopenable.KEY_INVALIDATED)
+            // No answer. With no screen lock that is the likelier explanation (Android 11 reports
+            // an authentication-bound key as unreadable while there is none), and it is the one
+            // thing the user can do something about.
+            KeystoreKeyState.UNKNOWN -> throw if (noCredential) NoDeviceCredentialException() else DeviceStateUnknownException()
+            KeystoreKeyState.USABLE -> checkNotNull(prepared)
         }
-        if (checkCredentialAvailability() is CredentialAvailability.NoDeviceCredential) {
-            throw NoDeviceCredentialException()
-        }
+        if (noCredential) throw NoDeviceCredentialException()
         val enrollmentChanged = checkBiometricEnrollmentInvalidated()
 
         val authenticated = authenticate(activity, cipher, enrollmentChanged, userRequestedPasscodeOnly)
@@ -673,50 +749,6 @@ class VaultKeyStore(
     }
 
     /**
-     * A `DECRYPT_MODE` cipher over the existing key, or the reason there cannot be one. Creates
-     * nothing and prompts for nothing. Only the two things the platform states outright are
-     * reported as faults — no such alias, and [KeyPermanentlyInvalidatedException]; any other
-     * failure propagates as itself and stays an ordinary, retryable error.
-     */
-    private fun decryptCipherOrFault(iv: ByteArray): Pair<Cipher?, VaultUnopenable?> {
-        val key = keyStore.getKey(vaultKeyAlias, null) as? SecretKey
-            ?: return null to VaultUnopenable.KEY_MISSING
-        return cipherOrInvalidated {
-            Cipher.getInstance(TRANSFORMATION).apply {
-                init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
-            }
-        }
-    }
-
-    /**
-     * Visible for testing, for the same reason as [runDetectionProbe]: a real
-     * [KeyPermanentlyInvalidatedException] needs the device's screen lock removed, which a test
-     * should not do. [initCipher] is the Keystore call; that one exception — and only that one,
-     * deliberately not a broad catch — means the key is permanently unusable.
-     */
-    internal fun cipherOrInvalidated(initCipher: () -> Cipher): Pair<Cipher?, VaultUnopenable?> =
-        try {
-            initCipher() to null
-        } catch (e: KeyPermanentlyInvalidatedException) {
-            null to VaultUnopenable.KEY_INVALIDATED
-        }
-
-    /**
-     * Whether the Keystore key that a blob wrapped with [iv] needs is permanently unusable —
-     * without prompting, and without creating or changing anything. `null` means no fault can be
-     * seen from here, which is not a promise that an unlock will succeed.
-     *
-     * This is what lets the Lock screen show the truth as soon as it appears, instead of after
-     * a prompt the user could never have satisfied.
-     */
-    fun vaultKeyFault(iv: ByteArray): VaultUnopenable? =
-        try {
-            decryptCipherOrFault(iv).second
-        } catch (e: Exception) {
-            null
-        }
-
-    /**
      * Clears this wrapper's own in-memory reference to the last authenticated [Cipher] on lock.
      * The Keystore-resident key itself is not "wiped" by this call — it stays in the Keystore,
      * untouched, ready for the next [unlockVaultKey]; only this process's transient handle to an
@@ -732,9 +764,178 @@ class VaultKeyStore(
      * wrapper's in-memory handle and leaves the Keystore-resident key alone.
      */
     fun deleteVaultKey() {
-        if (hasVaultKey()) {
-            keyStore.deleteEntry(vaultKeyAlias)
-        }
+        // Not guarded by containsAlias: that is false for a Keystore that did not answer, and
+        // the key would then be left behind. Deleting a key that is not there is not an error.
+        deleteQuietly(vaultKeyAlias)
+        deleteQuietly("${vaultKeyAlias}_keystore_probe")
         wipeVaultKey()
     }
+
+    private fun deleteQuietly(alias: String) {
+        try {
+            keyStore.deleteEntry(alias)
+        } catch (e: KeyStoreException) {
+            // Best effort. A key left behind opens nothing once its wrapped blob is gone, and
+            // first-time setup replaces it.
+        }
+    }
+}
+
+/** The device could not be read well enough to act on. "Try again" — never a verdict on the vault. */
+class DeviceStateUnknownException : Exception("The state of this device's vault could not be determined.")
+
+/**
+ * The Keystore calls a reading of the vault key is made of. A seam: tests substitute one that
+ * fails the way a Keystore service that is not answering fails.
+ */
+internal interface KeystorePlatform {
+    val sdkInt: Int
+
+    /** `KeyStore.getKey(alias, null)`. May throw. */
+    fun loadKey(alias: String): Key?
+
+    /**
+     * Whether the Keystore is demonstrably answering for this app right now. Only asked where a
+     * `null` from [loadKey] is not by itself evidence that the key is missing (Android 11).
+     */
+    fun answersNow(): Boolean
+}
+
+private class AndroidKeystorePlatform(
+    private val keyStore: KeyStore,
+    private val probeAlias: String,
+) : KeystorePlatform {
+    override val sdkInt: Int get() = Build.VERSION.SDK_INT
+
+    override fun loadKey(alias: String): Key? = keyStore.getKey(alias, null)
+
+    /**
+     * Makes a throwaway key — no authentication, wraps nothing, under its own alias — asks the
+     * Keystore whether it is there, and deletes it. If the Keystore can create a key and report
+     * it, the same question about the vault key's alias is being answered, not dropped.
+     */
+    override fun answersNow(): Boolean =
+        try {
+            val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            generator.init(
+                KeyGenParameterSpec.Builder(probeAlias, KeyProperties.PURPOSE_ENCRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build(),
+            )
+            generator.generateKey()
+            val seen = keyStore.containsAlias(probeAlias)
+            try {
+                keyStore.deleteEntry(probeAlias)
+            } catch (e: KeyStoreException) {
+                // Left behind, it is overwritten by the next probe and removed with the vault key.
+            }
+            seen
+        } catch (e: Exception) {
+            false
+        }
+}
+
+/**
+ * Turns what the Keystore did into one of four answers — and is strict about which of them
+ * count as the platform *saying* something.
+ *
+ * What the platform does, by version (AOSP `AndroidKeyStoreSpi`, `AndroidKeyStoreProvider`,
+ * `KeyStore2`, and Android 11's native `keystore`):
+ *
+ * - **Android 12 and later.** `getKey` returns `null` only when the Keystore service answered
+ *   `KEY_NOT_FOUND`; every other failure, a lost connection included, is thrown as an
+ *   `UnrecoverableKeyException`. So `null` is positive evidence. (`containsAlias` is not: it is
+ *   `false` for any error.) Removing the screen lock deletes authentication-bound keys, which
+ *   is why that case reads as [KeystoreKeyState.ABSENT] here.
+ * - **Android 11.** `getKey` returns `null` whenever the old `contains` call did not come back
+ *   with success — the key is missing, *or* the binder call failed. `null` alone is therefore
+ *   not evidence, and is only believed if the Keystore shows it is answering at that moment
+ *   ([KeystorePlatform.answersNow]) and then says `null` again. Removing the screen lock does
+ *   *not* delete an authentication-bound key on Android 11: its blob is kept, encrypted under
+ *   a master key that is destroyed. While there is no screen lock, reading it fails as
+ *   "keystore uninitialized" (no answer: [KeystoreKeyState.UNKNOWN]); once a new one is set it
+ *   fails as `KEY_PERMANENTLY_INVALIDATED`.
+ * - **Both.** A permanently invalidated key surfaces from `getKey` as an
+ *   `UnrecoverableKeyException` that carries the platform's message and **no cause**: the SPI
+ *   catches the `KeyPermanentlyInvalidatedException` and rethrows
+ *   `new UnrecoverableKeyException(e.getMessage())`. See [isInvalidation].
+ */
+internal object KeystoreKeyReading {
+
+    /**
+     * The message AOSP gives its `KeyPermanentlyInvalidatedException` on the `getKey` path, on
+     * Android 11 (`AndroidKeyStoreProvider.getKeyCharacteristics`) and on 12+ alike.
+     */
+    const val PLATFORM_INVALIDATED_MESSAGE = "User changed or deleted their auth credentials"
+
+    /**
+     * Whether [failure] is the platform reporting a key permanently invalidated:
+     *
+     * - a [KeyPermanentlyInvalidatedException] anywhere in the cause chain (what `Cipher.init`
+     *   throws, and what a platform that preserved the cause would give); or
+     * - exactly the shape AOSP's `getKey` produces from one — an `UnrecoverableKeyException`
+     *   itself, with no cause, whose message is [PLATFORM_INVALIDATED_MESSAGE]. The exception
+     *   type is discarded by the platform before the app sees it, so on stock Android the
+     *   message is the only thing that carries the fact.
+     *
+     * An `UnrecoverableKeyException` for any other reason — it has a cause (a Keystore error
+     * code), or a different message — is not: that is a Keystore that could not read the key
+     * just now.
+     */
+    fun isInvalidation(failure: Throwable): Boolean {
+        var link: Throwable? = failure
+        var depth = 0
+        while (link != null && depth < 8) {
+            if (link is KeyPermanentlyInvalidatedException) return true
+            link = link.cause
+            depth += 1
+        }
+        return failure.javaClass == UnrecoverableKeyException::class.java &&
+            failure.cause == null &&
+            failure.message == PLATFORM_INVALIDATED_MESSAGE
+    }
+
+    /**
+     * Reads the key under [alias]. [initCipher] prepares the cipher an unlock would use; it is
+     * returned alongside [KeystoreKeyState.USABLE] so the unlock does not have to do it twice.
+     */
+    fun read(
+        platform: KeystorePlatform,
+        alias: String,
+        initCipher: (SecretKey) -> Cipher,
+    ): Pair<KeystoreKeyState, Cipher?> {
+        val key = try {
+            platform.loadKey(alias)
+        } catch (e: Exception) {
+            return unusable(e)
+        }
+        if (key == null) {
+            if (platform.sdkInt >= Build.VERSION_CODES.S) return KeystoreKeyState.ABSENT to null
+            // Android 11: `null` may be a call that never arrived. Believe it only between two
+            // demonstrations that the Keystore is answering: a probe that works, and the same
+            // `null` again straight after it.
+            if (!platform.answersNow()) return KeystoreKeyState.UNKNOWN to null
+            val again = try {
+                platform.loadKey(alias)
+            } catch (e: Exception) {
+                return unusable(e)
+            }
+            return if (again == null) KeystoreKeyState.ABSENT to null else usable(again, initCipher)
+        }
+        return usable(key, initCipher)
+    }
+
+    private fun usable(key: Key, initCipher: (SecretKey) -> Cipher): Pair<KeystoreKeyState, Cipher?> {
+        if (key !is SecretKey) return KeystoreKeyState.UNKNOWN to null
+        return try {
+            KeystoreKeyState.USABLE to initCipher(key)
+        } catch (e: Exception) {
+            unusable(e)
+        }
+    }
+
+    private fun unusable(failure: Exception): Pair<KeystoreKeyState, Cipher?> =
+        (if (isInvalidation(failure)) KeystoreKeyState.INVALIDATED else KeystoreKeyState.UNKNOWN) to null
 }

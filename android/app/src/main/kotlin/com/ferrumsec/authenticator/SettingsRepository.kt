@@ -124,7 +124,9 @@ class SettingsRepository(context: Context, prefsName: String = PREFS_NAME) {
     fun clearBackupHistory() {
         _lastExportTimestamp = null
         _lastBannerDismissedTimestamp = null
-        prefs.edit().remove(KEY_LAST_EXPORT).remove(KEY_LAST_BANNER_DISMISSED).apply()
+        // Synchronous: the erase removes these before it removes the vault file, and "before"
+        // has to mean on disk.
+        prefs.edit().remove(KEY_LAST_EXPORT).remove(KEY_LAST_BANNER_DISMISSED).commit()
     }
 
     companion object {

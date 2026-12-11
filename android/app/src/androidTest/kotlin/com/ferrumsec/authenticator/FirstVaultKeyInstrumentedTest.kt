@@ -93,14 +93,98 @@ class FirstVaultKeyInstrumentedTest {
         val cipher = encryptCipher()
         val made = knownKey()
 
+        var discarded = 0
+
         assertThrows(IOException::class.java) {
             runBlocking {
-                manager.createFirstKey(obtainCipher = { cipher }, generate = { made }, store = { false })
+                manager.createFirstKey(
+                    obtainCipher = { cipher },
+                    generate = { made },
+                    store = { false },
+                    discardKeystoreKey = { discarded += 1 },
+                )
             }
         }
 
         assertArrayEquals("the key must not survive a failed setup", ByteArray(32), made)
+        assertEquals("nor the Keystore key the prompt was for", 1, discarded)
         assertFalse(manager.hasWrappedKey())
+    }
+
+    // --- A store that fails for real: the disk, not a stand-in --------------------------------------
+
+    /**
+     * Makes the scratch wrapped-key preferences file impossible to write: a non-empty directory
+     * where the file goes, and another where its backup goes. `SharedPreferences.commit()` then
+     * does what it does on a full disk — updates its in-memory map, fails the write, and
+     * returns `false`.
+     */
+    private fun makeThePreferencesFileUnwritable() {
+        for (path in listOf(scratch.wrapPrefsFile, java.io.File(scratch.wrapPrefsFile.path + ".bak"))) {
+            path.parentFile!!.mkdirs()
+            assertTrue(path.mkdir())
+            java.io.File(path, "in-the-way").writeText("x")
+        }
+    }
+
+    @Test
+    fun aStoreThatDoesNotReachTheDisk_isNotStored_andLeavesNoWrappedKeyInMemoryEither() {
+        makeThePreferencesFileUnwritable()
+        val manager = scratch.keyManager()
+
+        val stored = manager.persist(VaultKeyWrapping.WrappedVaultKey(ByteArray(12) { 1 }, ByteArray(48) { 2 }))
+
+        assertFalse("commit() failed: this is not stored", stored)
+        // What the review found: commit() had already put both values in the in-memory map, so
+        // for the rest of the process there "was" a wrapped key — one that existed only in RAM.
+        // Looked at first, before anything else has a chance to make the platform reload: the
+        // failed store itself must have removed it.
+        assertFalse("SharedPreferences' own in-memory copy", scratch.wrapPrefs().contains("iv"))
+        assertFalse(scratch.wrapPrefs().contains("ciphertext"))
+        assertFalse(manager.hasWrappedKey())
+        assertFalse("a second look, as the Lock screen takes one", scratch.keyManager().hasWrappedKey())
+    }
+
+    @Test
+    fun aSetupWhoseStoreFailsOnDisk_endsWithNoKeyAnywhere_andTheAppIsNotLocked() {
+        makeThePreferencesFileUnwritable()
+        val keyStore = scratch.keyStore()
+        val manager = scratch.keyManager(keyStore)
+        val cipher = encryptCipher() // plants the scratch Keystore key, as the prompt's key
+        val made = knownKey()
+        assertTrue(scratch.hasKeystoreKey())
+
+        assertThrows(IOException::class.java) {
+            runBlocking {
+                manager.createFirstKey(
+                    obtainCipher = { cipher },
+                    generate = { made },
+                    store = manager::persist,
+                    discardKeystoreKey = keyStore::deleteVaultKey,
+                )
+            }
+        }
+
+        assertArrayEquals(ByteArray(32), made)
+        assertFalse(manager.hasWrappedKey())
+        assertFalse("the Keystore key made for this setup is removed", scratch.hasKeystoreKey())
+        // And the app does not then show a Lock screen over a vault that does not exist — which
+        // is how the first saved account came to be written under a key held only in memory.
+        val viewModel = scratch.newViewModel()
+        assertFalse(viewModel.isLocked)
+        assertEquals(LockState.EntryScreen.ONBOARDING, viewModel.entryScreen)
+    }
+
+    @Test
+    fun stored_meansTheFileOnDiskHoldsIt() {
+        val manager = scratch.keyManager()
+        val wrapped = VaultKeyWrapping.WrappedVaultKey(ByteArray(12) { 6 }, ByteArray(48) { 7 })
+
+        assertTrue(manager.persist(wrapped))
+
+        val onDisk = scratch.wrapPrefsFile.readText()
+        assertTrue(onDisk.contains(android.util.Base64.encodeToString(wrapped.iv, android.util.Base64.NO_WRAP)))
+        assertTrue(onDisk.contains(android.util.Base64.encodeToString(wrapped.ciphertext, android.util.Base64.NO_WRAP)))
     }
 
     @Test

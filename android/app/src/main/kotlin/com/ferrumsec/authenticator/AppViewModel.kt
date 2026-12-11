@@ -159,54 +159,98 @@ class AppViewModel internal constructor(
     private var onboardingComplete by mutableStateOf(appPrefs.getBoolean(KEY_ONBOARDING_COMPLETE, false))
 
     /**
-     * Whether there is a vault on this phone — [VaultKeyManager.hasVaultOnDevice], observed.
-     * The files it is read from are not observable, so this is the reading as of the last
-     * moment it could have changed: construction, every unlock attempt, every lock and the
-     * erase, all of which go through this class. While the vault is open its value is moot.
+     * The verdict on the latest reading of this phone — [VaultKeyManager.readFacts]. A
+     * *reading*, taken again at every moment it could matter (construction, each return to the
+     * foreground, each time the Lock screen looks, each unlock attempt, each lock, and the
+     * erase), because what it reads is not observable and can change while the app is away —
+     * and because a reading the Keystore did not answer must not stand as a verdict.
      */
-    private var vaultOnDevice by mutableStateOf(vaultKeyManager.hasVaultOnDevice())
+    private var deviceAssessment by mutableStateOf<DeviceVaultAssessment>(DeviceVaultAssessment.Undetermined)
 
-    private fun refreshVaultOnDevice() {
-        vaultOnDevice = vaultKeyManager.hasVaultOnDevice()
+    /**
+     * What an authenticated unlock proved about the wrapped key and vault file it was tried
+     * against — see [MismatchProof]. Dropped the moment a reading shows either is different.
+     */
+    private var mismatchProof by mutableStateOf<MismatchProof?>(null)
+
+    /**
+     * Reads the device again. Returns the facts so that a caller acting on them — the erase —
+     * acts on this reading and not on one the UI was drawn from.
+     */
+    private fun refreshDeviceState(): DeviceVaultFacts {
+        val facts = vaultKeyManager.readFacts()
+        deviceAssessment = facts.assessment
+        if (mismatchProof != null && mismatchProof != vaultKeyManager.currentMismatchSubject()) {
+            mismatchProof = null
+        }
+        // Positively nothing of a vault here, yet records of one: an erase that was interrupted
+        // after its last removal. They describe a vault that no longer exists.
+        if (facts.assessment == DeviceVaultAssessment.FirstRun && !vaultRepository.isOpen()) {
+            forgetVaultRecords()
+        }
+        return facts
+    }
+
+    /**
+     * Removes what the app recorded *about* a vault that is gone: when it was last backed up,
+     * and that onboarding was finished. Synchronously — the erase depends on the order.
+     */
+    private fun forgetVaultRecords() {
+        if (settingsRepository.lastExportTimestamp != null || settingsRepository.lastBannerDismissedTimestamp != null) {
+            settingsRepository.clearBackupHistory()
+        }
+        if (onboardingComplete || appPrefs.contains(KEY_ONBOARDING_COMPLETE)) {
+            onboardingComplete = false
+            appPrefs.edit().remove(KEY_ONBOARDING_COMPLETE).commit()
+        }
     }
 
     /**
      * I8/FR-LK-1/FR-LK-3: `true` whenever nothing unlocked may be visible. Derived, on every
-     * read, from the two facts it depends on — see [LockState] — and both are Compose snapshot
-     * state, so `FerrumApp` recomposes the moment either changes. There is deliberately no
-     * setter and no stored flag: nothing can leave this `false` over a closed vault.
+     * read, from the facts it depends on — see [LockState] — all of them Compose snapshot
+     * state, so `FerrumApp` recomposes the moment any changes. There is deliberately no setter
+     * and no stored flag: nothing can leave this `false` over a closed vault.
      */
     val isLocked: Boolean
-        get() = LockState.isLocked(vaultOnDevice, vaultRepository.isOpen())
+        get() = LockState.isLocked(
+            LockState.vaultOnDevice(deviceAssessment, onboardingComplete),
+            vaultRepository.isOpen(),
+        )
 
     /** Where a newly built unlocked UI starts — see [LockState.entryScreen]. */
     val entryScreen: LockState.EntryScreen
         get() = LockState.entryScreen(onboardingComplete, vaultRepository.isOpen())
 
     /**
-     * Non-null when the vault on this phone can never be opened on it — see [VaultUnopenable].
-     * The Lock screen then explains instead of prompting, and offers [eraseUnopenableVault].
-     * Set only from a fact: what [diagnoseVault] can see without asking, or what an unlock
-     * attempt proved after the user authenticated. A failed or cancelled authentication never
-     * sets it.
+     * Non-null when the vault on this phone can never be opened on it — see [VaultUnopenable]
+     * and [LockState.unopenable]. The Lock screen then explains instead of prompting, and offers
+     * [eraseUnopenableVault].
+     *
+     * Derived from the latest reading, never stored: it is whatever that reading shows, plus a
+     * mismatch an authenticated attempt proved against the very pieces the reading found. It
+     * is what the screen *shows*; it is not what the erase relies on — that takes its own
+     * reading.
      */
-    var vaultUnopenable by mutableStateOf<VaultUnopenable?>(null)
-        private set
+    val vaultUnopenable: VaultUnopenable?
+        get() = if (vaultRepository.isOpen()) null else LockState.unopenable(deviceAssessment, mismatchProof != null)
 
     /**
-     * Looks, without prompting, at whether the vault on this phone can still be opened, and
-     * records the answer in [vaultUnopenable]. Called when the ViewModel is created and by the
-     * Lock screen before every prompt — the answer can change while the app is in the
-     * background (the screen lock was removed in Settings).
-     *
-     * A [VaultUnopenable.KEY_MISMATCH] already proved by an authenticated attempt is kept: it
-     * cannot be seen from here, and forgetting it would only send the user through the same
-     * prompt to the same result.
+     * `true` when the latest reading could not tell what is on this phone — the Keystore did
+     * not answer, or a file could not be read. The Lock screen says so and offers to try again;
+     * nothing is concluded from it.
+     */
+    val deviceStateUnknown: Boolean
+        get() = !vaultRepository.isOpen() && deviceAssessment == DeviceVaultAssessment.Undetermined
+
+    /**
+     * Looks again, without prompting, at whether the vault on this phone can still be opened.
+     * Called by the Lock screen whenever it is shown or resumed and before every prompt, and by
+     * its "Check again" — the answer can change while the app is in the background (the screen
+     * lock was removed in Settings), and an answer the Keystore failed to give the first time
+     * deserves a second asking.
      */
     fun diagnoseVault(): VaultUnopenable? {
-        refreshVaultOnDevice()
-        val visible = if (isLocked) vaultKeyManager.diagnose() else null
-        vaultUnopenable = visible ?: vaultUnopenable.takeIf { isLocked && it == VaultUnopenable.KEY_MISMATCH }
+        if (!vaultRepository.isOpen()) refreshDeviceState()
         return vaultUnopenable
     }
 
@@ -226,9 +270,9 @@ class AppViewModel internal constructor(
     }
 
     init {
+        // So that the very first frame — Lock screen or onboarding — is the right one.
+        refreshDeviceState()
         ProcessLifecycleOwner.get().lifecycle.addObserver(this)
-        // So that the very first frame of the Lock screen is the right one.
-        diagnoseVault()
     }
 
     // The policy is consulted on every background/foreground pair, open vault or not: it keeps
@@ -243,6 +287,11 @@ class AppViewModel internal constructor(
     override fun onStart(owner: LifecycleOwner) {
         if (autoLockPolicy.onForeground(settingsRepository.autoLockTiming)) {
             lockVault()
+        }
+        // Back in the foreground over a closed vault: whatever was read before the app went
+        // away is old. (Over an open one there is nothing to read for.)
+        if (!vaultRepository.isOpen()) {
+            refreshDeviceState()
         }
     }
 
@@ -287,20 +336,26 @@ class AppViewModel internal constructor(
                 keyBytes.fill(0)
             }
         } catch (e: VaultUnopenableException) {
-            vaultUnopenable = e.reason
+            // A missing or invalidated key shows in the reading below. A mismatch does not —
+            // every piece is there — so what the attempt proved is recorded, against exactly
+            // the pieces it was proved on.
+            if (e.reason == VaultUnopenable.KEY_MISMATCH) {
+                mismatchProof = vaultKeyManager.currentMismatchSubject()
+            }
             throw e
         } finally {
             // First-time setup has just put a wrapped key on the device, or not; either way
             // what is there now is what "locked" is derived from.
-            refreshVaultOnDevice()
+            if (!vaultRepository.isOpen()) refreshDeviceState()
         }
     }
 
     /**
      * Opens the vault with a key the user has just authenticated to release. If the core says
      * that key will never open this file ([UnlockFailures.afterOpeningWith]) the failure is
-     * rethrown as a [VaultUnopenableException] and recorded in [vaultUnopenable]; any other
-     * failure is rethrown as it came and stays "try again".
+     * rethrown as a [VaultUnopenableException] and recorded as a [MismatchProof] (which is what
+     * [vaultUnopenable] then reflects); any other failure is rethrown as it came and stays "try
+     * again".
      *
      * `internal` so the classification can be tested with real vault files and no prompt.
      */
@@ -309,7 +364,8 @@ class AppViewModel internal constructor(
             openVault(vaultKey)
         } catch (e: FfiVaultException) {
             val permanent = UnlockFailures.afterOpeningWith(e) ?: throw e
-            vaultUnopenable = permanent
+            mismatchProof = vaultKeyManager.currentMismatchSubject()
+            refreshDeviceState()
             throw VaultUnopenableException(permanent)
         }
     }
@@ -326,7 +382,7 @@ class AppViewModel internal constructor(
     internal fun openVault(vaultKey: ByteArray) {
         val passingTheLockScreen = isLocked
         vaultRepository.open(vaultKey)
-        vaultUnopenable = null
+        mismatchProof = null
         if (passingTheLockScreen) {
             uiSession.close()
             uiSession = UiSession()
@@ -365,45 +421,79 @@ class AppViewModel internal constructor(
         pendingDraft = null
         lastImportOutcome = null
         // The session that just ended may have written the vault file for the first time.
-        refreshVaultOnDevice()
+        refreshDeviceState()
         if (isLocked) {
             uiSession.close()
         }
     }
 
+    /** How [eraseUnopenableVault] ended. */
+    enum class EraseOutcome {
+        /** Everything of the vault is gone; the app is at a first run. */
+        ERASED,
+
+        /**
+         * Refused: a reading taken at that moment did not show a vault that can never be
+         * opened. Nothing was removed.
+         */
+        NOT_CONFIRMED,
+
+        /**
+         * A removal failed part-way. What was removed stays removed; what is left is still an
+         * unopenable vault, and the erase can be run again.
+         */
+        INCOMPLETE,
+    }
+
     /**
-     * The way out of a vault that can no longer be opened ([vaultUnopenable]): removes every
-     * trace of it from this phone and returns the app to a first run, from where a backup can
-     * be imported once the app is set up again.
+     * The way out of a vault that can no longer be opened: removes every trace of it from this
+     * phone and returns the app to a first run, from where a backup can be imported once the
+     * app is set up again. (iOS: `VaultEraser`.)
      *
-     * Removed: the vault file (and the core's temporary file beside it), the wrapped vault key,
-     * both Keystore keys and the enrolment detector's state, the record of when that vault was
-     * last backed up, and the "onboarding complete" flag. Kept: the user's settings (lock
-     * timing, appearance, clipboard), and of course anything outside the app — an exported
-     * backup file is not touched.
+     * **It takes its own reading of the device, now, and refuses unless that reading is still
+     * a permanent verdict** ([EraseGuard]). What the Lock screen showed when it was drawn is
+     * not evidence: the Keystore may simply not have answered then, and it may be answering
+     * now. No other path in the app deletes a vault, and this one cannot be reached for a vault
+     * that an authentication could still open.
      *
-     * Does nothing, and returns `false`, unless the vault has been found unopenable. That guard
-     * is the whole safety property: no other path in the app deletes a vault, and this one
-     * cannot be reached for a vault that an authentication could still open.
+     * Removed, in this order: the wrapped vault key; both Keystore keys and the enrolment
+     * detector's state; the record of when that vault was last backed up and the "onboarding
+     * complete" flag; and last the vault file (with the core's temporary file beside it). Kept:
+     * the user's settings (lock timing, appearance, clipboard), and of course anything outside
+     * the app — an exported backup file is not touched.
+     *
+     * The order is what makes an interruption harmless. Once the wrapped key is gone the vault
+     * reads as unopenable for that reason alone, whatever the original one was; so every state
+     * a crash can leave is either "a vault file with no key" — this erase, offered again — or,
+     * after the very last step, a clean first run. The vault file goes last so that no state in
+     * between is an empty phone still carrying the old vault's backup date.
      */
-    fun eraseUnopenableVault(): Boolean {
-        if (vaultUnopenable == null) return false
+    fun eraseUnopenableVault(): EraseOutcome {
+        if (vaultRepository.isOpen()) return EraseOutcome.NOT_CONFIRMED
+        val facts = refreshDeviceState()
+        if (!EraseGuard.mayErase(facts, mismatchProofHolds = mismatchProof != null)) {
+            return EraseOutcome.NOT_CONFIRMED
+        }
 
         lockVault()
-        vaultRepository.deleteVaultFile()
-        vaultKeyManager.deleteWrappedKey()
+        if (!vaultKeyManager.deleteWrappedKey()) {
+            refreshDeviceState()
+            return EraseOutcome.INCOMPLETE
+        }
         vaultKeyStore.deleteVaultKey()
         vaultKeyStore.deleteDetectionKey()
-        settingsRepository.clearBackupHistory()
-        onboardingComplete = false
-        appPrefs.edit().remove(KEY_ONBOARDING_COMPLETE).commit()
+        forgetVaultRecords()
+        val vaultFileGone = vaultRepository.deleteVaultFile()
 
+        mismatchProof = null
         lastAddedEntryId = null
-        vaultUnopenable = null
+        val after = refreshDeviceState()
+        if (!vaultFileGone || after.assessment != DeviceVaultAssessment.FirstRun) {
+            return EraseOutcome.INCOMPLETE
+        }
         uiSession.close()
         uiSession = UiSession()
-        refreshVaultOnDevice()
-        return true
+        return EraseOutcome.ERASED
     }
 
     companion object {

@@ -20,6 +20,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,8 +31,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -41,8 +44,10 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.ferrumsec.authenticator.AppViewModel
+import com.ferrumsec.authenticator.DeviceStateUnknownException
 import com.ferrumsec.authenticator.R
 import com.ferrumsec.authenticator.VaultKeyStore
+import com.ferrumsec.authenticator.VaultUnopenable
 import com.ferrumsec.authenticator.VaultUnopenableException
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
 import com.ferrumsec.authenticator.ui.theme.FerrumIconTint
@@ -77,6 +82,13 @@ import kotlinx.coroutines.suspendCancellableCoroutine
  * not. That offer is made only for a state the platform or the core reported; a cancelled
  * prompt, a wrong finger, a lockout or any failure nobody classified stays "try again" and never
  * shows it.
+ *
+ * Nor does a reading the phone could not give. "The key is missing" has to be something the
+ * platform said; a Keystore that did not answer, or a file that could not be read, is neither
+ * that nor a failed unlock — the screen says it could not check, and checks again when asked.
+ * What it shows is re-read every time it appears or the Activity resumes, never carried over
+ * from before the app went away; and the unopenable state has its own "Check again", so a
+ * verdict can be re-examined without killing the process.
  */
 @Composable
 fun LockScreen(
@@ -95,9 +107,10 @@ fun LockScreen(
 
     fun attempt(userRequestedPasscodeOnly: Boolean = false) {
         if (isLoading) return
-        // What can be known without asking comes first. A vault that can never be opened is not
-        // something to prompt for — and it is also what "no screen lock" almost always means
-        // once a vault exists, which is why this check precedes that one.
+        // What can be known without asking comes first, from a reading taken now. A vault that
+        // can never be opened is not something to prompt for — and it is also what "no screen
+        // lock" almost always means once a vault exists, which is why this check precedes that
+        // one.
         if (viewModel.diagnoseVault() != null) return
         if (viewModel.vaultKeyStore.checkCredentialAvailability() ==
             VaultKeyStore.CredentialAvailability.NoDeviceCredential
@@ -106,6 +119,12 @@ fun LockScreen(
             return
         }
         noCredential = false
+        if (viewModel.deviceStateUnknown) {
+            // Not a verdict and not a failed unlock: the phone did not say. No prompt — an
+            // unlock could not use the answer either — and tapping again asks again.
+            statusText = LockScreenCopy.COULD_NOT_CHECK
+            return
+        }
         isLoading = true
         statusText = "Unlocking…"
         scope.launch {
@@ -118,6 +137,8 @@ fun LockScreen(
                 statusText = "Locked"
             } catch (e: VaultKeyStore.NoDeviceCredentialException) {
                 noCredential = true
+            } catch (e: DeviceStateUnknownException) {
+                statusText = LockScreenCopy.COULD_NOT_CHECK
             } catch (e: Exception) {
                 statusText = "Unlock failed. Try again."
             } finally {
@@ -141,8 +162,37 @@ fun LockScreen(
         attempt()
     }
 
-    if (viewModel.vaultUnopenable != null) {
-        UnopenableVault(onErase = { viewModel.eraseUnopenableVault() })
+    // Whatever this screen is showing was read at some earlier moment. Every time the Activity
+    // comes back to the front it is read again — without prompting: a verdict reached while the
+    // Keystore was not answering must not still be on screen, with its Erase button, after the
+    // user has been to Settings and back.
+    DisposableEffect(activity, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) viewModel.diagnoseVault()
+        }
+        activity.lifecycle.addObserver(observer)
+        onDispose { activity.lifecycle.removeObserver(observer) }
+    }
+
+    val unopenable = viewModel.vaultUnopenable
+    if (unopenable != null) {
+        var notice by remember { mutableStateOf<String?>(null) }
+        UnopenableVault(
+            reason = unopenable,
+            notice = notice,
+            onCheckAgain = {
+                // If the answer is different this time, this branch is simply not composed
+                // again and the ordinary Lock screen takes over.
+                notice = if (viewModel.diagnoseVault() != null) UnopenableVaultCopy.CHECKED_AGAIN_UNCHANGED else null
+            },
+            onErase = {
+                when (viewModel.eraseUnopenableVault()) {
+                    AppViewModel.EraseOutcome.ERASED -> Unit
+                    AppViewModel.EraseOutcome.NOT_CONFIRMED -> statusText = LockScreenCopy.ERASE_NOT_CONFIRMED
+                    AppViewModel.EraseOutcome.INCOMPLETE -> notice = UnopenableVaultCopy.ERASE_INCOMPLETE
+                }
+            },
+        )
         return
     }
 
@@ -243,7 +293,12 @@ fun LockScreen(
  * not depend on it, and no platform error text is ever shown (I2).
  */
 @Composable
-private fun UnopenableVault(onErase: () -> Unit) {
+private fun UnopenableVault(
+    reason: VaultUnopenable,
+    notice: String?,
+    onCheckAgain: () -> Unit,
+    onErase: () -> Unit,
+) {
     var confirming by remember { mutableStateOf(false) }
 
     Surface(modifier = Modifier.fillMaxSize(), color = FerrumColors.Background) {
@@ -266,19 +321,40 @@ private fun UnopenableVault(onErase: () -> Unit) {
             )
             Spacer(modifier = Modifier.height(16.dp))
             Text(
-                text = UnopenableVaultCopy.WHAT_HAPPENED,
+                text = UnopenableVaultCopy.whatHappened(reason),
                 color = FerrumColors.TextSecondary,
                 fontSize = 15.sp,
                 textAlign = TextAlign.Center,
             )
             Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = UnopenableVaultCopy.WHAT_NOW,
+                text = UnopenableVaultCopy.whatNow(reason),
                 color = FerrumColors.TextSecondary,
                 fontSize = 15.sp,
                 textAlign = TextAlign.Center,
             )
-            Spacer(modifier = Modifier.height(32.dp))
+            if (notice != null) {
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = notice,
+                    color = FerrumColors.TextPrimary,
+                    fontSize = 14.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+            Spacer(modifier = Modifier.height(24.dp))
+            Text(
+                text = UnopenableVaultCopy.CHECK_AGAIN_ACTION,
+                color = FerrumColors.Accent,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .clickable(role = Role.Button, onClick = onCheckAgain)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            )
+            Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = UnopenableVaultCopy.ERASE_ACTION,
                 color = FerrumColors.Danger,
@@ -331,6 +407,7 @@ private fun UnopenableVault(onErase: () -> Unit) {
 internal object UnopenableVaultCopy {
     const val TITLE = "This vault can't be opened on this phone"
 
+    /** The key is gone, or the platform has permanently invalidated it. */
     const val WHAT_HAPPENED =
         "The key that protects your accounts is kept only in this phone's secure hardware, and " +
             "it is no longer there. That happens when the phone's screen lock is removed and " +
@@ -340,6 +417,33 @@ internal object UnopenableVaultCopy {
     const val WHAT_NOW =
         "Nothing can bring that key back, so the accounts in this vault can't be recovered " +
             "from this phone. If you exported a backup file, you can import it after starting over."
+
+    /**
+     * A key is there and the user unlocked with it — and it does not open this vault. The same
+     * result is what a damaged vault file gives (the core reports both as a failed decryption),
+     * so the text claims neither: saying "the key is no longer there" here would be untrue.
+     */
+    const val WHAT_HAPPENED_MISMATCH =
+        "You unlocked, but the key on this phone no longer opens this vault, or the vault file " +
+            "is damaged. Ferrum can't tell which from here, and trying again won't change it."
+
+    const val WHAT_NOW_MISMATCH =
+        "Neither can be repaired, so the accounts in this vault can't be recovered from this " +
+            "phone. If you exported a backup file, you can import it after starting over."
+
+    fun whatHappened(reason: VaultUnopenable): String = when (reason) {
+        VaultUnopenable.KEY_MISSING, VaultUnopenable.KEY_INVALIDATED -> WHAT_HAPPENED
+        VaultUnopenable.KEY_MISMATCH -> WHAT_HAPPENED_MISMATCH
+    }
+
+    fun whatNow(reason: VaultUnopenable): String = when (reason) {
+        VaultUnopenable.KEY_MISSING, VaultUnopenable.KEY_INVALIDATED -> WHAT_NOW
+        VaultUnopenable.KEY_MISMATCH -> WHAT_NOW_MISMATCH
+    }
+
+    const val CHECK_AGAIN_ACTION = "Check again"
+    const val CHECKED_AGAIN_UNCHANGED = "Checked again just now. Nothing has changed."
+    const val ERASE_INCOMPLETE = "Some of it couldn't be removed. Nothing else was changed; try again."
 
     const val ERASE_ACTION = "Erase and start over"
 
@@ -353,6 +457,16 @@ internal object UnopenableVaultCopy {
 
     const val CONFIRM_ERASE = "Erase"
     const val CONFIRM_CANCEL = "Cancel"
+}
+
+/** The Lock screen's own fixed texts for "the phone did not say". */
+internal object LockScreenCopy {
+    const val COULD_NOT_CHECK =
+        "Ferrum couldn't check this phone's secure storage just now. Nothing is wrong with " +
+            "your vault because of that. Try again."
+
+    const val ERASE_NOT_CONFIRMED =
+        "Ferrum checked again and this vault may still open, so nothing was erased. Try unlocking."
 }
 
 /**

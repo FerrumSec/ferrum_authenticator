@@ -23,22 +23,37 @@ import javax.crypto.Cipher
  * This mirrors the iOS shell's ECIES vault-key-wrapping pattern (S2) — same idea
  * ("wrap a random symmetric key under a hardware key"), AES/GCM instead of ECIES.
  *
- * ## Creating a key is first-time setup, and only that
+ * ## What is on this phone is read, three-valued, every time it matters
  *
- * Whether this is a first run is read off the device, not remembered: it is one when there is
- * neither a wrapped key nor a vault file ([hasVaultOnDevice] is false). Only then does
- * [getOrCreateVaultKey] create anything. In every other state it either unwraps what is there
- * or reports, as a [VaultUnopenableException], that what is there can never be unwrapped — it
- * does not paper over a missing piece by making a new one, because a new key cannot open an
- * old vault and the only thing it would change is the error.
+ * [readFacts] is the one place the device is read: the vault file, the wrapped key and the
+ * Keystore key, each as present, positively absent, or unknown ([DeviceVaultFacts]). Nothing is
+ * remembered between calls — the Lock screen, an unlock and an erase each take their own
+ * reading. Only a reading that says "first run" lets [getOrCreateVaultKey] create a key; only a
+ * reading that says "unopenable" is reported as that; and a reading that could not be taken is
+ * a [DeviceStateUnknownException], which every caller treats as "try again".
+ *
+ * ## The wrapped key is either verifiably on disk or not there at all
+ *
+ * `SharedPreferences` keeps its map in memory, updates that map *before* writing the file, and
+ * loads an unreadable file as an empty one — so neither "the map has it" nor "the map lacks it"
+ * says what is on disk. Here, therefore:
+ * - the file itself is `lstat`ed: no file (and no backup file) is the only thing that reads as
+ *   [Presence.ABSENT];
+ * - a file that is there but does not yield a well-formed wrapped key is [Presence.UNKNOWN] —
+ *   it may be unreadable, unparseable or half-written, and none of those is "no key";
+ * - [persist] counts as stored only once the two values have been read back out of the file,
+ *   and a store that fails removes the file *and* the in-memory map, so a wrapped key that
+ *   never reached the disk cannot go on being used for the rest of the process;
+ * - removing the wrapped key ([deleteWrappedKey]) removes the file rather than emptying it, so
+ *   "a file with nothing in it" is never a state this class leaves behind.
  *
  * [vaultFile] and [prefsName] are parameters so tests can use scratch ones.
  */
 class VaultKeyManager(
-    context: Context,
+    private val context: Context,
     private val vaultKeyStore: VaultKeyStore,
     private val vaultFile: File = VaultPaths.vaultFile(context),
-    prefsName: String = PREFS_NAME,
+    private val prefsName: String = PREFS_NAME,
 ) {
 
     companion object {
@@ -46,35 +61,103 @@ class VaultKeyManager(
         private const val KEY_IV = "iv"
         private const val KEY_CIPHERTEXT = "ciphertext"
         private const val VAULT_KEY_BYTES = 32
+        private const val GCM_IV_BYTES = 12
+        private const val WRAPPED_KEY_BYTES = VAULT_KEY_BYTES + VaultKeyStore.GCM_TAG_BITS / 8
+
+        /** Far more than the file can legitimately hold; bounds the read-back. */
+        private const val MAX_PREFS_FILE_BYTES = 64 * 1024
     }
 
-    private val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+    /** What reading the wrapped key from this phone gave. */
+    internal sealed class WrappedKeyReading {
+        class Present(val wrapped: VaultKeyWrapping.WrappedVaultKey, val ciphertextText: String) : WrappedKeyReading()
+        object Absent : WrappedKeyReading()
+        object Unknown : WrappedKeyReading()
 
-    /** Whether a vault key has already been wrapped and persisted (returning user vs. first run). */
-    fun hasWrappedKey(): Boolean = prefs.contains(KEY_IV) && prefs.contains(KEY_CIPHERTEXT)
+        val presence: Presence
+            get() = when (this) {
+                is Present -> Presence.PRESENT
+                Absent -> Presence.ABSENT
+                Unknown -> Presence.UNKNOWN
+            }
+    }
 
     /**
-     * Whether there is a vault on this phone — anything that would have to be opened, or that
-     * can no longer be: a wrapped key, or a vault file. `false` is the definition of a first run.
+     * Never held across calls: [deleteWrappedKey] evicts the instance, and a held one would be
+     * stale.
+     *
+     * `MODE_MULTI_PROCESS` is not here for a second process — there is none. It is the one
+     * public way to make the platform compare its in-memory copy with the file on every access
+     * and reload when they differ, which is what stops this class from acting on a copy the
+     * disk no longer backs: a file that could not be read when it was first loaded (and is
+     * readable now), or values a failed write left in memory only. The flag is deprecated for
+     * its stated purpose; if a future platform ignores it, readings are merely as stale as any
+     * `SharedPreferences`, and [persist]'s own read-back and clean-up still hold.
      */
-    fun hasVaultOnDevice(): Boolean = hasWrappedKey() || vaultFile.exists()
+    @Suppress("DEPRECATION")
+    private fun prefs() = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE or Context.MODE_MULTI_PROCESS)
+
+    /** Where the platform keeps a preferences file — the file [persist]'s read-back also proves. */
+    internal val prefsFile: File get() = File(context.dataDir, "shared_prefs/$prefsName.xml")
+    private val prefsBackupFile: File get() = File(prefsFile.path + ".bak")
+
+    /** See the class doc: absent means no file; a file without a well-formed key is unknown. */
+    internal fun readWrappedKey(): WrappedKeyReading {
+        val file = FilePresence.of(prefsFile)
+        val backup = FilePresence.of(prefsBackupFile)
+        if (file == Presence.UNKNOWN || backup == Presence.UNKNOWN) return WrappedKeyReading.Unknown
+        if (file == Presence.ABSENT && backup == Presence.ABSENT) return WrappedKeyReading.Absent
+
+        val ivText: String?
+        val ciphertextText: String?
+        try {
+            val prefs = prefs()
+            ivText = prefs.getString(KEY_IV, null)
+            ciphertextText = prefs.getString(KEY_CIPHERTEXT, null)
+        } catch (e: Exception) {
+            return WrappedKeyReading.Unknown
+        }
+        if (ivText == null || ciphertextText == null) return WrappedKeyReading.Unknown
+        return try {
+            val iv = Base64.decode(ivText, Base64.NO_WRAP)
+            val ciphertext = Base64.decode(ciphertextText, Base64.NO_WRAP)
+            if (iv.size != GCM_IV_BYTES || ciphertext.size != WRAPPED_KEY_BYTES) {
+                WrappedKeyReading.Unknown
+            } else {
+                WrappedKeyReading.Present(VaultKeyWrapping.WrappedVaultKey(iv, ciphertext), ciphertextText)
+            }
+        } catch (e: IllegalArgumentException) {
+            WrappedKeyReading.Unknown
+        }
+    }
+
+    /** Whether a well-formed wrapped key is, verifiably, on this phone. */
+    fun hasWrappedKey(): Boolean = readWrappedKey() is WrappedKeyReading.Present
 
     /**
-     * What can be said about this phone's vault without prompting: `null` if nothing is visibly
-     * wrong (including "there is no vault"), or why it can never be opened. See
-     * [UnlockFailures.diagnose] for the rule and [VaultKeyStore.vaultKeyFault] for the one check
-     * that needs the Keystore.
+     * A fresh reading of the device — see [DeviceVaultFacts]. Prompts for nothing and changes
+     * nothing. The Keystore is consulted only if there is a wrapped key for its key to unwrap.
      */
-    fun diagnose(): VaultUnopenable? {
-        val wrappedKeyExists = hasWrappedKey()
-        UnlockFailures.diagnose(
-            vaultFileExists = vaultFile.exists(),
-            wrappedKeyExists = wrappedKeyExists,
-            keystoreKeyExists = vaultKeyStore.hasVaultKey(),
-        )?.let { return it }
-        if (!wrappedKeyExists) return null
-        val iv = runCatching { Base64.decode(prefs.getString(KEY_IV, null), Base64.NO_WRAP) }.getOrNull() ?: return null
-        return vaultKeyStore.vaultKeyFault(iv)
+    fun readFacts(): DeviceVaultFacts = readFactsAndWrappedKey().first
+
+    private fun readFactsAndWrappedKey(): Pair<DeviceVaultFacts, WrappedKeyReading> {
+        val wrapped = readWrappedKey()
+        val keystoreKey = (wrapped as? WrappedKeyReading.Present)?.let { vaultKeyStore.readVaultKey(it.wrapped.iv) }
+        return DeviceVaultFacts(FilePresence.of(vaultFile), wrapped.presence, keystoreKey) to wrapped
+    }
+
+    /**
+     * Which wrapped key and which vault file are on the phone right now, for
+     * [MismatchProof] — or `null` if there is no well-formed wrapped key to speak of.
+     */
+    fun currentMismatchSubject(): MismatchProof? {
+        val wrapped = readWrappedKey() as? WrappedKeyReading.Present ?: return null
+        val vaultThere = FilePresence.of(vaultFile) == Presence.PRESENT
+        return MismatchProof(
+            wrappedKeyCiphertext = wrapped.ciphertextText,
+            vaultFileLength = if (vaultThere) vaultFile.length() else -1L,
+            vaultFileModifiedMillis = if (vaultThere) vaultFile.lastModified() else 0L,
+        )
     }
 
     /**
@@ -87,19 +170,24 @@ class VaultKeyManager(
      * itself beyond the single return value (I2/I5: nothing secret outlives the call that needs it).
      *
      * @throws VaultUnopenableException when there is a vault here that nothing can open — before
-     *   any prompt if that is already evident, or after a successful one if the unwrap itself
-     *   proves the Keystore key is not this vault's ([VaultUnopenable.KEY_MISMATCH]).
+     *   any prompt if the device shows it, or after a successful one if the unwrap itself proves
+     *   the Keystore key is not this vault's ([VaultUnopenable.KEY_MISMATCH]).
+     * @throws DeviceStateUnknownException when the device could not be read well enough to know
+     *   which of those cases this is. Nothing is created and nothing is concluded: try again.
      */
     suspend fun getOrCreateVaultKey(
         activity: FragmentActivity,
         userRequestedPasscodeOnly: Boolean = false,
     ): ByteArray {
-        return when {
-            hasWrappedKey() -> unwrapExistingKey(activity, userRequestedPasscodeOnly)
-            // A vault file with no wrapped key: there is nothing to unwrap, and a freshly made
-            // key would not open it.
-            vaultFile.exists() -> throw VaultUnopenableException(VaultUnopenable.KEY_MISSING)
-            else -> wrapNewKey(activity)
+        val (facts, wrapped) = readFactsAndWrappedKey()
+        return when (val assessment = facts.assessment) {
+            DeviceVaultAssessment.FirstRun -> wrapNewKey(activity)
+            is DeviceVaultAssessment.Unopenable -> throw VaultUnopenableException(assessment.reason)
+            // Not knowing whether there is a vault here is the one state in which making a new
+            // key is unforgivable: it would be made over the top of one that works.
+            DeviceVaultAssessment.Undetermined -> throw DeviceStateUnknownException()
+            DeviceVaultAssessment.Openable ->
+                unwrapExistingKey(activity, (wrapped as WrappedKeyReading.Present).wrapped, userRequestedPasscodeOnly)
         }
     }
 
@@ -108,6 +196,7 @@ class VaultKeyManager(
             obtainCipher = { vaultKeyStore.unlockVaultKey(activity) },
             generate = { ByteArray(VAULT_KEY_BYTES).also { SecureRandom().nextBytes(it) } },
             store = ::persist,
+            discardKeystoreKey = vaultKeyStore::deleteVaultKey,
         )
 
     /**
@@ -121,16 +210,18 @@ class VaultKeyManager(
      *    handed back. A key whose wrapped copy was not stored would open a vault once and never
      *    again.
      *
-     * If anything after step 2 fails, the key's bytes are overwritten before the failure is
-     * rethrown.
+     * If anything after step 2 fails, the key's bytes are overwritten and the Keystore key the
+     * prompt was for is removed ([discardKeystoreKey]) before the failure is rethrown: nothing
+     * was wrapped under it that still exists, and the next attempt starts from a clean first run.
      *
-     * `internal` with its three steps as parameters so the order can be tested without a live
+     * `internal` with its steps as parameters so the order can be tested without a live
      * `BiometricPrompt`.
      */
     internal suspend fun createFirstKey(
         obtainCipher: suspend () -> Cipher,
         generate: () -> ByteArray,
         store: (VaultKeyWrapping.WrappedVaultKey) -> Boolean,
+        discardKeystoreKey: () -> Unit = {},
     ): ByteArray {
         val cipher = obtainCipher()
         val keyBytes = generate()
@@ -141,37 +232,76 @@ class VaultKeyManager(
             return keyBytes
         } catch (e: Exception) {
             keyBytes.fill(0)
+            discardKeystoreKey()
             throw e
         }
     }
 
     /**
-     * Stores the wrapped key — synchronously. The vault file is written with a key that exists
-     * nowhere else, so the wrapped copy has to be on disk *before* the vault can be: an
-     * asynchronous `apply()` here left a window in which a killed process kept the vault file
-     * and lost the only thing that opens it.
+     * Stores the wrapped key, and returns `true` only once it is **verifiably on disk**: the
+     * synchronous `commit()` reported success *and* both values were then read back out of the
+     * file itself.
      *
-     * Returns whether it was written: `false` means the wrapped key is not on disk, and the
-     * caller must not go on to create a vault with that key.
+     * `commit()` alone is not that. It puts the values in the in-memory map first and only then
+     * writes; when the write fails (a full disk at setup) it returns `false` but the map keeps
+     * them, so the rest of the process saw a wrapped key that existed nowhere but in RAM, went
+     * on to create a vault under it, and lost that vault when the process died. A failed store
+     * therefore leaves no trace here: the file and the in-memory map are both removed
+     * ([forgetWrappedKey]).
+     *
+     * The vault file is written with a key that exists nowhere else, so this has to be true
+     * *before* the vault can be: hence synchronous, never `apply()`.
      *
      * `internal` so tests can put a vault "on the device" without a live `BiometricPrompt`.
      */
-    internal fun persist(wrapped: VaultKeyWrapping.WrappedVaultKey): Boolean =
-        prefs.edit()
-            .putString(KEY_IV, Base64.encodeToString(wrapped.iv, Base64.NO_WRAP))
-            .putString(KEY_CIPHERTEXT, Base64.encodeToString(wrapped.ciphertext, Base64.NO_WRAP))
-            .commit()
+    internal fun persist(wrapped: VaultKeyWrapping.WrappedVaultKey): Boolean {
+        val ivText = Base64.encodeToString(wrapped.iv, Base64.NO_WRAP)
+        val ciphertextText = Base64.encodeToString(wrapped.ciphertext, Base64.NO_WRAP)
+        val stored = try {
+            prefs().edit()
+                .putString(KEY_IV, ivText)
+                .putString(KEY_CIPHERTEXT, ciphertextText)
+                .commit() &&
+                fileHolds(ivText, ciphertextText)
+        } catch (e: Exception) {
+            false
+        }
+        if (!stored) forgetWrappedKey()
+        return stored
+    }
+
+    /**
+     * Whether the preferences file, read from disk here and now, contains both values. Base64
+     * text has no character XML escapes, so each appears in the file exactly as written; this
+     * looks for them and interprets nothing else.
+     */
+    private fun fileHolds(ivText: String, ciphertextText: String): Boolean =
+        try {
+            val text = String(ImportSizeLimit.readBytes({ prefsFile.inputStream() }, MAX_PREFS_FILE_BYTES), Charsets.UTF_8)
+            text.contains(ivText) && text.contains(ciphertextText)
+        } catch (e: IOException) {
+            false
+        }
+
+    /**
+     * Removes the wrapped key's file and the platform's in-memory copy of it. `true` if nothing
+     * of it is left on disk afterwards.
+     */
+    private fun forgetWrappedKey(): Boolean =
+        try {
+            context.deleteSharedPreferences(prefsName)
+        } catch (e: Exception) {
+            false
+        }
 
     private suspend fun unwrapExistingKey(
         activity: FragmentActivity,
+        wrapped: VaultKeyWrapping.WrappedVaultKey,
         userRequestedPasscodeOnly: Boolean,
     ): ByteArray {
-        val iv = Base64.decode(prefs.getString(KEY_IV, null), Base64.NO_WRAP)
-        val ciphertext = Base64.decode(prefs.getString(KEY_CIPHERTEXT, null), Base64.NO_WRAP)
-
-        val cipher = vaultKeyStore.unwrapVaultKey(activity, iv, userRequestedPasscodeOnly)
+        val cipher = vaultKeyStore.unwrapVaultKey(activity, wrapped.iv, userRequestedPasscodeOnly)
         return try {
-            VaultKeyWrapping.unwrap(cipher, VaultKeyWrapping.WrappedVaultKey(iv, ciphertext))
+            VaultKeyWrapping.unwrap(cipher, wrapped)
         } catch (e: Exception) {
             // The prompt succeeded; the unwrap did not. Only a failed authentication tag says
             // "this is not the key that wrapped this blob" — everything else is rethrown as it
@@ -190,8 +320,12 @@ class VaultKeyManager(
         vaultKeyStore.wipeVaultKey()
     }
 
-    /** Deletes the persisted wrapped key — part of erasing a vault that can no longer be opened. */
-    fun deleteWrappedKey() {
-        prefs.edit().clear().commit()
+    /**
+     * Deletes the persisted wrapped key — the first step of erasing a vault that can no longer
+     * be opened. `true` only if a fresh reading then finds, positively, no wrapped key.
+     */
+    fun deleteWrappedKey(): Boolean {
+        forgetWrappedKey()
+        return readWrappedKey() is WrappedKeyReading.Absent
     }
 }

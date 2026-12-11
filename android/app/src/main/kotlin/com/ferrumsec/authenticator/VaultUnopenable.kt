@@ -23,16 +23,22 @@ import uniffi.ferrum_ffi.FfiVaultException
  * screen tell the truth and offer the one thing that can still be done: erase and start over.
  *
  * **Being named here is what allows that erase, so the bar is deliberately high.** Each value
- * is a fact the platform or the core reported, not an inference from "it failed":
+ * is a fact the platform or the core reported, not an inference from "it failed" — and not an
+ * inference from a call that did not answer either. Which answers count as the platform
+ * reporting something is spelled out where they are read: [DeviceVaultFacts] (three-valued
+ * readings; an unknown one never yields a value from here), [KeystoreKeyReading] (what the
+ * Keystore's `null` and its exceptions mean on each Android version) and
+ * [VaultKeyManager.readWrappedKey] (what a preferences file that yields nothing means).
  */
 enum class VaultUnopenable {
     /**
-     * There is a vault on this phone but nothing that can unlock it: the Keystore key's alias
-     * does not exist, or the vault file is here without any wrapped key at all.
+     * There is a vault on this phone but nothing that can unlock it: the platform reported that
+     * the Keystore key does not exist, or the vault file is here and the wrapped key's file,
+     * positively, is not.
      */
     KEY_MISSING,
 
-    /** The Keystore key exists and the platform reports it permanently invalidated. */
+    /** The platform reports the Keystore key permanently invalidated. */
     KEY_INVALIDATED,
 
     /**
@@ -50,26 +56,14 @@ enum class VaultUnopenable {
 class VaultUnopenableException(val reason: VaultUnopenable) : Exception("The vault cannot be opened on this device.")
 
 /**
- * The classification itself, as plain functions, so the line between "permanent" and "try
- * again" can be tested without a Keystore or a prompt. Everything not named here stays "try
- * again": a cancelled prompt, a wrong finger, a lockout, a hardware error, an I/O error, a file
- * from a newer version of the app, and anything nobody anticipated. None of those may ever lead
- * to an offer to erase.
+ * What an *attempt* can prove, as plain functions, so the line between "permanent" and "try
+ * again" can be tested without a Keystore or a prompt. (What can be seen without an attempt is
+ * [DeviceVaultFacts.assessment].) Everything not named here stays "try again": a cancelled
+ * prompt, a wrong finger, a lockout, a hardware error, an I/O error, a file from a newer
+ * version of the app, and anything nobody anticipated. None of those may ever lead to an offer
+ * to erase.
  */
 object UnlockFailures {
-
-    /**
-     * What can be said without asking the user for anything, from three facts about the device.
-     * `null` means "nothing wrong that can be seen from here" — including a true first run,
-     * where there is no vault at all.
-     */
-    fun diagnose(vaultFileExists: Boolean, wrappedKeyExists: Boolean, keystoreKeyExists: Boolean): VaultUnopenable? = when {
-        // A vault file with no wrapped key: the vault key is gone, whatever the Keystore holds.
-        vaultFileExists && !wrappedKeyExists -> VaultUnopenable.KEY_MISSING
-        // A wrapped key with no Keystore key to unwrap it.
-        wrappedKeyExists && !keystoreKeyExists -> VaultUnopenable.KEY_MISSING
-        else -> null
-    }
 
     /**
      * A failure of the unwrap itself — `Cipher.doFinal` on the wrapped blob — which only runs

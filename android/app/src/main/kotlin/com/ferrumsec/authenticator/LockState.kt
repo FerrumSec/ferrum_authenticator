@@ -15,10 +15,11 @@ import java.util.UUID
  * ever set, under a navigation back stack the system restored — so a force-stopped app reopened
  * on an "unlocked" code list with no vault behind it.)
  *
- * "A vault on this phone" is read off the device — a wrapped key or a vault file exists
- * ([VaultKeyManager.hasVaultOnDevice]) — and not off the "onboarding complete" preference, which
- * says only which explanations the user has been shown. The two come apart in exactly the cases
- * that matter:
+ * "A vault on this phone" is read off the device — [VaultKeyManager.readFacts], judged by
+ * [vaultOnDevice] — and not off the "onboarding complete" preference, which says only which
+ * explanations the user has been shown. (The preference decides one thing only: which side a
+ * reading that could not be taken falls on.) The two come apart in exactly the cases that
+ * matter:
  *
  * - **The flag says done, the device is empty** (the app's preferences reached this phone
  *   without its vault). That is a first run and gets onboarding; the flag alone used to send it
@@ -30,6 +31,35 @@ import java.util.UUID
 object LockState {
     fun isLocked(vaultOnDevice: Boolean, vaultOpen: Boolean): Boolean =
         vaultOnDevice && !vaultOpen
+
+    /**
+     * Whether the Lock screen stands between the user and the app, given what a reading of the
+     * device found ([DeviceVaultAssessment]):
+     *
+     * - a first run — positively nothing here — has nothing to lock;
+     * - a vault, openable or not, is behind the Lock screen (which either prompts or explains);
+     * - a reading that could not be taken falls back on whether onboarding was ever finished.
+     *   If it was, there is a vault somewhere behind the failure, and the Lock screen is where
+     *   "try again" lives. If it was not, onboarding shows nothing that needs hiding — and its
+     *   setup step refuses to create anything until the device can be read.
+     */
+    fun vaultOnDevice(assessment: DeviceVaultAssessment, onboardingComplete: Boolean): Boolean = when (assessment) {
+        DeviceVaultAssessment.FirstRun -> false
+        DeviceVaultAssessment.Openable, is DeviceVaultAssessment.Unopenable -> true
+        DeviceVaultAssessment.Undetermined -> onboardingComplete
+    }
+
+    /**
+     * Why the vault on this phone can never be opened, or `null`: what the device itself shows,
+     * or — when every piece is there — a mismatch an authenticated attempt proved against
+     * exactly those pieces ([MismatchProof]). Never anything else, and never from a reading
+     * that could not be taken.
+     */
+    fun unopenable(assessment: DeviceVaultAssessment, mismatchProofHolds: Boolean): VaultUnopenable? = when (assessment) {
+        is DeviceVaultAssessment.Unopenable -> assessment.reason
+        DeviceVaultAssessment.Openable -> if (mismatchProofHolds) VaultUnopenable.KEY_MISMATCH else null
+        DeviceVaultAssessment.FirstRun, DeviceVaultAssessment.Undetermined -> null
+    }
 
     /**
      * Whether a held `otpauth://` link may be acted on now (FR-AC-7): only in the unlocked app

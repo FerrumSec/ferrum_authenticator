@@ -26,7 +26,13 @@ import uniffi.ferrum_ffi.validateManualEntry
  * [tag], and real [AppViewModel]s built over them.
  *
  * Nothing here ever uses `VaultPaths.vaultFile`, the app's own preference files or the
- * production Keystore aliases, so these tests are safe on a phone that holds a real vault.
+ * production Keystore aliases: what these tests read and write is theirs alone.
+ *
+ * **That is not permission to run them on a phone that holds a real vault.** Running any
+ * instrumented test means installing the test build, and Gradle's `connected…AndroidTest` task
+ * uninstalls the app from every attached device when it finishes — which deletes that phone's
+ * vault, whatever the tests themselves touched. Emulator only, pinned to its serial.
+ *
  * Call [tearDown] from the test's `@After`.
  *
  * The Keystore key a test can plant ([plantKeystoreKey]) is a real `AndroidKeyStore` AES/GCM
@@ -38,12 +44,14 @@ internal class ScratchVault(private val tag: String) {
 
     val app: Application = ApplicationProvider.getApplicationContext()
 
-    val vaultFile = File(app.cacheDir, "scratch-$tag.ferrumvault")
+    /** Its own directory, so a test can make the vault file unreachable or undeletable. */
+    val vaultDir = File(app.cacheDir, "scratch-$tag").apply { mkdirs() }
+    val vaultFile = File(vaultDir, "scratch-$tag.ferrumvault")
     val vaultKey: ByteArray = ByteArray(32).also { SecureRandom().nextBytes(it) }
     var clock = 0L
 
     private val appPrefsName = "ferrum_scratch_${tag}_app"
-    private val wrapPrefsName = "ferrum_scratch_${tag}_wrap"
+    val wrapPrefsName = "ferrum_scratch_${tag}_wrap"
     private val keystorePrefsName = "ferrum_scratch_${tag}_keystore"
     private val settingsPrefsName = "ferrum_scratch_${tag}_settings"
     val vaultKeyAlias = "ferrum_scratch_${tag}_vault_key"
@@ -63,9 +71,14 @@ internal class ScratchVault(private val tag: String) {
     fun appPrefs(): SharedPreferences = app.getSharedPreferences(appPrefsName, Context.MODE_PRIVATE)
     fun wrapPrefs(): SharedPreferences = app.getSharedPreferences(wrapPrefsName, Context.MODE_PRIVATE)
     fun settings(): SettingsRepository = SettingsRepository(app, settingsPrefsName)
-    fun keyStore(): VaultKeyStore = VaultKeyStore(app, vaultKeyAlias, detectionKeyAlias, keystorePrefsName)
+    /** [platform] replaces the Keystore calls a reading is made of — to make the Keystore fail to answer. */
+    fun keyStore(platform: KeystorePlatform? = null): VaultKeyStore =
+        VaultKeyStore(app, vaultKeyAlias, detectionKeyAlias, keystorePrefsName, platform)
     fun keyManager(keyStore: VaultKeyStore = keyStore()): VaultKeyManager =
         VaultKeyManager(app, keyStore, vaultFile, wrapPrefsName)
+
+    /** The wrapped key's preferences file, where the platform keeps it. */
+    val wrapPrefsFile: File get() = File(app.dataDir, "shared_prefs/$wrapPrefsName.xml")
 
     // --- What is "on the device" -----------------------------------------------------------------
 
@@ -134,10 +147,10 @@ internal class ScratchVault(private val tag: String) {
      * re-created without its retained ViewModel, gets. Built on the main thread, as
      * `by viewModels()` would (it registers on `ProcessLifecycleOwner`).
      */
-    fun newViewModel(): AppViewModel {
+    fun newViewModel(platform: KeystorePlatform? = null): AppViewModel {
         lateinit var viewModel: AppViewModel
         onMain {
-            val keyStore = keyStore()
+            val keyStore = keyStore(platform)
             viewModel = AppViewModel(
                 application = app,
                 vaultRepository = VaultRepository(vaultFile),
@@ -162,12 +175,23 @@ internal class ScratchVault(private val tag: String) {
     // --- Housekeeping --------------------------------------------------------------------------------
 
     private fun reset() {
+        // A test may have taken permissions away to make something unreachable.
+        vaultDir.setReadable(true)
+        vaultDir.setWritable(true)
+        vaultDir.setExecutable(true)
+        vaultDir.mkdirs()
         vaultFile.delete()
         File(vaultFile.path + ".tmp").delete()
-        listOf(appPrefsName, wrapPrefsName, keystorePrefsName, settingsPrefsName).forEach {
-            app.getSharedPreferences(it, Context.MODE_PRIVATE).edit().clear().commit()
+        listOf(wrapPrefsFile, File(wrapPrefsFile.path + ".bak")).forEach {
+            it.setReadable(true)
+            if (it.isDirectory) it.deleteRecursively()
         }
-        listOf(vaultKeyAlias, detectionKeyAlias).forEach {
+        // Deleted, not emptied: an empty preferences file is not "no wrapped key" — it is a
+        // file that should hold one and does not, which the app reads as "unknown".
+        listOf(appPrefsName, wrapPrefsName, keystorePrefsName, settingsPrefsName).forEach {
+            app.deleteSharedPreferences(it)
+        }
+        listOf(vaultKeyAlias, detectionKeyAlias, "${vaultKeyAlias}_keystore_probe").forEach {
             if (androidKeyStore.containsAlias(it)) androidKeyStore.deleteEntry(it)
         }
     }
@@ -181,8 +205,6 @@ internal class ScratchVault(private val tag: String) {
         }
         created.clear()
         reset()
-        listOf(appPrefsName, wrapPrefsName, keystorePrefsName, settingsPrefsName).forEach {
-            app.deleteSharedPreferences(it)
-        }
+        vaultDir.deleteRecursively()
     }
 }

@@ -13,7 +13,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -31,7 +30,8 @@ import uniffi.ferrum_ffi.FfiVaultException
  *
  * 1. the line between a vault that can never be opened and an unlock that merely failed
  *    ([UnlockFailures]) — drawn conservatively, because being on the "never" side is what
- *    allows an erase;
+ *    allows an erase. (What the *device* shows without an attempt, and what counts as the
+ *    platform saying it, is `DeviceVaultStateInstrumentedTest`'s subject.)
  * 2. that nothing on the unlock path creates a key, and that the app notices an unopenable
  *    vault without prompting where it can;
  * 3. the erase: what it removes, what it leaves, and that it refuses a vault that can be opened.
@@ -52,37 +52,6 @@ class VaultUnopenableInstrumentedTest {
     private fun onMain(block: () -> Unit) = scratch.onMain(block)
 
     // --- 1. The line between "never" and "try again" ------------------------------------------------
-
-    @Test
-    fun whatCanBeSeenWithoutPrompting_missingPiecesArePermanent_everythingElseIsNot() {
-        // Nothing on the phone at all: a first run, not a broken vault.
-        assertNull(UnlockFailures.diagnose(vaultFileExists = false, wrappedKeyExists = false, keystoreKeyExists = false))
-        assertNull(UnlockFailures.diagnose(vaultFileExists = false, wrappedKeyExists = false, keystoreKeyExists = true))
-
-        // A wrapped key with no Keystore key to unwrap it — with or without a vault file yet.
-        assertEquals(
-            VaultUnopenable.KEY_MISSING,
-            UnlockFailures.diagnose(vaultFileExists = true, wrappedKeyExists = true, keystoreKeyExists = false),
-        )
-        assertEquals(
-            VaultUnopenable.KEY_MISSING,
-            UnlockFailures.diagnose(vaultFileExists = false, wrappedKeyExists = true, keystoreKeyExists = false),
-        )
-
-        // A vault file with no wrapped key: the vault key is gone whatever the Keystore holds.
-        assertEquals(
-            VaultUnopenable.KEY_MISSING,
-            UnlockFailures.diagnose(vaultFileExists = true, wrappedKeyExists = false, keystoreKeyExists = true),
-        )
-        assertEquals(
-            VaultUnopenable.KEY_MISSING,
-            UnlockFailures.diagnose(vaultFileExists = true, wrappedKeyExists = false, keystoreKeyExists = false),
-        )
-
-        // All the pieces present: nothing to say without an unlock attempt.
-        assertNull(UnlockFailures.diagnose(vaultFileExists = true, wrappedKeyExists = true, keystoreKeyExists = true))
-        assertNull(UnlockFailures.diagnose(vaultFileExists = false, wrappedKeyExists = true, keystoreKeyExists = true))
-    }
 
     @Test
     fun afterAnAuthenticatedUnwrap_onlyAFailedTagIsPermanent() {
@@ -154,23 +123,6 @@ class VaultUnopenableInstrumentedTest {
         assertTrue(unwrapped.contentEquals(scratch.vaultKey))
     }
 
-    @Test
-    fun aPermanentlyInvalidatedKey_isReportedAsThat_andNoOtherFailureIs() {
-        val keyStore = scratch.keyStore()
-
-        val (cipher, fault) = keyStore.cipherOrInvalidated { throw KeyPermanentlyInvalidatedException() }
-        assertNull(cipher)
-        assertEquals(VaultUnopenable.KEY_INVALIDATED, fault)
-
-        // Deliberately not a broad catch: an unrelated Keystore failure must stay an error.
-        val unrelated = IllegalStateException("keystore unavailable")
-        val thrown = assertThrows(IllegalStateException::class.java) { keyStore.cipherOrInvalidated { throw unrelated } }
-        assertSame(unrelated, thrown)
-        assertThrows(UserNotAuthenticatedException::class.java) {
-            keyStore.cipherOrInvalidated { throw UserNotAuthenticatedException() }
-        }
-    }
-
     // --- 2. Nothing is created on the way to an unlock; the state is noticed without a prompt -------
 
     @Test
@@ -179,7 +131,10 @@ class VaultUnopenableInstrumentedTest {
         scratch.writeVaultFile()
         assertFalse(scratch.hasKeystoreKey())
 
-        assertEquals(VaultUnopenable.KEY_MISSING, scratch.keyManager().diagnose())
+        assertEquals(
+            DeviceVaultAssessment.Unopenable(VaultUnopenable.KEY_MISSING),
+            scratch.keyManager().readFacts().assessment,
+        )
 
         assertFalse(
             "looking must not make a key — a new key under the old alias is how the dead end used to be hidden",
@@ -191,11 +146,11 @@ class VaultUnopenableInstrumentedTest {
     fun theKeyStoresOwnCheck_createsNothing_either() {
         val keyStore = scratch.keyStore()
 
-        assertEquals(VaultUnopenable.KEY_MISSING, keyStore.vaultKeyFault(ByteArray(12)))
+        assertEquals(KeystoreKeyState.ABSENT, keyStore.readVaultKey(ByteArray(12)))
         assertFalse(scratch.hasKeystoreKey())
 
         scratch.plantKeystoreKey()
-        assertNull("an intact key shows no fault", scratch.keyStore().vaultKeyFault(ByteArray(12) { 3 }))
+        assertEquals("an intact key shows no fault", KeystoreKeyState.USABLE, scratch.keyStore().readVaultKey(ByteArray(12) { 3 }))
     }
 
     @Test
@@ -203,17 +158,18 @@ class VaultUnopenableInstrumentedTest {
         scratch.writeVaultFile()
         scratch.plantKeystoreKey()
 
-        assertEquals(VaultUnopenable.KEY_MISSING, scratch.keyManager().diagnose())
+        assertEquals(
+            DeviceVaultAssessment.Unopenable(VaultUnopenable.KEY_MISSING),
+            scratch.keyManager().readFacts().assessment,
+        )
     }
 
     @Test
     fun anIntactSetup_andAFirstRun_bothDiagnoseClean() {
-        assertNull("first run: nothing on the phone", scratch.keyManager().diagnose())
-        assertFalse(scratch.keyManager().hasVaultOnDevice())
+        assertEquals("first run: nothing on the phone", DeviceVaultAssessment.FirstRun, scratch.keyManager().readFacts().assessment)
 
         scratch.plantWrappedKeyUnder(scratch.plantKeystoreKey())
-        assertNull(scratch.keyManager().diagnose())
-        assertTrue(scratch.keyManager().hasVaultOnDevice())
+        assertEquals(DeviceVaultAssessment.Openable, scratch.keyManager().readFacts().assessment)
     }
 
     @Test
@@ -309,13 +265,14 @@ class VaultUnopenableInstrumentedTest {
         }
         val sessionBefore = viewModel.uiSession
 
-        var erased = false
+        var erased: AppViewModel.EraseOutcome? = null
         onMain { erased = viewModel.eraseUnopenableVault() }
 
-        assertTrue(erased)
+        assertEquals(AppViewModel.EraseOutcome.ERASED, erased)
         assertFalse("the vault file", scratch.vaultFile.exists())
         assertFalse("the core's temporary file beside it", File(scratch.vaultFile.path + ".tmp").exists())
         assertFalse("the wrapped key", scratch.keyManager().hasWrappedKey())
+        assertFalse("the wrapped key's file itself, not just its contents", scratch.wrapPrefsFile.exists())
         assertFalse("the Keystore key", scratch.hasKeystoreKey())
         assertFalse("the enrolment detector's key", scratch.hasDetectionKey())
         assertFalse("the detector's pending state", scratch.keyStore().isEnrollmentChangePending())
@@ -328,7 +285,7 @@ class VaultUnopenableInstrumentedTest {
         assertEquals(LockState.EntryScreen.ONBOARDING, viewModel.entryScreen)
         assertNull(viewModel.vaultUnopenable)
         assertNotEquals("the onboarding that follows is a new UI session", sessionBefore.id, viewModel.uiSession.id)
-        assertFalse(scratch.keyManager().hasVaultOnDevice())
+        assertEquals(DeviceVaultAssessment.FirstRun, scratch.keyManager().readFacts().assessment)
     }
 
     @Test
@@ -353,10 +310,14 @@ class VaultUnopenableInstrumentedTest {
         val viewModel = scratch.returningUserViewModel()
         assertNull(viewModel.vaultUnopenable)
 
-        var erased = true
+        var erased: AppViewModel.EraseOutcome? = null
         onMain { erased = viewModel.eraseUnopenableVault() }
 
-        assertFalse("there is no path that erases a vault an authentication could still open", erased)
+        assertEquals(
+            "there is no path that erases a vault an authentication could still open",
+            AppViewModel.EraseOutcome.NOT_CONFIRMED,
+            erased,
+        )
         assertTrue(scratch.vaultFile.exists())
         assertTrue(scratch.keyManager().hasWrappedKey())
         assertTrue(scratch.hasKeystoreKey())
@@ -370,21 +331,142 @@ class VaultUnopenableInstrumentedTest {
     @Test
     fun erasing_isRefused_whileTheVaultIsOpen() {
         val open = scratch.returningUserViewModel()
-        var erased = true
+        var erased: AppViewModel.EraseOutcome? = null
         onMain {
             open.openVault(scratch.vaultKey)
             erased = open.eraseUnopenableVault()
         }
-        assertFalse(erased)
+        assertEquals(AppViewModel.EraseOutcome.NOT_CONFIRMED, erased)
         assertTrue(open.vaultRepository.isOpen())
     }
 
     @Test
     fun erasing_isRefused_onAFirstRun_whereThereIsNothingToErase() {
         val firstRun = scratch.newViewModel()
-        var erased = true
+        var erased: AppViewModel.EraseOutcome? = null
         onMain { erased = firstRun.eraseUnopenableVault() }
-        assertFalse(erased)
+        assertEquals(AppViewModel.EraseOutcome.NOT_CONFIRMED, erased)
+    }
+
+    // --- 3b. The order of the erase, and what an interruption leaves -------------------------------
+
+    @Test
+    fun anEraseThatCannotRemoveTheVaultFile_leavesAnUnopenableVault_andCanBeRunAgain() {
+        // Every other step done, the vault file still there: the state a crash just before the
+        // last step leaves. It must read as "a vault that cannot be opened" — never as an empty
+        // phone, and never as a vault that opens.
+        val viewModel = unopenableViewModel()
+        onMain { viewModel.settingsRepository.setLastExportTimestamp(1_700_000_000L) }
+        assertTrue(scratch.vaultDir.setWritable(false)) // nothing in it can be deleted now
+
+        var outcome: AppViewModel.EraseOutcome? = null
+        try {
+            onMain { outcome = viewModel.eraseUnopenableVault() }
+        } finally {
+            scratch.vaultDir.setWritable(true)
+        }
+
+        assertEquals(AppViewModel.EraseOutcome.INCOMPLETE, outcome)
+        assertTrue("the vault file could not be removed", scratch.vaultFile.exists())
+        // ...and everything ordered before it already was:
+        assertFalse("the wrapped key went first", scratch.wrapPrefsFile.exists())
+        assertFalse(scratch.hasKeystoreKey())
+        assertFalse(scratch.hasDetectionKey())
+        assertNull("the old vault's backup date went before the vault file", scratch.settings().lastExportTimestamp)
+        assertFalse(scratch.appPrefs().getBoolean(AppViewModel.KEY_ONBOARDING_COMPLETE, false))
+
+        // What is left is still locked, still unopenable — in this process and in a new one.
+        assertTrue(viewModel.isLocked)
+        assertEquals(VaultUnopenable.KEY_MISSING, viewModel.vaultUnopenable)
+        val afterRestart = scratch.newViewModel()
+        assertTrue(afterRestart.isLocked)
+        assertEquals(VaultUnopenable.KEY_MISSING, afterRestart.vaultUnopenable)
+
+        // And the erase, run again, finishes.
+        onMain { outcome = afterRestart.eraseUnopenableVault() }
+        assertEquals(AppViewModel.EraseOutcome.ERASED, outcome)
+        assertFalse(scratch.vaultFile.exists())
+        assertFalse(afterRestart.isLocked)
+    }
+
+    @Test
+    fun anEraseThatCannotRemoveTheWrappedKey_removesNothingElse() {
+        // The wrapped key goes first, and if it will not go the erase stops there: with the
+        // vault file still in place, the phone still reads as what it was. (Removing the vault
+        // file first would leave, on an interruption, a key with nothing to open — and for a
+        // vault whose key merely did not fit, an empty vault that opens.)
+        val viewModel = unopenableViewModel()
+        onMain { viewModel.settingsRepository.setLastExportTimestamp(1_700_000_000L) }
+        val preferencesDir = scratch.wrapPrefsFile.parentFile!!
+        assertTrue(preferencesDir.setWritable(false)) // nothing in it can be deleted now
+
+        var outcome: AppViewModel.EraseOutcome? = null
+        try {
+            onMain { outcome = viewModel.eraseUnopenableVault() }
+        } finally {
+            preferencesDir.setWritable(true)
+        }
+
+        assertEquals(AppViewModel.EraseOutcome.INCOMPLETE, outcome)
+        assertTrue("the wrapped key could not be removed", scratch.keyManager().hasWrappedKey())
+        assertTrue("so the vault file was not touched", scratch.vaultFile.exists())
+        assertTrue("nor the detector key", scratch.hasDetectionKey())
+        assertEquals("nor the record of its backup", 1_700_000_000L, scratch.settings().lastExportTimestamp)
+        assertTrue(scratch.appPrefs().getBoolean(AppViewModel.KEY_ONBOARDING_COMPLETE, false))
+        assertTrue(viewModel.isLocked)
+        assertEquals(VaultUnopenable.KEY_MISSING, viewModel.vaultUnopenable)
+    }
+
+    @Test
+    fun everyStateAnInterruptedEraseCanLeave_isStillUnopenable_orACleanFirstRun() {
+        // The order: wrapped key, Keystore keys, the records about the vault, the vault file.
+        // Each prefix of it, as the next launch would find it.
+        fun freshUnopenable() {
+            scratch.setOnboardingFlag(true)
+            scratch.plantWrappedKey()
+            scratch.writeVaultFile()
+            scratch.plantKeystoreKey()
+            scratch.settings().setLastExportTimestamp(1_700_000_000L)
+        }
+        val keyStoreApi = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+        // After step 1: no wrapped key.
+        freshUnopenable()
+        assertTrue(scratch.keyManager().deleteWrappedKey())
+        assertEquals(DeviceVaultAssessment.Unopenable(VaultUnopenable.KEY_MISSING), scratch.keyManager().readFacts().assessment)
+
+        // After step 2: no Keystore key either.
+        keyStoreApi.deleteEntry(scratch.vaultKeyAlias)
+        assertEquals(DeviceVaultAssessment.Unopenable(VaultUnopenable.KEY_MISSING), scratch.keyManager().readFacts().assessment)
+
+        // After step 3: the records are gone too. Still a vault file with no key: locked, and
+        // the erase is offered again — the cleared flag does not send this to onboarding.
+        scratch.settings().clearBackupHistory()
+        scratch.setOnboardingFlag(false)
+        val beforeLastStep = scratch.newViewModel()
+        assertTrue(beforeLastStep.isLocked)
+        assertEquals(VaultUnopenable.KEY_MISSING, beforeLastStep.vaultUnopenable)
+
+        // After step 4: nothing. A first run, with nothing of the old vault's left to mislead.
+        assertTrue(VaultRepository(scratch.vaultFile).deleteVaultFile())
+        val afterLastStep = scratch.newViewModel()
+        assertFalse(afterLastStep.isLocked)
+        assertEquals(LockState.EntryScreen.ONBOARDING, afterLastStep.entryScreen)
+        assertNull(scratch.settings().lastExportTimestamp)
+    }
+
+    @Test
+    fun recordsOfAVaultThatIsNoLongerThere_areForgotten_whenTheDeviceReadsAsAFirstRun() {
+        // Whatever left them — an erase from a build that removed the vault file first, say:
+        // "onboarding complete" and a backup date, on a phone with positively no vault.
+        scratch.setOnboardingFlag(true)
+        scratch.settings().setLastExportTimestamp(1_700_000_000L)
+
+        val viewModel = scratch.newViewModel()
+
+        assertFalse(viewModel.isLocked)
+        assertFalse("a new vault's onboarding must not skip its backup step", viewModel.isOnboardingComplete())
+        assertNull("a new, empty vault must not show the old one's backup date", scratch.settings().lastExportTimestamp)
     }
 
     @Test
@@ -422,5 +504,27 @@ class VaultUnopenableInstrumentedTest {
         assertTrue("what is lost", UnopenableVaultCopy.CONFIRM_BODY.contains("every account stored in Ferrum on this phone"))
         assertTrue(UnopenableVaultCopy.CONFIRM_BODY.contains("can't be undone"))
         assertTrue("what is not", UnopenableVaultCopy.CONFIRM_BODY.contains("A backup file you exported is not touched"))
+    }
+
+    @Test
+    fun aKeyThatDoesNotFit_isNotDescribedAsAKeyThatIsGone() {
+        // The key is there and the user unlocked with it; and a damaged vault file gives the
+        // very same result. "It is no longer there" would be untrue.
+        for (reason in listOf(VaultUnopenable.KEY_MISSING, VaultUnopenable.KEY_INVALIDATED)) {
+            assertEquals(UnopenableVaultCopy.WHAT_HAPPENED, UnopenableVaultCopy.whatHappened(reason))
+            assertEquals(UnopenableVaultCopy.WHAT_NOW, UnopenableVaultCopy.whatNow(reason))
+        }
+        val mismatch = UnopenableVaultCopy.whatHappened(VaultUnopenable.KEY_MISMATCH)
+        assertEquals(
+            "You unlocked, but the key on this phone no longer opens this vault, or the vault file " +
+                "is damaged. Ferrum can't tell which from here, and trying again won't change it.",
+            mismatch,
+        )
+        assertFalse(mismatch.contains("no longer there"))
+        assertFalse(mismatch.contains("screen lock is removed"))
+        assertFalse(UnopenableVaultCopy.whatNow(VaultUnopenable.KEY_MISMATCH).contains("bring that key back"))
+        assertTrue(UnopenableVaultCopy.whatNow(VaultUnopenable.KEY_MISMATCH).contains("exported a backup file"))
+
+        assertEquals("Check again", UnopenableVaultCopy.CHECK_AGAIN_ACTION)
     }
 }

@@ -166,7 +166,11 @@ class LockStateInstrumentedTest {
         scratch.setOnboardingFlag(true)
         val viewModel = scratch.newViewModel()
 
-        assertTrue(viewModel.isOnboardingComplete())
+        assertFalse(
+            "a flag that describes a vault which is positively not here is dropped, so the " +
+                "onboarding that follows does not skip its backup step",
+            viewModel.isOnboardingComplete(),
+        )
         assertFalse("no vault on the phone: nothing to lock, whatever the flag says", viewModel.isLocked)
         assertEquals(LockState.EntryScreen.ONBOARDING, viewModel.entryScreen)
         assertNull(viewModel.vaultUnopenable)
