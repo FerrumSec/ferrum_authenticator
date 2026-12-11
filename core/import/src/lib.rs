@@ -125,6 +125,35 @@ impl ImportLimit {
     }
 }
 
+/// Parses another app's export — JSON, with every account's seed in it —
+/// into a tree that is wiped when the importer is done with it
+/// ([`vault::SecretJson`]: every string in it is overwritten when it is
+/// dropped, on success and on every error path alike). The JSON importers
+/// all read their input through this, and take what they need out of the
+/// tree by reference; none of them holds a second, plain copy of it.
+///
+/// The error is the parser's own message, as before.
+pub(crate) fn read_secret_json(text: &str) -> Result<vault::SecretJson, String> {
+    serde_json::from_str::<vault::SecretJson>(text).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    /// Compiles only while the JSON importers' one way of reading a file
+    /// gives back the tree type that is wiped when it is dropped
+    /// (`vault::SecretJson`, whose wiping is tested in `vault`).
+    #[test]
+    fn another_apps_export_is_parsed_into_a_tree_that_is_wiped_when_dropped() {
+        let tree: vault::SecretJson = super::read_secret_json(r#"{"entries":[{"secret":"JBSWY3DPEHPK3PXP"}]}"#).unwrap();
+        assert_eq!(tree.expose()["entries"][0]["secret"], "JBSWY3DPEHPK3PXP");
+        assert_eq!(format!("{tree:?}"), "SecretJson(..)");
+
+        // The parser's message, unchanged, for text that is not JSON.
+        let error = super::read_secret_json("{ not json").unwrap_err();
+        assert_eq!(error, serde_json::from_str::<serde_json::Value>("{ not json").unwrap_err().to_string());
+    }
+}
+
 /// One record (an entry, a credential, a service — whatever the source
 /// format calls it) that didn't become a [`vault::Entry`], with enough
 /// context to show *why* on an import result screen, without ever carrying

@@ -134,7 +134,7 @@ fn try_from_link(
         },
         issuer: draft.issuer,
         account,
-        secret: uri::encode_base32_secret(&draft.secret),
+        secret: uri::encode_base32_secret(draft.secret.expose()),
         algorithm: match draft.algorithm {
             uri::OtpAlgorithm::Sha1 => vault::Algorithm::Sha1,
             uri::OtpAlgorithm::Sha256 => vault::Algorithm::Sha256,
@@ -164,7 +164,7 @@ fn build_manual(
         .and_then(JsonValue::as_str)
         .ok_or_else(|| "missing \"secret\" field".to_string())?;
     let secret_bytes = uri::decode_base32_secret(secret_text).map_err(|e| format!("invalid secret: {e}"))?;
-    let secret = uri::encode_base32_secret(&secret_bytes);
+    let secret = uri::encode_base32_secret(secret_bytes.expose());
 
     let algorithm = match otp.get("algorithm").and_then(JsonValue::as_str) {
         Some(a) => algorithm_from_2fas(a)?,
@@ -261,16 +261,20 @@ fn build_entry(service_val: &JsonValue, unix_time: i64) -> Result<vault::Entry, 
 pub fn parse_twofas_export(text: &str, unix_time: i64) -> Result<TwoFasBatch, TwoFasError> {
     ImportLimit::check_size(text.len())?;
 
-    let root: JsonValue = serde_json::from_str(text).map_err(|e| TwoFasError::Malformed(e.to_string()))?;
+    // Wiped when this function returns: the tree holds every seed in the
+    // file.
+    let root = crate::read_secret_json(text).map_err(TwoFasError::Malformed)?;
+    let root = root.expose();
 
     if root.get("servicesEncrypted").is_some_and(|v| v.is_string()) {
         return Err(TwoFasError::Encrypted);
     }
 
-    let services = root
+    // Read where they are, in the tree: no second copy of the services.
+    let services: &[JsonValue] = root
         .get("services")
         .and_then(JsonValue::as_array)
-        .cloned()
+        .map(Vec::as_slice)
         .unwrap_or_default();
 
     let mut entries = Vec::new();

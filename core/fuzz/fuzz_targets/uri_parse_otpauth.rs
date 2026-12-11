@@ -25,7 +25,7 @@ fuzz_target!(|data: &[u8]| {
     // The messages name the step only, never the draft or the input (I2
     // applies to this harness too; the saved artifact reproduces it all).
     let rewritten = uri::to_otpauth_uri(&draft);
-    let Ok(reparsed) = uri::parse_otpauth(&rewritten) else {
+    let Ok(reparsed) = uri::parse_otpauth(rewritten.expose()) else {
         panic!("a link the parser accepted was written out as one it rejects");
     };
     assert!(

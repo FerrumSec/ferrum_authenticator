@@ -44,6 +44,58 @@
 //! If any step fails, nothing on disk has changed and the caller rolls its
 //! in-memory state back, so memory is never ahead of the file.
 //!
+//! # Locking
+//!
+//! [`VaultHandle::lock`] is what the shell calls the moment the app locks.
+//! It takes the open vault out of the handle and drops it: the vault key
+//! and every entry's seed are overwritten (they are held in types that wipe
+//! themselves when dropped — `crypto::VaultKey`, `crypto::SecretString`),
+//! and the handle is left with nothing in it, for good. Every later call
+//! fails with [`FfiVaultError::Locked`] before it reads or writes anything.
+//! Dropping the last reference to a handle wipes the same things, for a
+//! shell that never calls `lock`; but only `lock` works while another
+//! thread is still inside a call.
+//!
+//! The handle's mutex is what makes a lock a single point in time. What the
+//! handle holds is `Option<VaultState>` behind that mutex — `None` is
+//! "locked", there is no separate flag to get out of step with it — and:
+//!
+//! - **Every read and every change of the vault, and every write of the
+//!   file, happens with the mutex held.** A call that is in the middle of
+//!   one when `lock` is called finishes it — a half-done save cannot be
+//!   abandoned, and must not be — and `lock` returns only after it has.
+//!   That call's result stands: it happened before the lock. (Its return
+//!   value can still be on its way to the shell when `lock` returns on the
+//!   other thread; a shell that has locked discards what arrives late.)
+//! - **A call does its slow or untrusted work — deriving a key, parsing an
+//!   import — without the mutex,** so that the code list never waits on it,
+//!   and takes the mutex afterwards to touch the vault. If the handle was
+//!   locked in the meantime it finds nothing there, fails with `Locked`,
+//!   and has written and returned nothing. What it had made on its own —
+//!   an import's decrypted accounts, an export's key — is wiped as it
+//!   returns.
+//! - **Nothing puts a vault back.** The only code that writes to the
+//!   handle's state has just been handed that state by the mutex.
+//!
+//! So after `lock` returns, no call on this handle can write the vault
+//! file, and none can return anything from the vault — whether it started
+//! before the lock or after.
+//!
+//! # What is wiped, and when
+//!
+//! Besides the vault itself (above), every secret a call receives or makes
+//! is overwritten when the call returns, on success and on every error:
+//! the key bytes the shell passed to [`VaultHandle::new`], a passphrase and
+//! its normalized form, the text of a plain-text import, a link, a seed
+//! decoded to generate one code, an import's accounts before they are
+//! merged. An entry's seed is also wiped when the entry is deleted or
+//! replaced. All of it by type (`crypto::Secret`), not by remembering to.
+//!
+//! What cannot be wiped here is whatever is *returned* to the shell — a
+//! code, a link for a QR code, a plain-text export, a draft's secret — and
+//! the copies the generated binding code makes of arguments and results on
+//! the way through. Those are listed in `core/README.md`.
+//!
 //! # Doc comments on exported items are part of the FFI checksum
 //!
 //! A doc comment (`///`) on a `#[uniffi::export]` function, method or
@@ -55,20 +107,20 @@
 //! therefore an interface change like any other: `core/generate-bindings.sh`
 //! has to be run and both bindings recommitted in the same change.
 //!
-//! Where a fix changed what an exported item does without changing its
-//! signature, and the bindings were deliberately not regenerated, the new
-//! behaviour is described in an ordinary `//` comment at the top of the
-//! function body, and the doc comment was left byte for byte as it was
-//! ([`VaultHandle::new`], [`VaultHandle::import_ferrumvault`],
-//! [`VaultHandle::import_plain_otpauth_list`], and
-//! `crate::validate_manual_entry`). Fold those notes into the doc comments
-//! the next time the bindings are regenerated for any reason.
+//! No doc comment in this crate is currently being held back for that
+//! reason: the ones that were (on [`VaultHandle::new`],
+//! [`VaultHandle::delete_entry`], [`VaultHandle::export_to_passphrase`],
+//! [`VaultHandle::import_ferrumvault`],
+//! [`VaultHandle::import_plain_otpauth_list`], `crate::validate_manual_entry`
+//! and `crate::passphrase_strength`) were brought up to date in the change
+//! that added [`VaultHandle::lock`], which changed the interface anyway.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crypto::{SecretBytes, SecretString};
 use uuid::Uuid;
 
 use crate::codegen::{compute_code, FfiCode, FfiOtpError};
@@ -147,6 +199,13 @@ pub enum FfiVaultError {
     ProtonUnsupportedVersion(u64),
     #[error("this Proton Authenticator export is password-protected — use its own export-without-password option")]
     ProtonPasswordProtected,
+    /// The handle was locked ([`VaultHandle::lock`]) — before this call was
+    /// made, or while it was running. The call read nothing from the vault,
+    /// changed nothing and wrote nothing; whatever it was asked to do did
+    /// not happen. The handle stays locked: to go on, the shell opens a new
+    /// one once the user has unlocked the app again.
+    #[error("the vault is locked")]
+    Locked,
 }
 
 impl From<import::GoogleMigrationError> for FfiVaultError {
@@ -233,10 +292,14 @@ impl From<FfiOtpError> for FfiVaultError {
     }
 }
 
-/// `crypto::VaultKey` is `ZeroizeOnDrop`, and the rest of this state is
-/// exactly what `vault::seal_vault`/`vault::open_vault` already need —
-/// nothing here is a new place for a secret to sit around unwiped beyond
-/// what those two crates already guard (see this module's doc comment).
+/// An open vault: what a [`VaultHandle`] holds until it is locked.
+///
+/// **Dropping this wipes it.** `vault_key` is a `crypto::VaultKey` and
+/// every entry's `secret` in `contents` is a `crypto::SecretString`; both
+/// overwrite themselves when dropped. That is all [`VaultHandle::lock`]
+/// relies on, and all dropping the handle relies on. (What is not wiped:
+/// the entries' names and notes, and fields this version does not
+/// understand — see `vault`'s module documentation.)
 ///
 /// `contents` is everything the vault file held when it was opened, as
 /// changed since: the live entries, the markers of deleted ones, and —
@@ -247,6 +310,38 @@ struct VaultState {
     path: PathBuf,
     vault_key: crypto::VaultKey,
     contents: vault::VaultContents,
+    /// Test builds only: lets a test see that this state has been dropped
+    /// (and with it, wiped) without looking at freed memory — the test
+    /// keeps a `Weak` to this, which dies with the state.
+    #[cfg(test)]
+    alive: std::sync::Arc<()>,
+}
+
+/// Points in an operation at which a test can make something else happen —
+/// above all, lock the handle — so that "the lock landed exactly here" is a
+/// line in a test and not a race between threads. Outside test builds
+/// [`checkpoint`] compiles to nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Checkpoint {
+    /// An import has read its input — parsed it, and for a `.ferrumvault`
+    /// file derived the key and decrypted it — and is about to take the
+    /// handle's mutex to merge it. The mutex is not held.
+    ImportRead,
+    /// An export has derived its key and is about to take the handle's
+    /// mutex to seal the vault under it. The mutex is not held.
+    ExportKeyDerived,
+    /// A save has sealed and verified the new file and is about to replace
+    /// the old one with it. The handle's mutex is held.
+    ReplacingFile,
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn checkpoint(_: Checkpoint) {}
+
+#[cfg(test)]
+fn checkpoint(point: Checkpoint) {
+    tests::checkpoint_reached(point);
 }
 
 fn now_unix() -> i64 {
@@ -356,6 +451,7 @@ fn sync_parent_dir(path: &Path) {
 /// The error carries only the OS's own description of the failure (never
 /// a path or any file contents).
 fn write_file_atomically(path: &Path, bytes: &[u8]) -> Result<(), FfiVaultError> {
+    checkpoint(Checkpoint::ReplacingFile);
     let _guard = FILE_REPLACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
     let temp_path = temp_path_for(path);
@@ -417,7 +513,7 @@ fn entry_to_uri_draft(e: &vault::Entry) -> uri::EntryDraft {
         },
         issuer: e.issuer.clone(),
         account: e.account.clone(),
-        secret: uri::decode_base32_secret(&e.secret).unwrap_or_default(),
+        secret: uri::decode_base32_secret(e.secret.expose()).unwrap_or_default(),
         algorithm: match e.algorithm {
             vault::Algorithm::Sha1 => uri::OtpAlgorithm::Sha1,
             vault::Algorithm::Sha256 => uri::OtpAlgorithm::Sha256,
@@ -440,8 +536,14 @@ fn entry_to_uri_draft(e: &vault::Entry) -> uri::EntryDraft {
 /// imported file's tombstones delete nothing here and are not kept, and
 /// its unknown fields above the entries are not this vault's to adopt. An
 /// entry that was deleted here and is in the imported file comes back.
+///
+/// `state` can only have come out of the handle's mutex, which the caller
+/// is therefore still holding: the merge, the write and the commit are one
+/// step as far as [`VaultHandle::lock`] is concerned. The vault as it was
+/// before the merge — entries an import replaced included — is dropped, and
+/// so wiped, by the assignment.
 fn merge_and_persist(
-    state: &mut std::sync::MutexGuard<'_, VaultState>,
+    state: &mut VaultState,
     incoming: &[vault::Entry],
 ) -> Result<vault::MergeReport, FfiVaultError> {
     let (merged, report) = vault::merge_entries(&state.contents, incoming, now_unix());
@@ -451,19 +553,58 @@ fn merge_and_persist(
 }
 
 /// A UniFFI object: the shell holds one `Arc<VaultHandle>` per unlocked
-/// session. Interior mutability (`Mutex`) is needed because UniFFI calls
-/// exported object methods on a shared reference.
+/// session, and calls [`VaultHandle::lock`] on it when the session ends.
+/// Interior mutability (`Mutex`) is needed because UniFFI calls exported
+/// object methods on a shared reference.
+///
+/// What is behind the mutex is the open vault, or — once the handle has
+/// been locked — `None`. See "Locking" in this module's documentation.
 #[derive(uniffi::Object)]
 pub struct VaultHandle {
-    inner: Mutex<VaultState>,
+    inner: Mutex<Option<VaultState>>,
+}
+
+/// The open vault behind a handle's mutex, or [`FfiVaultError::Locked`] if
+/// the handle has been locked. The only way any code in this module gets at
+/// a [`VaultState`]: what it returns borrows the guard, so the vault cannot
+/// be used after the mutex is let go.
+fn unlocked<'guard>(
+    guard: &'guard mut MutexGuard<'_, Option<VaultState>>,
+) -> Result<&'guard mut VaultState, FfiVaultError> {
+    guard.as_mut().ok_or(FfiVaultError::Locked)
 }
 
 impl VaultHandle {
-    fn lock(&self) -> std::sync::MutexGuard<'_, VaultState> {
+    fn guard(&self) -> MutexGuard<'_, Option<VaultState>> {
         // Recover from a poisoned mutex rather than panicking across the
         // FFI boundary a second time over: a panic inside one call must
-        // not permanently brick every later call to the same handle.
+        // not permanently brick every later call to the same handle — and
+        // must never stop `lock` from wiping it.
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Fails with [`FfiVaultError::Locked`] if the handle is locked now.
+    ///
+    /// The first thing an operation does when its slow or untrusted work
+    /// comes *before* it takes the mutex to touch the vault (every import,
+    /// and the export), so that a call on a locked handle does none of that
+    /// work — no parsing, no key derivation. It decides nothing about the
+    /// rest of the call: the handle can be locked a moment later, and the
+    /// operation finds that out when it takes the mutex for real.
+    fn ensure_unlocked(&self) -> Result<(), FfiVaultError> {
+        unlocked(&mut self.guard()).map(|_| ())
+    }
+
+    /// The second half of every import: takes the mutex and merges
+    /// `incoming` — which the caller read from the imported file without
+    /// holding it — into the vault. If the handle was locked while the
+    /// caller was reading, this is where the import ends: `Locked`, with
+    /// nothing merged and nothing written.
+    fn merge_import(&self, incoming: &[vault::Entry]) -> Result<vault::MergeReport, FfiVaultError> {
+        checkpoint(Checkpoint::ImportRead);
+        let mut guard = self.guard();
+        let state = unlocked(&mut guard)?;
+        merge_and_persist(state, incoming)
     }
 }
 
@@ -473,30 +614,36 @@ impl VaultHandle {
     /// bytes), or — if no file exists there yet — starts a fresh, empty
     /// in-memory vault with a freshly generated `vault_id` (first run).
     /// Nothing is written to disk until the first [`Self::add_entry`].
+    ///
+    /// "No file exists there yet" means exactly that: reading the path
+    /// failed with "not found". Any other failure to read it — the
+    /// directory cannot be searched, the path runs through something that
+    /// is not a directory, an I/O error — is [`FfiVaultError::Io`], and no
+    /// handle is returned. It is never taken for a first run: a handle that
+    /// believed the vault was empty would, on its first save, replace the
+    /// real file with that empty vault, and there is no other copy.
+    ///
+    /// The handle holds the key and the vault's seeds in memory until
+    /// [`Self::lock`] is called on it or its last reference is dropped;
+    /// call `lock` when the app locks. The core's own copy of the
+    /// `vault_key` bytes passed here is overwritten before this returns
+    /// (the copy the binding layer made to pass them is not the core's to
+    /// wipe — keep the shell's own copy short-lived and wipe it too).
     #[uniffi::constructor]
     pub fn new(path: String, vault_key: Vec<u8>) -> Result<std::sync::Arc<Self>, FfiVaultError> {
-        // (The doc comment above is unchanged on purpose — see "Doc
-        // comments on exported items are part of the FFI checksum" at the
-        // top of this module.)
-        //
-        // "No file exists there yet" means exactly that: reading the path
-        // failed with "not found". Any other failure to read it — the
-        // directory cannot be searched, the path runs through something
-        // that is not a directory, an I/O error — is `FfiVaultError::Io`,
-        // and no handle is returned. It must never be taken for a first
-        // run: a handle that believed the vault was empty would, on its
-        // first save, replace the real file with that empty vault
-        // (atomically, and verified), and there is no other copy.
-        let key_len = vault_key.len() as u64;
-        let key_bytes: [u8; crypto::KEY_LEN] = vault_key
-            .try_into()
-            .map_err(|_| FfiVaultError::InvalidKeyLength(key_len))?;
-        let vault_key = crypto::VaultKey::from_bytes(key_bytes);
+        // The bytes as the shell passed them: wiped when this function
+        // returns, whichever way. The key is copied out of them straight
+        // into a `VaultKey` — which wipes itself — with no array in
+        // between.
+        let key_bytes = SecretBytes::new(vault_key);
+        let vault_key = crypto::VaultKey::from_slice(key_bytes.expose())
+            .ok_or(FfiVaultError::InvalidKeyLength(key_bytes.expose().len() as u64))?;
         let path_buf = PathBuf::from(&path);
 
         // Read first and classify the failure, rather than asking whether
         // the file exists: `Path::exists()` answers "no" for *every* error,
         // not only for a missing file.
+        //
         // Everything the file holds is kept from here until it is saved
         // again — not only the entries. That includes what this version
         // does not understand (`vault::Carried`): a later version's
@@ -517,22 +664,73 @@ impl VaultHandle {
         contents.purge_expired_tombstones(now_unix());
 
         Ok(std::sync::Arc::new(Self {
-            inner: Mutex::new(VaultState { path: path_buf, vault_key, contents }),
+            inner: Mutex::new(Some(VaultState {
+                path: path_buf,
+                vault_key,
+                contents,
+                #[cfg(test)]
+                alive: std::sync::Arc::new(()),
+            })),
         }))
+    }
+
+    /// Locks this handle, for good: wipes the vault key and every seed it
+    /// holds, and leaves it unusable. **Call this the moment the app
+    /// locks** — do not rely on dropping the handle, which wipes nothing
+    /// for as long as any call on it is still running on another thread.
+    ///
+    /// When this returns:
+    ///
+    /// - the vault key and every entry's secret held by this handle have
+    ///   been overwritten in memory;
+    /// - every later call on this handle fails with
+    ///   [`FfiVaultError::Locked`], having read nothing and written
+    ///   nothing. There is no unlocking it: after the user unlocks the app
+    ///   again, open a new handle ([`Self::new`]) with the key from the
+    ///   platform key store;
+    /// - no call on this handle will write the vault file again — including
+    ///   one that was already running on another thread. Such a call ends
+    ///   in one of two ways. If it was in the middle of reading, changing
+    ///   or saving the vault, it finishes first and this method waits for
+    ///   it (a save is never abandoned half-way); its result stands, and
+    ///   may reach the shell a moment after this method has returned on
+    ///   the other thread. If it had not got that far — an import still
+    ///   deriving its key or parsing its file, an export still deriving
+    ///   its key — it fails with [`FfiVaultError::Locked`] and nothing of
+    ///   it is written or returned.
+    ///
+    /// Never fails. Blocks only while another call is touching the vault,
+    /// until that call lets go — normally the time of one save; at the very
+    /// most, the merge and save of a large import. Calling it again, on
+    /// this thread or another, does nothing.
+    ///
+    /// What this cannot reach is anything the shell was given: a code, an
+    /// `otpauth://` link, an export — including the result of a call that
+    /// was finishing as the lock arrived. Those are the shell's to clear,
+    /// and to discard if they arrive after it has locked.
+    pub fn lock(&self) {
+        // Taken out under the mutex — from this instant the handle is
+        // locked for every other thread — and dropped, which is what wipes
+        // it (see `VaultState`), before the mutex is let go: a second
+        // `lock` racing this one does not return until the wipe is done
+        // either.
+        let mut guard = self.guard();
+        drop(guard.take());
     }
 
     /// Assigns `id`/`created_at`/`updated_at`, appends `draft` as a new
     /// entry, reseals, and rewrites the file (FR-AC-5: nothing is written
     /// until this is called, i.e. until the user confirms).
     pub fn add_entry(&self, draft: FfiEntryDraft) -> Result<FfiEntry, FfiVaultError> {
-        let mut state = self.lock();
+        // The draft's secret goes into the wiping type before anything can
+        // fail: from here it is either in the vault or overwritten.
         let now = now_unix();
         let entry = vault::Entry {
             id: Uuid::new_v4(),
             entry_type: draft.otp_type.into(),
             issuer: draft.issuer,
             account: draft.account,
-            secret: draft.secret_base32,
+            secret: SecretString::new(draft.secret_base32),
             algorithm: draft.algorithm.into(),
             digits: draft.digits,
             period: draft.period_secs,
@@ -544,14 +742,20 @@ impl VaultHandle {
             updated_at: now,
             ext: Default::default(),
         };
+        let added = FfiEntry::from(&entry);
 
-        state.contents.entries.push(entry.clone());
-        if let Err(e) = persist(&state) {
-            // Don't leave the in-memory list ahead of what's on disk.
+        let mut guard = self.guard();
+        let state = unlocked(&mut guard)?;
+
+        // Moved in, not copied: the vault's is the only copy of the secret.
+        state.contents.entries.push(entry);
+        if let Err(e) = persist(state) {
+            // Don't leave the in-memory list ahead of what's on disk. (The
+            // entry that comes off is dropped, and its secret wiped.)
             state.contents.entries.pop();
             return Err(e);
         }
-        Ok(FfiEntry::from(&entry))
+        Ok(added)
     }
 
     /// Every live (non-tombstoned) entry, for the Code list screen
@@ -564,8 +768,13 @@ impl VaultHandle {
     /// rather than re-sorting it, so both platforms show the same order for
     /// the same vault. [`Self::set_favorite`] and [`Self::reorder`] are how
     /// a shell changes what this produces.
-    pub fn list_entries(&self) -> Vec<FfiEntry> {
-        let state = self.lock();
+    ///
+    /// Fails with [`FfiVaultError::Locked`] — and only with that — once the
+    /// handle has been locked: a locked vault has no list, which is not the
+    /// same as an empty one.
+    pub fn list_entries(&self) -> Result<Vec<FfiEntry>, FfiVaultError> {
+        let mut guard = self.guard();
+        let state = unlocked(&mut guard)?;
         let mut entries: Vec<&vault::Entry> = state
             .contents
             .entries
@@ -579,7 +788,7 @@ impl VaultHandle {
                 .then(a.sort.cmp(&b.sort))
                 .then(a.created_at.cmp(&b.created_at))
         });
-        entries.into_iter().map(FfiEntry::from).collect()
+        Ok(entries.into_iter().map(FfiEntry::from).collect())
     }
 
     /// Updates `issuer`/`account`/`note` on an existing entry and bumps
@@ -598,7 +807,8 @@ impl VaultHandle {
         account: String,
         note: Option<String>,
     ) -> Result<FfiEntry, FfiVaultError> {
-        let mut state = self.lock();
+        let mut guard = self.guard();
+        let state = unlocked(&mut guard)?;
         let uuid = Uuid::parse_str(&id).map_err(|_| FfiVaultError::EntryNotFound)?;
         let idx = state
             .contents
@@ -613,7 +823,7 @@ impl VaultHandle {
         state.contents.entries[idx].note = note;
         state.contents.entries[idx].updated_at = now_unix();
 
-        if let Err(e) = persist(&state) {
+        if let Err(e) = persist(state) {
             // Don't leave the in-memory entry ahead of what's on disk.
             state.contents.entries[idx] = previous;
             return Err(e);
@@ -625,7 +835,8 @@ impl VaultHandle {
     /// (FR-OR-2). See [`Self::list_entries`] for how `favorite` affects
     /// display order.
     pub fn set_favorite(&self, id: String, favorite: bool) -> Result<FfiEntry, FfiVaultError> {
-        let mut state = self.lock();
+        let mut guard = self.guard();
+        let state = unlocked(&mut guard)?;
         let uuid = Uuid::parse_str(&id).map_err(|_| FfiVaultError::EntryNotFound)?;
         let idx = state
             .contents
@@ -638,7 +849,7 @@ impl VaultHandle {
         state.contents.entries[idx].favorite = favorite;
         state.contents.entries[idx].updated_at = now_unix();
 
-        if let Err(e) = persist(&state) {
+        if let Err(e) = persist(state) {
             state.contents.entries[idx] = previous;
             return Err(e);
         }
@@ -659,7 +870,8 @@ impl VaultHandle {
     /// validate-before-mutate discipline every other mutating method here
     /// follows.
     pub fn reorder(&self, ordered_ids: Vec<String>) -> Result<(), FfiVaultError> {
-        let mut state = self.lock();
+        let mut guard = self.guard();
+        let state = unlocked(&mut guard)?;
 
         let mut uuids = Vec::with_capacity(ordered_ids.len());
         for id in &ordered_ids {
@@ -679,41 +891,31 @@ impl VaultHandle {
             }
         }
 
-        if let Err(e) = persist(&state) {
+        if let Err(e) = persist(state) {
             state.contents.entries = previous;
             return Err(e);
         }
         Ok(())
     }
 
-    /// Tombstones an entry (FR-OR-4): sets `deleted_at` rather than
-    /// physically removing the record, matching `FORMAT.md`'s
-    /// tombstone-based deletion/merge semantics (kept so a future sync
-    /// phase, or a `.ferrumvault` re-import, can reconcile the delete
-    /// instead of silently resurrecting the entry). After this call
-    /// succeeds, [`Self::list_entries`] never returns this entry again,
-    /// although the tombstone itself survives a reopen-from-disk and an
-    /// export/import round trip, exactly like any other entry field.
+    /// Deletes an entry (FR-OR-4). The entry is removed, and what takes its
+    /// place is a tombstone: its id and the time it was deleted, nothing
+    /// else (`FORMAT.md` §3a). Its secret, issuer, account, note and
+    /// parameters are kept nowhere — not in this handle, where the secret
+    /// is overwritten as the entry is dropped, and not in the vault file
+    /// this call writes before it returns.
+    ///
+    /// After this call succeeds, [`Self::list_entries`] never returns the
+    /// entry again. The tombstone stays in the on-device file for 90 days,
+    /// so that a later sync can tell "deleted here" from "never seen here";
+    /// it is not written into an export, and importing a backup that still
+    /// holds the entry brings the entry back.
+    ///
+    /// If the save fails, nothing was deleted: the entry is still in the
+    /// file and still in the list.
     pub fn delete_entry(&self, id: String) -> Result<(), FfiVaultError> {
-        // (The doc comment above is unchanged on purpose — see "Doc
-        // comments on exported items are part of the FFI checksum" at the
-        // top of this module. It describes how deleting worked until
-        // 2026-12-11; this is how it works now.)
-        //
-        // The entry is *removed*, and what takes its place is a
-        // `vault::Tombstone`: its id and the time, nothing else
-        // (`FORMAT.md` §3a). The secret, issuer, account, note, parameters
-        // and any unknown fields the entry carried are not kept anywhere —
-        // not in this handle's state and not in the file the save below
-        // writes. (As everywhere in this crate, the freed strings are not
-        // overwritten in memory, and the file system is not asked to scrub
-        // the old file's blocks.)
-        //
-        // The marker stays in the on-device file for 90 days (see `new`).
-        // It is not written into an export, and importing a backup that
-        // still has the entry brings the entry back
-        // (`vault::merge_entries`).
-        let mut state = self.lock();
+        let mut guard = self.guard();
+        let state = unlocked(&mut guard)?;
         let uuid = Uuid::parse_str(&id).map_err(|_| FfiVaultError::EntryNotFound)?;
         let idx = state
             .contents
@@ -725,13 +927,18 @@ impl VaultHandle {
         let removed = state.contents.entries.remove(idx);
         state.contents.tombstones.push(vault::Tombstone { id: uuid, deleted_at: now_unix() });
 
-        if let Err(e) = persist(&state) {
+        if let Err(e) = persist(state) {
             // Nothing was written: the entry is still in the file, so it
             // goes back where it was here too.
             state.contents.tombstones.pop();
             state.contents.entries.insert(idx, removed);
             return Err(e);
         }
+        // Saved. `removed` — the whole entry — is dropped here, and its
+        // secret overwritten with it (`vault::Entry::secret` is a
+        // `SecretString`). The file system is not asked to scrub the old
+        // file's blocks; that is outside what this crate can do.
+        drop(removed);
         Ok(())
     }
 
@@ -750,7 +957,8 @@ impl VaultHandle {
     /// re-authentication first — FR-OR-5's "re-authenticated" requirement
     /// is enforced by the shell, before it calls this, not by this crate.
     pub fn entry_otpauth_uri(&self, id: String) -> Result<String, FfiVaultError> {
-        let state = self.lock();
+        let mut guard = self.guard();
+        let state = unlocked(&mut guard)?;
         let uuid = Uuid::parse_str(&id).map_err(|_| FfiVaultError::EntryNotFound)?;
         let entry = state
             .contents
@@ -758,7 +966,10 @@ impl VaultHandle {
             .iter()
             .find(|e| e.id == uuid)
             .ok_or(FfiVaultError::EntryNotFound)?;
-        Ok(uri::to_otpauth_uri(&entry_to_uri_draft(entry)))
+        // Handed to the shell, which asked for it: from here on it is the
+        // shell's to clear. (The draft it is written from — the seed as
+        // bytes — is wiped as this returns.)
+        Ok(uri::to_otpauth_uri(&entry_to_uri_draft(entry)).release())
     }
 
     /// Checks whether `draft` — a not-yet-saved entry fresh out of
@@ -772,17 +983,28 @@ impl VaultHandle {
     /// the matched *existing* entry's non-secret fields — [`FfiEntry`] has
     /// no `secret` field at all — ever cross back out. The shell never sees
     /// any existing entry's secret through this call, even on a match.
-    pub fn find_duplicate(&self, draft: FfiEntryDraft) -> Option<FfiEntry> {
-        let state = self.lock();
-        vault::find_duplicate(&state.contents.entries, &draft.secret_base32, draft.issuer.as_deref(), &draft.account)
-            .map(FfiEntry::from)
+    ///
+    /// Fails with [`FfiVaultError::Locked`] — and only with that — once the
+    /// handle has been locked: "no duplicate" would be a claim about a
+    /// vault this handle no longer holds.
+    pub fn find_duplicate(&self, draft: FfiEntryDraft) -> Result<Option<FfiEntry>, FfiVaultError> {
+        // The core's copy of the draft's secret: wiped when this returns.
+        let secret = SecretString::new(draft.secret_base32);
+
+        let mut guard = self.guard();
+        let state = unlocked(&mut guard)?;
+        Ok(
+            vault::find_duplicate(&state.contents.entries, secret.expose(), draft.issuer.as_deref(), &draft.account)
+                .map(FfiEntry::from),
+        )
     }
 
     /// Generates the current code for the entry with id `entry_id`, using
     /// the system time (`ffi`'s job to read, per `otp`'s "never read the
     /// clock" design — see `codegen` module docs).
     pub fn current_code(&self, entry_id: String) -> Result<FfiCode, FfiVaultError> {
-        let state = self.lock();
+        let mut guard = self.guard();
+        let state = unlocked(&mut guard)?;
         let id = Uuid::parse_str(&entry_id).map_err(|_| FfiVaultError::EntryNotFound)?;
         let entry = state
             .contents
@@ -798,7 +1020,7 @@ impl VaultHandle {
 
         let code = compute_code(
             entry.entry_type.into(),
-            &entry.secret,
+            entry.secret.expose(),
             entry.algorithm.into(),
             entry.digits,
             entry.period,
@@ -820,7 +1042,8 @@ impl VaultHandle {
     /// rather than silently returning a counter-advanced code the shell
     /// never asked to commit.
     pub fn next_code(&self, entry_id: String) -> Result<FfiCode, FfiVaultError> {
-        let state = self.lock();
+        let mut guard = self.guard();
+        let state = unlocked(&mut guard)?;
         let id = Uuid::parse_str(&entry_id).map_err(|_| FfiVaultError::EntryNotFound)?;
         let entry = state
             .contents
@@ -841,7 +1064,7 @@ impl VaultHandle {
 
         let code = compute_code(
             entry.entry_type.into(),
-            &entry.secret,
+            entry.secret.expose(),
             entry.algorithm.into(),
             entry.digits,
             entry.period,
@@ -874,7 +1097,8 @@ impl VaultHandle {
     /// the in-memory counter is rolled back to its previous value so it is
     /// never left ahead of what's actually on disk.
     pub fn generate_hotp_code(&self, entry_id: String) -> Result<FfiCode, FfiVaultError> {
-        let mut state = self.lock();
+        let mut guard = self.guard();
+        let state = unlocked(&mut guard)?;
         let id = Uuid::parse_str(&entry_id).map_err(|_| FfiVaultError::EntryNotFound)?;
         let idx = state
             .contents
@@ -888,17 +1112,18 @@ impl VaultHandle {
         }
 
         let previous = state.contents.entries[idx].clone();
-        let secret_bytes = uri::decode_base32_secret(&state.contents.entries[idx].secret)
+        // The seed as bytes, for this one code: wiped when this returns.
+        let secret_bytes = uri::decode_base32_secret(state.contents.entries[idx].secret.expose())
             .map_err(FfiOtpError::from)?;
         let counter = state.contents.entries[idx].counter.unwrap_or(0);
         let algo: otp::Algorithm = FfiAlgorithm::from(state.contents.entries[idx].algorithm).into();
-        let result = otp::next_hotp(&secret_bytes, counter, state.contents.entries[idx].digits, algo)
+        let result = otp::next_hotp(secret_bytes.expose(), counter, state.contents.entries[idx].digits, algo)
             .map_err(FfiOtpError::from)?;
 
         state.contents.entries[idx].counter = Some(result.next_counter);
         state.contents.entries[idx].updated_at = now_unix();
 
-        if let Err(e) = persist(&state) {
+        if let Err(e) = persist(state) {
             // Don't leave the in-memory counter ahead of what's on disk.
             state.contents.entries[idx] = previous;
             return Err(e);
@@ -919,55 +1144,70 @@ impl VaultHandle {
     ///
     /// Rejects a passphrase shorter than [`MIN_EXPORT_PASSPHRASE_LEN`]
     /// characters with [`FfiVaultError::PassphraseTooShort`] (a specific
-    /// reason, not a generic one) before doing any key derivation. The
-    /// shell is expected to have already shown [`crate::passphrase_strength`]
-    /// and asked the user to enter the passphrase twice — neither of those
-    /// is this method's job.
+    /// reason, not a generic one) before doing any key derivation. What is
+    /// counted is what the key is derived from: the passphrase in Unicode
+    /// NFC (`FORMAT.md` §4a), in code points — so the same visible
+    /// passphrase passes or fails, and reports the same `got`, however its
+    /// accented characters reached the app, and [`crate::passphrase_strength`]
+    /// agrees. The shell is expected to have already shown that strength
+    /// and asked the user to enter the passphrase twice — neither is this
+    /// method's job.
+    ///
+    /// The file is sealed under a key generated for this one export; the
+    /// device's vault key is not in it in any form. It holds the live
+    /// entries (no tombstones). A vault this version's own import would
+    /// refuse — more than 5,000 accounts, or a file over 8 MiB — is not
+    /// exported: [`FfiVaultError::Malformed`] with a fixed text.
+    ///
+    /// Slow (one Argon2id derivation, about a second): call it off the main
+    /// thread. The vault is not held while the key is derived, so codes
+    /// keep working; if the handle is locked meanwhile, the export fails
+    /// with [`FfiVaultError::Locked`] and returns no file. The core's copy
+    /// of `passphrase` is overwritten before this returns.
     pub fn export_to_passphrase(&self, passphrase: String) -> Result<Vec<u8>, FfiVaultError> {
-        // (The doc comment above is unchanged on purpose — see "Doc
-        // comments on exported items are part of the FFI checksum" at the
-        // top of this module.)
-        //
-        // What is counted is what is derived from: the passphrase in
-        // Unicode NFC (`crypto::normalize_passphrase`, `FORMAT.md` §4a), in
-        // code points. So the same visible passphrase passes or fails this
-        // check — and reports the same `got` — however its accented
-        // characters reached the app, and `passphrase_strength` agrees
-        // with it.
-        let got = crypto::normalize_passphrase(&passphrase).chars().count();
+        // Wiped when this function returns, whichever way.
+        let passphrase = SecretString::new(passphrase);
+        self.ensure_unlocked()?;
+
+        let got = crypto::normalize_passphrase(passphrase.expose()).expose().chars().count();
         if got < MIN_EXPORT_PASSPHRASE_LEN {
             return Err(FfiVaultError::PassphraseTooShort {
                 min: MIN_EXPORT_PASSPHRASE_LEN as u32,
                 got: got as u32,
             });
         }
-        // Take a snapshot of what is being exported and let go of the lock
-        // *before* the slow part: sealing an export runs Argon2id (64 MiB,
-        // several hundred milliseconds or more), and holding the handle's
-        // mutex across it would stall every `current_code` call — the whole
-        // code list — for that long.
-        let contents = {
-            let state = self.lock();
-            state.contents.clone()
-        };
 
-        // Note what is *not* read from the state above: the vault key. An
-        // export is sealed under a fresh random key that
-        // `vault::seal_vault_for_export` generates for this one file and
-        // wipes afterwards; the export's passphrase slot wraps that key.
-        // The device's hardware-protected vault key never leaves
-        // `VaultState` — it is not written into an export in any form, so
-        // no export passphrase, however weak, can ever expose it, and no
-        // two exports share a key (`FORMAT.md` §5 and §10, 2026-12-11).
+        // Refuse what cannot be exported before spending a second on a key
+        // for it.
+        unlocked(&mut self.guard())?.contents.check_exportable()?;
+
+        // The slow part, with the mutex let go — holding it across Argon2id
+        // (64 MiB, several hundred milliseconds or more) would stall every
+        // `current_code` call, the whole code list, for that long — and
+        // with nothing of the vault in hand: no copy of the entries is
+        // taken to work on. Only a key is made here.
         //
-        // Of the snapshot, an export takes the live entries and the
-        // payload-level fields this version does not understand. It leaves
-        // out the tombstones, the device file's slots and its unknown
-        // top-level fields, and it refuses — with `Malformed` and a fixed
-        // text — to write a file this version's own import would refuse
-        // (more than 5,000 accounts, or more than 8 MiB): see
+        // Note which key: a fresh random one, generated for this one file
+        // and wiped when `export_key` is dropped. The device's
+        // hardware-protected vault key never leaves `VaultState` — it is
+        // not written into an export in any form, so no export passphrase,
+        // however weak, can ever expose it, and no two exports share a key
+        // (`FORMAT.md` §5 and §10, 2026-12-11).
+        let export_key = vault::ExportKey::derive(passphrase.expose())?;
+
+        // Now the vault, under the mutex, for as long as it takes to
+        // serialize and encrypt it. If the handle was locked while the key
+        // was being derived there is no vault here any more: `Locked`, and
+        // no file.
+        checkpoint(Checkpoint::ExportKeyDerived);
+        let mut guard = self.guard();
+        let state = unlocked(&mut guard)?;
+
+        // An export takes the live entries and the payload-level fields
+        // this version does not understand. It leaves out the tombstones,
+        // the device file's slots and its unknown top-level fields — see
         // `vault::seal_vault_for_export`.
-        let bytes = vault::seal_vault_for_export(&contents, &passphrase)?;
+        let bytes = export_key.seal(&state.contents)?;
         Ok(bytes)
     }
 
@@ -977,31 +1217,38 @@ impl VaultHandle {
     /// came from another Ferrum vault, so their ids are meaningful and are
     /// *not* replaced, unlike the third-party importers below).
     ///
+    /// Only the file's live entries are merged in. An entry that was
+    /// deleted here and is in the file is restored; nothing here is ever
+    /// deleted by an import.
+    ///
     /// A wrong passphrase (or a corrupted file) fails via
     /// [`vault::open_vault_with_passphrase`]'s own error *before* this
     /// method touches `self`'s state at all — nothing already in the
-    /// vault is ever mutated by a failed import.
+    /// vault is ever mutated by a failed import. So does a file over the
+    /// limits every import is held to (`FORMAT.md` §10): more than 8 MiB or
+    /// more than 5,000 entries is [`FfiVaultError::Malformed`], and a
+    /// passphrase slot asking for Argon2id parameters above 256 MiB, 10
+    /// passes or 16 lanes is [`FfiVaultError::Kdf`], refused before any key
+    /// is derived. Each carries a fixed text. The other `import_*` methods
+    /// apply the same size and count limits to their own formats, reported
+    /// through each format's own `…Malformed` variant.
+    ///
+    /// Slow (one Argon2id derivation): call it off the main thread. The
+    /// vault is not held while the file is opened; if the handle is locked
+    /// meanwhile, the import fails with [`FfiVaultError::Locked`] and
+    /// nothing is merged or written. The same holds for every `import_*`
+    /// method. The core's copy of `passphrase` is overwritten before this
+    /// returns.
     pub fn import_ferrumvault(&self, bytes: Vec<u8>, passphrase: String) -> Result<FfiMergeReport, FfiVaultError> {
-        // (The doc comment above is unchanged on purpose — see "Doc
-        // comments on exported items are part of the FFI checksum" at the
-        // top of this module.)
-        //
-        // A file over the limits every import is held to (decided
-        // 2026-12-11; `FORMAT.md` §10) fails the same way, before `self` is
-        // touched: more than 8 MiB or more than 5,000 entries is
-        // `FfiVaultError::Malformed`, and a passphrase slot asking for
-        // Argon2id parameters above 256 MiB, 10 passes or 16 lanes is
-        // `FfiVaultError::Kdf` — refused before any key is derived. Each
-        // carries a fixed text. The other `import_*` methods below apply
-        // the same size and count limits to their own formats, reported
-        // through each format's own `…Malformed` variant.
-        //
-        // Of the opened file only the live entries are merged in. An entry
-        // that was deleted here and is in the file is restored; nothing
-        // here is ever deleted by an import (`merge_and_persist`).
-        let incoming = vault::open_vault_with_passphrase(&bytes, &passphrase)?;
-        let mut state = self.lock();
-        let report = merge_and_persist(&mut state, &incoming.entries)?;
+        // Wiped when this function returns, whichever way.
+        let passphrase = SecretString::new(passphrase);
+        self.ensure_unlocked()?;
+
+        // Without the mutex: this is the key derivation. What comes back is
+        // the file's accounts, decrypted — dropped, and so wiped, when this
+        // function returns, whether or not they were merged.
+        let incoming = vault::open_vault_with_passphrase(&bytes, passphrase.expose())?;
+        let report = self.merge_import(&incoming.entries)?;
         Ok(report.into())
     }
 
@@ -1014,10 +1261,13 @@ impl VaultHandle {
         &self,
         migration_uri: String,
     ) -> Result<FfiGoogleMigrationImportResult, FfiVaultError> {
+        // The link is every account's seed: wiped when this returns.
+        let migration_uri = SecretString::new(migration_uri);
+        self.ensure_unlocked()?;
+
         let now = now_unix();
-        let batch = import::parse_migration_uri(&migration_uri, now)?;
-        let mut state = self.lock();
-        let report = merge_and_persist(&mut state, &batch.entries)?;
+        let batch = import::parse_migration_uri(migration_uri.expose(), now)?;
+        let report = self.merge_import(&batch.entries)?;
         Ok(FfiGoogleMigrationImportResult {
             report: report.into(),
             total: batch.total as u32,
@@ -1031,19 +1281,22 @@ impl VaultHandle {
     /// lines never fail the whole batch — every good line is still
     /// parsed, merged, and persisted; bad lines come back separately with
     /// their line number and the specific parse failure.
+    ///
+    /// The one way the whole list is refused is the import limits: more
+    /// than 8 MiB of text, more than 5,000 accounts, or more than 5,000 bad
+    /// lines is [`FfiVaultError::Malformed`] with a fixed text, and nothing
+    /// is merged.
+    ///
+    /// The core's copy of `text` — every seed in the list, in the clear —
+    /// is overwritten before this returns. The same holds for the text
+    /// passed to every other plain-text `import_*` method.
     pub fn import_plain_otpauth_list(&self, text: String) -> Result<FfiPlainListImportResult, FfiVaultError> {
-        // (The doc comment above is unchanged on purpose — see "Doc
-        // comments on exported items are part of the FFI checksum" at the
-        // top of this module.)
-        //
-        // The one way the whole list is refused is the import limits: more
-        // than 8 MiB of text, more than 5,000 accounts, or more than 5,000
-        // bad lines is `FfiVaultError::Malformed` with a fixed text, and
-        // nothing is merged.
+        let text = SecretString::new(text);
+        self.ensure_unlocked()?;
+
         let now = now_unix();
-        let batch = import::parse_plain_otpauth_list(&text, now)?;
-        let mut state = self.lock();
-        let report = merge_and_persist(&mut state, &batch.entries)?;
+        let batch = import::parse_plain_otpauth_list(text.expose(), now)?;
+        let report = self.merge_import(&batch.entries)?;
         Ok(FfiPlainListImportResult {
             report: report.into(),
             bad_lines: batch.bad_lines.into_iter().map(FfiBadLine::from).collect(),
@@ -1057,10 +1310,13 @@ impl VaultHandle {
     /// `skipped`), never silently dropped, same as every unsupported
     /// credential type/algorithm/out-of-range field in this format.
     pub fn import_cxf(&self, text: String) -> Result<FfiThirdPartyImportResult, FfiVaultError> {
+        // The file's text holds every seed in it: wiped when this returns.
+        let text = SecretString::new(text);
+        self.ensure_unlocked()?;
+
         let now = now_unix();
-        let batch = import::parse_cxf(&text, now)?;
-        let mut state = self.lock();
-        let report = merge_and_persist(&mut state, &batch.entries)?;
+        let batch = import::parse_cxf(text.expose(), now)?;
+        let report = self.merge_import(&batch.entries)?;
         Ok(FfiThirdPartyImportResult {
             report: report.into(),
             total: batch.total as u32,
@@ -1074,10 +1330,13 @@ impl VaultHandle {
     /// scheme (invariant I4: no second, hastily-added crypto primitive);
     /// the user is expected to re-export from Aegis without encryption.
     pub fn import_aegis(&self, text: String) -> Result<FfiThirdPartyImportResult, FfiVaultError> {
+        // The file's text holds every seed in it: wiped when this returns.
+        let text = SecretString::new(text);
+        self.ensure_unlocked()?;
+
         let now = now_unix();
-        let batch = import::parse_aegis_export(&text, now)?;
-        let mut state = self.lock();
-        let report = merge_and_persist(&mut state, &batch.entries)?;
+        let batch = import::parse_aegis_export(text.expose(), now)?;
+        let report = self.merge_import(&batch.entries)?;
         Ok(FfiThirdPartyImportResult {
             report: report.into(),
             total: batch.total as u32,
@@ -1090,10 +1349,13 @@ impl VaultHandle {
     /// [`FfiVaultError::TwoFasEncrypted`] for the same reason as
     /// [`Self::import_aegis`] — no second KDF/cipher scheme added here.
     pub fn import_twofas(&self, text: String) -> Result<FfiThirdPartyImportResult, FfiVaultError> {
+        // The file's text holds every seed in it: wiped when this returns.
+        let text = SecretString::new(text);
+        self.ensure_unlocked()?;
+
         let now = now_unix();
-        let batch = import::parse_twofas_export(&text, now)?;
-        let mut state = self.lock();
-        let report = merge_and_persist(&mut state, &batch.entries)?;
+        let batch = import::parse_twofas_export(text.expose(), now)?;
+        let report = self.merge_import(&batch.entries)?;
         Ok(FfiThirdPartyImportResult {
             report: report.into(),
             total: batch.total as u32,
@@ -1106,10 +1368,13 @@ impl VaultHandle {
     /// [`FfiVaultError::ProtonPasswordProtected`], for the same reason as
     /// [`Self::import_aegis`]/[`Self::import_twofas`].
     pub fn import_proton(&self, text: String) -> Result<FfiThirdPartyImportResult, FfiVaultError> {
+        // The file's text holds every seed in it: wiped when this returns.
+        let text = SecretString::new(text);
+        self.ensure_unlocked()?;
+
         let now = now_unix();
-        let batch = import::parse_proton_export(&text, now)?;
-        let mut state = self.lock();
-        let report = merge_and_persist(&mut state, &batch.entries)?;
+        let batch = import::parse_proton_export(text.expose(), now)?;
+        let report = self.merge_import(&batch.entries)?;
         Ok(FfiThirdPartyImportResult {
             report: report.into(),
             total: batch.total as u32,
@@ -1124,12 +1389,15 @@ impl VaultHandle {
     /// label the Ente Auth import flow without the caller needing to know
     /// the two formats happen to coincide.
     pub fn import_ente(&self, text: String) -> Result<FfiPlainListImportResult, FfiVaultError> {
+        // The file's text holds every seed in it: wiped when this returns.
+        let text = SecretString::new(text);
+        self.ensure_unlocked()?;
+
         let now = now_unix();
         // The only error an Ente export can have is being over the import
         // limits, as for `import_plain_otpauth_list`.
-        let batch = import::parse_ente_export(&text, now)?;
-        let mut state = self.lock();
-        let report = merge_and_persist(&mut state, &batch.entries)?;
+        let batch = import::parse_ente_export(text.expose(), now)?;
+        let report = self.merge_import(&batch.entries)?;
         Ok(FfiPlainListImportResult {
             report: report.into(),
             bad_lines: batch.bad_lines.into_iter().map(FfiBadLine::from).collect(),
@@ -1150,15 +1418,30 @@ impl VaultHandle {
     /// *shell's* responsibility (FR-EX-3), exactly as it already is for
     /// show-as-QR and delete (FR-LK-5) and for `export_to_passphrase`'s own
     /// passphrase-strength guidance.
-    pub fn export_otpauth_list(&self) -> String {
-        let state = self.lock();
-        state
-            .contents
-            .entries
-            .iter()
-            .map(|e| uri::to_otpauth_uri(&entry_to_uri_draft(e)))
-            .collect::<Vec<_>>()
-            .join("\n")
+    ///
+    /// Fails with [`FfiVaultError::Locked`] — and only with that — once the
+    /// handle has been locked. The text returned is the shell's from then
+    /// on: the core keeps no copy, and cannot clear the shell's.
+    pub fn export_otpauth_list(&self) -> Result<String, FfiVaultError> {
+        let mut guard = self.guard();
+        let state = unlocked(&mut guard)?;
+
+        // Each line is a seed; each is wiped when `lines` is dropped.
+        let lines: Vec<SecretString> =
+            state.contents.entries.iter().map(|e| uri::to_otpauth_uri(&entry_to_uri_draft(e))).collect();
+
+        // Joined in one buffer reserved at exactly the final length, so no
+        // shorter buffer holding half the list is left behind by a
+        // reallocation — and that buffer is the one handed to the shell.
+        let length = lines.iter().map(|line| line.expose().len()).sum::<usize>() + lines.len().saturating_sub(1);
+        let mut text = SecretString::new(String::with_capacity(length));
+        for (index, line) in lines.iter().enumerate() {
+            if index > 0 {
+                text.expose_mut().push('\n');
+            }
+            text.expose_mut().push_str(line.expose());
+        }
+        Ok(text.release())
     }
 
     /// Exports this handle's current in-memory entries as a plaintext CXF
@@ -1169,15 +1452,21 @@ impl VaultHandle {
     /// **This is not passphrase-protected**, for the same reason and with
     /// the same shell-side re-authentication/warning responsibility as
     /// [`Self::export_otpauth_list`] above.
-    pub fn export_cxf(&self) -> FfiCxfExportResult {
-        let state = self.lock();
+    ///
+    /// Fails with [`FfiVaultError::Locked`] — and only with that — once the
+    /// handle has been locked.
+    pub fn export_cxf(&self) -> Result<FfiCxfExportResult, FfiVaultError> {
+        let mut guard = self.guard();
+        let state = unlocked(&mut guard)?;
         let now = now_unix();
         let export = import::write_cxf(&state.contents.entries, "Ferrum Authenticator", now.max(0) as u64);
-        FfiCxfExportResult {
-            data: export.json.into_bytes(),
+        Ok(FfiCxfExportResult {
+            // Handed to the shell, which asked for it: the text's own
+            // buffer, not a copy of it.
+            data: export.json.release().into_bytes(),
             exported: export.exported as u32,
             skipped_hotp: export.skipped_hotp as u32,
-        }
+        })
     }
 
     /// FR-EX-2's backup-reminder banner needs "has anything changed since
@@ -1185,14 +1474,18 @@ impl VaultHandle {
     /// timestamp itself (nothing here persists one), and already has each
     /// entry's `updated_at` via [`FfiEntry`]; this is a convenience so the
     /// shell doesn't have to call `list_entries` and compare timestamps
-    /// itself. Tombstoned entries count too — a delete also means the
-    /// last export is stale.
-    pub fn has_changed_since(&self, unix_time: i64) -> bool {
-        let state = self.lock();
+    /// itself. A delete counts too — it also means the last export is
+    /// stale.
+    ///
+    /// Fails with [`FfiVaultError::Locked`] — and only with that — once the
+    /// handle has been locked: a locked handle cannot say.
+    pub fn has_changed_since(&self, unix_time: i64) -> Result<bool, FfiVaultError> {
+        let mut guard = self.guard();
+        let state = unlocked(&mut guard)?;
         // A change is an entry touched since then — added, edited, restored
         // by an import — or one deleted since then.
-        state.contents.entries.iter().any(|e| e.updated_at > unix_time)
-            || state.contents.tombstones.iter().any(|t| t.deleted_at > unix_time)
+        Ok(state.contents.entries.iter().any(|e| e.updated_at > unix_time)
+            || state.contents.tombstones.iter().any(|t| t.deleted_at > unix_time))
     }
 }
 
@@ -1200,6 +1493,11 @@ impl VaultHandle {
 mod tests {
     use super::*;
     use crate::entry::{FfiAlgorithm, FfiOtpType};
+
+    /// The markers of deleted entries an unlocked handle holds.
+    fn tombstones_of(handle: &VaultHandle) -> Vec<vault::Tombstone> {
+        unlocked(&mut handle.guard()).unwrap().contents.tombstones.clone()
+    }
 
     fn unique_temp_path(name: &str) -> PathBuf {
         let mut p = std::env::temp_dir();
@@ -1233,7 +1531,7 @@ mod tests {
         let path = unique_temp_path("empty");
         let key = vec![0x42u8; 32];
         let handle = VaultHandle::new(path.to_string_lossy().to_string(), key).unwrap();
-        assert!(handle.list_entries().is_empty());
+        assert!(handle.list_entries().unwrap().is_empty());
         // Nothing should be written until the first mutation.
         assert!(!path.exists());
     }
@@ -1264,7 +1562,7 @@ mod tests {
         assert!(saved.created_at > 0);
         assert_eq!(saved.created_at, saved.updated_at);
 
-        let listed = handle.list_entries();
+        let listed = handle.list_entries().unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, saved.id);
         assert!(path.exists(), "add_entry must write the file to disk");
@@ -1398,7 +1696,7 @@ mod tests {
         draft.otp_type = FfiOtpType::Hotp;
         draft.period_secs = None;
         draft.counter = Some(0);
-        draft.secret_base32 = uri::encode_base32_secret(b"12345678901234567890");
+        draft.secret_base32 = uri::encode_base32_secret(b"12345678901234567890").release();
         draft
     }
 
@@ -1427,7 +1725,7 @@ mod tests {
         // After 10 calls the persisted counter must be exactly 10 — proves
         // this wiring advances the counter one step per call, not more,
         // not less, not silently transforming it.
-        let listed = handle.list_entries();
+        let listed = handle.list_entries().unwrap();
         assert_eq!(listed.len(), 1);
 
         let _ = std::fs::remove_file(&path);
@@ -1534,7 +1832,7 @@ mod tests {
         let saved_id = {
             let handle = VaultHandle::new(path.to_string_lossy().to_string(), key.clone()).unwrap();
             let saved = handle.add_entry(sample_draft()).unwrap();
-            assert_eq!(handle.list_entries().len(), 1);
+            assert_eq!(handle.list_entries().unwrap().len(), 1);
             saved.id
             // `handle` is dropped here (end of scope), simulating the app
             // (or test process) going away between sessions.
@@ -1543,7 +1841,7 @@ mod tests {
         assert!(path.exists());
 
         let reopened = VaultHandle::new(path.to_string_lossy().to_string(), key).unwrap();
-        let listed = reopened.list_entries();
+        let listed = reopened.list_entries().unwrap();
         assert_eq!(listed.len(), 1, "entry must survive across handles on the same file");
         assert_eq!(listed[0].id, saved_id);
         assert_eq!(listed[0].account, "alice@example.com");
@@ -1591,7 +1889,7 @@ mod tests {
         assert_ne!(first.id, second.id);
 
         let reopened = VaultHandle::new(path.to_string_lossy().to_string(), key).unwrap();
-        let listed = reopened.list_entries();
+        let listed = reopened.list_entries().unwrap();
         assert_eq!(listed.len(), 2);
 
         let _ = std::fs::remove_file(&path);
@@ -1624,14 +1922,14 @@ mod tests {
             .unwrap();
 
         let target = VaultHandle::new(import_path.to_string_lossy().to_string(), vec![0x03u8; 32]).unwrap();
-        assert!(target.list_entries().is_empty());
+        assert!(target.list_entries().unwrap().is_empty());
 
         let report = target
             .import_ferrumvault(exported_bytes, "correct horse battery staple".to_string())
             .unwrap();
         assert_eq!(report, FfiMergeReport { added: 1, updated: 0, skipped: 0 });
 
-        let listed = target.list_entries();
+        let listed = target.list_entries().unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, saved.id);
         assert_eq!(listed[0].account, "alice@example.com");
@@ -1660,7 +1958,7 @@ mod tests {
         let mut other_draft = sample_draft();
         other_draft.account = "pre-existing@example.com".to_string();
         let pre_existing = target.add_entry(other_draft).unwrap();
-        assert_eq!(target.list_entries().len(), 1);
+        assert_eq!(target.list_entries().unwrap().len(), 1);
 
         let err = target
             .import_ferrumvault(exported_bytes, "wrong passphrase entirely".to_string())
@@ -1669,14 +1967,14 @@ mod tests {
 
         // Nothing already in the target vault was touched by the failed
         // import: still exactly the one pre-existing entry, same id.
-        let listed = target.list_entries();
+        let listed = target.list_entries().unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, pre_existing.id);
 
         // And re-opening from disk confirms the failed import never wrote
         // anything either.
         let reopened = VaultHandle::new(import_path.to_string_lossy().to_string(), vec![0x05u8; 32]).unwrap();
-        assert_eq!(reopened.list_entries().len(), 1);
+        assert_eq!(reopened.list_entries().unwrap().len(), 1);
 
         let _ = std::fs::remove_file(&export_path);
         let _ = std::fs::remove_file(&import_path);
@@ -1699,7 +1997,7 @@ mod tests {
             .import_ferrumvault(exported_bytes.clone(), "correct horse battery staple".to_string())
             .unwrap();
         assert_eq!(first_report, FfiMergeReport { added: 1, updated: 0, skipped: 0 });
-        assert_eq!(target.list_entries().len(), 1);
+        assert_eq!(target.list_entries().unwrap().len(), 1);
 
         // Importing the exact same export file again must not duplicate
         // the entry: same id, same updated_at -> "not newer" -> skipped
@@ -1708,7 +2006,7 @@ mod tests {
             .import_ferrumvault(exported_bytes, "correct horse battery staple".to_string())
             .unwrap();
         assert_eq!(second_report, FfiMergeReport { added: 0, updated: 0, skipped: 1 });
-        assert_eq!(target.list_entries().len(), 1, "must not duplicate on reimport");
+        assert_eq!(target.list_entries().unwrap().len(), 1, "must not duplicate on reimport");
 
         let _ = std::fs::remove_file(&export_path);
         let _ = std::fs::remove_file(&import_path);
@@ -1738,7 +2036,7 @@ mod tests {
         assert_eq!(result.batch_size, Some(1));
         assert_eq!(result.batch_index, Some(0));
 
-        let listed = handle.list_entries();
+        let listed = handle.list_entries().unwrap();
         assert_eq!(listed.len(), 3);
         assert!(listed.iter().any(|e| e.account == "alice@example.com"));
         assert!(listed.iter().any(|e| e.account == "bob@example.com"));
@@ -1758,7 +2056,7 @@ mod tests {
             .import_google_migration("https://not-a-migration-uri.example".to_string())
             .unwrap_err();
         assert!(matches!(err, FfiVaultError::MigrationWrongScheme(_)));
-        assert_eq!(handle.list_entries().len(), 1, "a rejected migration URI must not touch the vault");
+        assert_eq!(handle.list_entries().unwrap().len(), 1, "a rejected migration URI must not touch the vault");
 
         let _ = std::fs::remove_file(&path);
     }
@@ -1778,7 +2076,7 @@ mod tests {
             assert!(bad.line_number > 0);
         }
 
-        let listed = handle.list_entries();
+        let listed = handle.list_entries().unwrap();
         assert_eq!(listed.len(), 3);
 
         let _ = std::fs::remove_file(&path);
@@ -1790,11 +2088,11 @@ mod tests {
         let handle = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x0bu8; 32]).unwrap();
 
         let far_future = i64::MAX;
-        assert!(!handle.has_changed_since(far_future), "nothing changed after a timestamp in the far future");
+        assert!(!handle.has_changed_since(far_future).unwrap(), "nothing changed after a timestamp in the far future");
 
         let far_past = 0;
         handle.add_entry(sample_draft()).unwrap();
-        assert!(handle.has_changed_since(far_past), "the new entry's updated_at is after the far past");
+        assert!(handle.has_changed_since(far_past).unwrap(), "the new entry's updated_at is after the far past");
 
         let _ = std::fs::remove_file(&path);
     }
@@ -1821,7 +2119,7 @@ mod tests {
         assert_eq!(result.skipped.len(), 1);
         assert!(result.skipped[0].reason.to_lowercase().contains("hotp"));
 
-        let listed = handle.list_entries();
+        let listed = handle.list_entries().unwrap();
         assert_eq!(listed.len(), 2);
 
         let _ = std::fs::remove_file(&path);
@@ -1835,7 +2133,7 @@ mod tests {
 
         let err = handle.import_cxf("not json".to_string()).unwrap_err();
         assert!(matches!(err, FfiVaultError::CxfMalformed(_)));
-        assert_eq!(handle.list_entries().len(), 1, "a rejected CXF file must not touch the vault");
+        assert_eq!(handle.list_entries().unwrap().len(), 1, "a rejected CXF file must not touch the vault");
 
         let _ = std::fs::remove_file(&path);
     }
@@ -1852,7 +2150,7 @@ mod tests {
         assert_eq!(result.report, FfiMergeReport { added: 2, updated: 0, skipped: 0 });
         assert_eq!(result.skipped.len(), 2);
 
-        let listed = handle.list_entries();
+        let listed = handle.list_entries().unwrap();
         assert_eq!(listed.len(), 2);
         assert!(listed.iter().any(|e| e.account == "alice"));
         assert!(listed.iter().any(|e| e.account == "bob"));
@@ -1873,7 +2171,7 @@ mod tests {
         .to_string();
         let err = handle.import_aegis(text).unwrap_err();
         assert_eq!(err, FfiVaultError::AegisEncrypted);
-        assert!(handle.list_entries().is_empty());
+        assert!(handle.list_entries().unwrap().is_empty());
 
         let _ = std::fs::remove_file(&path);
     }
@@ -1967,7 +2265,7 @@ mod tests {
         hotp_draft.counter = Some(3);
         source.add_entry(hotp_draft).unwrap();
 
-        let text = source.export_otpauth_list();
+        let text = source.export_otpauth_list().unwrap();
         assert_eq!(text.lines().count(), 2, "one otpauth:// line per live entry");
         assert!(text.lines().all(|line| line.starts_with("otpauth://")));
 
@@ -1976,7 +2274,7 @@ mod tests {
         assert_eq!(result.report, FfiMergeReport { added: 2, updated: 0, skipped: 0 });
         assert!(result.bad_lines.is_empty());
 
-        let listed = target.list_entries();
+        let listed = target.list_entries().unwrap();
         assert_eq!(listed.len(), 2);
         assert!(listed.iter().any(|e| e.account == "alice@example.com"));
         assert!(listed.iter().any(|e| e.account == "hotp-user"));
@@ -1989,7 +2287,7 @@ mod tests {
     fn export_otpauth_list_excludes_deleted_entries_and_is_empty_for_an_empty_vault() {
         let path = unique_temp_path("export-otpauth-list-empty");
         let handle = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x1bu8; 32]).unwrap();
-        assert_eq!(handle.export_otpauth_list(), "");
+        assert_eq!(handle.export_otpauth_list().unwrap(), "");
 
         let _ = std::fs::remove_file(&path);
     }
@@ -2008,7 +2306,7 @@ mod tests {
         hotp_draft.counter = Some(3);
         source.add_entry(hotp_draft).unwrap();
 
-        let export = source.export_cxf();
+        let export = source.export_cxf().unwrap();
         assert_eq!(export.exported, 1);
         assert_eq!(export.skipped_hotp, 1, "CXF has no HOTP credential type; it must be counted, not dropped silently");
 
@@ -2017,7 +2315,7 @@ mod tests {
         let result = target.import_cxf(text).unwrap();
         assert_eq!(result.report, FfiMergeReport { added: 1, updated: 0, skipped: 0 });
 
-        let listed = target.list_entries();
+        let listed = target.list_entries().unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].account, "alice@example.com");
 
@@ -2090,7 +2388,7 @@ mod tests {
             .update_entry(Uuid::new_v4().to_string(), None, "x".to_string(), None)
             .unwrap_err();
         assert_eq!(err, FfiVaultError::EntryNotFound);
-        assert_eq!(handle.list_entries().len(), 1);
+        assert_eq!(handle.list_entries().unwrap().len(), 1);
 
         let _ = std::fs::remove_file(&path);
     }
@@ -2110,12 +2408,12 @@ mod tests {
         let favorited = handle.set_favorite(second.id.clone(), true).unwrap();
         assert!(favorited.favorite);
 
-        let listed = handle.list_entries();
+        let listed = handle.list_entries().unwrap();
         assert_eq!(listed[0].id, second.id, "the favorite must sort first");
         assert_eq!(listed[1].id, first.id);
 
         let reopened = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x23u8; 32]).unwrap();
-        let listed_again = reopened.list_entries();
+        let listed_again = reopened.list_entries().unwrap();
         assert_eq!(listed_again[0].id, second.id, "favorite status must survive a reopen from disk");
         assert!(listed_again[0].favorite);
 
@@ -2149,7 +2447,7 @@ mod tests {
             .reorder(vec![third.id.clone(), second.id.clone(), first.id.clone()])
             .unwrap();
 
-        let listed = handle.list_entries();
+        let listed = handle.list_entries().unwrap();
         assert_eq!(listed.iter().map(|e| e.id.clone()).collect::<Vec<_>>(), vec![
             third.id.clone(),
             second.id.clone(),
@@ -2158,7 +2456,7 @@ mod tests {
 
         // Survives a reopen from disk.
         let reopened = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x25u8; 32]).unwrap();
-        let listed_again = reopened.list_entries();
+        let listed_again = reopened.list_entries().unwrap();
         assert_eq!(
             listed_again.iter().map(|e| e.id.clone()).collect::<Vec<_>>(),
             vec![third.id.clone(), second.id.clone(), first.id.clone()]
@@ -2174,7 +2472,7 @@ mod tests {
         target
             .import_ferrumvault(exported, "correct horse battery staple".to_string())
             .unwrap();
-        let imported_listing = target.list_entries();
+        let imported_listing = target.list_entries().unwrap();
         assert_eq!(
             imported_listing.iter().map(|e| e.id.clone()).collect::<Vec<_>>(),
             vec![third.id, second.id, first.id]
@@ -2196,7 +2494,7 @@ mod tests {
         assert_eq!(err, FfiVaultError::EntryNotFound);
 
         // The valid id's sort must not have been changed by the rejected call.
-        let listed = handle.list_entries();
+        let listed = handle.list_entries().unwrap();
         assert_eq!(listed[0].sort, 0);
 
         let _ = std::fs::remove_file(&path);
@@ -2207,14 +2505,14 @@ mod tests {
         let path = unique_temp_path("delete-entry");
         let handle = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x28u8; 32]).unwrap();
         let saved = handle.add_entry(sample_draft()).unwrap();
-        assert_eq!(handle.list_entries().len(), 1);
+        assert_eq!(handle.list_entries().unwrap().len(), 1);
 
         handle.delete_entry(saved.id.clone()).unwrap();
-        assert!(handle.list_entries().is_empty(), "list_entries must never return a deleted entry");
+        assert!(handle.list_entries().unwrap().is_empty(), "list_entries must never return a deleted entry");
 
         // The delete survives a reopen from disk (not just in-memory).
         let reopened = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x28u8; 32]).unwrap();
-        assert!(reopened.list_entries().is_empty(), "the delete must persist across a reopen");
+        assert!(reopened.list_entries().unwrap().is_empty(), "the delete must persist across a reopen");
 
         // A backup made after the delete does not hold the account (nor,
         // since 2026-12-11, any marker of it), so importing that backup
@@ -2228,7 +2526,7 @@ mod tests {
             .import_ferrumvault(exported, "correct horse battery staple".to_string())
             .unwrap();
         assert!(
-            target.list_entries().is_empty(),
+            target.list_entries().unwrap().is_empty(),
             "a backup made after the delete must not carry the deleted account anywhere"
         );
 
@@ -2303,7 +2601,7 @@ mod tests {
         // Same secret/issuer/account as the saved entry (sample_draft's own
         // values), but as a fresh, not-yet-saved draft.
         let draft = sample_draft();
-        let found = handle.find_duplicate(draft).unwrap();
+        let found = handle.find_duplicate(draft).unwrap().unwrap();
         assert_eq!(found.id, saved.id);
         assert_eq!(found.account, "alice@example.com");
 
@@ -2323,7 +2621,7 @@ mod tests {
         let handle = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x31u8; 32]).unwrap();
         handle.add_entry(sample_draft()).unwrap();
 
-        let found: FfiEntry = handle.find_duplicate(sample_draft()).unwrap();
+        let found: FfiEntry = handle.find_duplicate(sample_draft()).unwrap().unwrap();
         // `found.secret` would simply not compile if `FfiEntry` had such a
         // field under a different name; asserting on its known fields is
         // the closest runtime stand-in for "no secret traveled here".
@@ -2340,7 +2638,7 @@ mod tests {
 
         let mut different_secret_draft = sample_draft();
         different_secret_draft.secret_base32 = "KRSXG5CTMVRXEZLU".to_string();
-        assert!(handle.find_duplicate(different_secret_draft).is_none());
+        assert!(handle.find_duplicate(different_secret_draft).unwrap().is_none());
 
         let _ = std::fs::remove_file(&path);
     }
@@ -2349,7 +2647,7 @@ mod tests {
     fn find_duplicate_returns_none_for_an_empty_vault() {
         let path = unique_temp_path("find-duplicate-empty");
         let handle = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x30u8; 32]).unwrap();
-        assert!(handle.find_duplicate(sample_draft()).is_none());
+        assert!(handle.find_duplicate(sample_draft()).unwrap().is_none());
         let _ = std::fs::remove_file(&path);
     }
 
@@ -2420,7 +2718,7 @@ mod tests {
             let result = import(&handle, text).expect("the import itself must succeed");
             assert_eq!(result.report, FfiMergeReport { added: 2, updated: 0, skipped: 0 });
             assert!(result.skipped.is_empty());
-            handle.list_entries()
+            handle.list_entries().unwrap()
             // `handle` is dropped here: the session ends.
         };
         assert_eq!(imported.len(), 2);
@@ -2428,7 +2726,7 @@ mod tests {
         // The next launch: same path, same key. This is the line that
         // failed before the fix.
         let reopened = open_handle(&path, &key);
-        let listed = reopened.list_entries();
+        let listed = reopened.list_entries().unwrap();
 
         assert_eq!(listed, imported, "the reopened vault must hold exactly what was imported");
         for account in expected_accounts {
@@ -2491,7 +2789,7 @@ mod tests {
             entry_type: vault::EntryType::Totp,
             issuer: Some("Example".to_string()),
             account: account.to_string(),
-            secret: "JBSWY3DPEHPK3PXP".to_string(),
+            secret: "JBSWY3DPEHPK3PXP".into(),
             algorithm: vault::Algorithm::Sha1,
             digits: 6,
             period: Some(30),
@@ -2618,7 +2916,7 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), before, "the existing vault file must be untouched");
         assert_eq!(file_names_in(&dir), vec![VAULT_FILE_NAME.to_string()], "no temporary file may be created");
         // And it is still the vault it was.
-        assert_eq!(open_handle(&path, &key_bytes).list_entries().len(), 1);
+        assert_eq!(open_handle(&path, &key_bytes).list_entries().unwrap().len(), 1);
 
         // The same bytes, when they do read back, are written.
         let carol = vault_of(&["carol@example.com"]);
@@ -2669,20 +2967,20 @@ mod tests {
             .unwrap();
         assert_eq!(file_names_in(&dir), only_the_vault);
         let imported_then_deleted = handle
-            .list_entries()
+            .list_entries().unwrap()
             .into_iter()
             .find(|e| e.account == "carol@example.com")
             .expect("the plain list's HOTP line imported");
         handle.delete_entry(imported_then_deleted.id.clone()).unwrap();
         assert_eq!(file_names_in(&dir), only_the_vault);
 
-        let expected = handle.list_entries();
+        let expected = handle.list_entries().unwrap();
         drop(handle);
 
         // What is on disk is the complete latest state, not some earlier one.
         let reopened = open_handle(&path, &key);
-        assert_eq!(reopened.list_entries(), expected);
-        let listed = reopened.list_entries();
+        assert_eq!(reopened.list_entries().unwrap(), expected);
+        let listed = reopened.list_entries().unwrap();
         assert_eq!(listed.len(), 4, "two added + three imported - one deleted");
         assert_eq!(listed[0].id, hotp.id, "the favourite sorts first");
         assert_eq!(listed[0].counter, Some(1), "the advanced HOTP counter is on disk");
@@ -2708,13 +3006,13 @@ mod tests {
 
         // The vault file is the authority; the leftover is not read.
         let handle = open_handle(&path, &key);
-        assert_eq!(handle.list_entries().len(), 1);
-        assert_eq!(handle.list_entries()[0].id, saved.id);
+        assert_eq!(handle.list_entries().unwrap().len(), 1);
+        assert_eq!(handle.list_entries().unwrap()[0].id, saved.id);
 
         // The next write goes through and takes the leftover with it.
         handle.set_favorite(saved.id.clone(), true).unwrap();
         assert_eq!(file_names_in(&dir), vec![VAULT_FILE_NAME.to_string()]);
-        assert!(open_handle(&path, &key).list_entries()[0].favorite);
+        assert!(open_handle(&path, &key).list_entries().unwrap()[0].favorite);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2753,7 +3051,7 @@ mod tests {
         assert_eq!(handle.generate_hotp_code(hotp.id.clone()).unwrap().code, "755224");
 
         let file_before = std::fs::read(&path).unwrap();
-        let entries_before = handle.list_entries();
+        let entries_before = handle.list_entries().unwrap();
         assert_eq!(entries_before.len(), 2);
 
         let assert_nothing_changed = |what: &str| {
@@ -2763,7 +3061,7 @@ mod tests {
                 "{what}: the vault file must be byte-identical after a failed write"
             );
             assert_eq!(
-                handle.list_entries(),
+                handle.list_entries().unwrap(),
                 entries_before,
                 "{what}: the in-memory vault must be rolled back after a failed write"
             );
@@ -2817,7 +3115,7 @@ mod tests {
 
         // A fresh handle sees the same thing the file held before any of
         // the failed attempts.
-        assert_eq!(open_handle(&path, &key).list_entries(), entries_before);
+        assert_eq!(open_handle(&path, &key).list_entries().unwrap(), entries_before);
 
         // Once writes work again, so does the handle — and from the state
         // it was rolled back to: the HOTP counter is still 1, so the next
@@ -2849,7 +3147,7 @@ mod tests {
         let handle = open_handle(&path, &key);
         let saved = handle.add_entry(sample_draft()).unwrap();
         let file_before = std::fs::read(&path).unwrap();
-        let entries_before = handle.list_entries();
+        let entries_before = handle.list_entries().unwrap();
 
         {
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -2867,14 +3165,14 @@ mod tests {
                 assert!(matches!(err, FfiVaultError::Io(_)), "expected an I/O error, got {err:?}");
 
                 assert_eq!(std::fs::read(&path).unwrap(), file_before, "the vault file must be byte-identical");
-                assert_eq!(handle.list_entries(), entries_before, "the in-memory vault must be rolled back");
+                assert_eq!(handle.list_entries().unwrap(), entries_before, "the in-memory vault must be rolled back");
                 assert_eq!(file_names_in(&dir), vec![VAULT_FILE_NAME.to_string()]);
             }
         }
 
         // With the directory writable again the same call goes through.
         assert!(handle.set_favorite(saved.id, true).unwrap().favorite);
-        assert!(open_handle(&path, &key).list_entries()[0].favorite);
+        assert!(open_handle(&path, &key).list_entries().unwrap()[0].favorite);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2961,7 +3259,7 @@ mod tests {
 
         // Exporting changes nothing on the device: same file, same key.
         assert_eq!(std::fs::read(&path).unwrap(), at_rest);
-        assert_eq!(open_handle(&path, &device_key_bytes).list_entries().len(), 1);
+        assert_eq!(open_handle(&path, &device_key_bytes).list_entries().unwrap().len(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3123,7 +3421,7 @@ mod tests {
             assert_eq!(crate::parse_otpauth(link.clone()), Ok(draft), "{link}");
 
             // The plain-text export of this one-entry vault is that link…
-            let exported = handle.export_otpauth_list();
+            let exported = handle.export_otpauth_list().unwrap();
             assert_eq!(exported, link);
             assert_eq!(exported.lines().count(), 1, "one line per entry: {exported:?}");
 
@@ -3137,7 +3435,7 @@ mod tests {
                 "issuer {issuer:?}, account {account:?}"
             );
             assert!(result.bad_lines.is_empty(), "issuer {issuer:?}, account {account:?}");
-            assert_eq!(handle.list_entries(), vec![saved]);
+            assert_eq!(handle.list_entries().unwrap(), vec![saved]);
 
             let _ = std::fs::remove_file(&path);
         }
@@ -3152,7 +3450,7 @@ mod tests {
         // and one with non-default parameters.
         for (index, (issuer, account)) in AWKWARD_NAMES.iter().enumerate() {
             let secret = uri::encode_base32_secret(&[index as u8 + 1; 10]);
-            handle.add_entry(typed_draft(*issuer, account, &secret)).unwrap();
+            handle.add_entry(typed_draft(*issuer, account, secret.expose())).unwrap();
         }
         let mut hotp = rfc4226_hotp_draft();
         hotp.issuer = Some("Counter & Co".to_string());
@@ -3167,18 +3465,18 @@ mod tests {
         strong.period_secs = Some(60);
         handle.add_entry(strong).unwrap();
 
-        let stored = handle.list_entries();
+        let stored = handle.list_entries().unwrap();
         let total = stored.len() as u32;
         assert_eq!(total as usize, AWKWARD_NAMES.len() + 2);
 
-        let exported = handle.export_otpauth_list();
+        let exported = handle.export_otpauth_list().unwrap();
         assert_eq!(exported.lines().count(), stored.len());
 
         // Into the vault it came from: every line is an account it has.
         let again = handle.import_plain_otpauth_list(exported.clone()).unwrap();
         assert_eq!(again.report, FfiMergeReport { added: 0, updated: 0, skipped: total });
         assert!(again.bad_lines.is_empty());
-        assert_eq!(handle.list_entries(), stored);
+        assert_eq!(handle.list_entries().unwrap(), stored);
 
         // Into an empty vault: every line is an account, and they are the
         // same accounts — same names, same parameters, and (since the
@@ -3193,10 +3491,10 @@ mod tests {
             (e.otp_type, e.issuer.clone(), e.account.clone(), e.algorithm, e.digits, e.period_secs, e.counter)
         };
         assert_eq!(
-            fresh.list_entries().iter().map(what_matters).collect::<Vec<_>>(),
+            fresh.list_entries().unwrap().iter().map(what_matters).collect::<Vec<_>>(),
             stored.iter().map(what_matters).collect::<Vec<_>>()
         );
-        assert_eq!(fresh.export_otpauth_list(), exported);
+        assert_eq!(fresh.export_otpauth_list().unwrap(), exported);
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&fresh_path);
@@ -3219,8 +3517,8 @@ mod tests {
             "not a valid URI: the \"secret\" parameter appears more than once",
             "the reason names the parameter and neither secret"
         );
-        assert_eq!(handle.list_entries().len(), 1);
-        assert_eq!(handle.list_entries()[0].account, "bob");
+        assert_eq!(handle.list_entries().unwrap().len(), 1);
+        assert_eq!(handle.list_entries().unwrap()[0].account, "bob");
 
         let _ = std::fs::remove_file(&path);
     }
@@ -3262,13 +3560,13 @@ mod tests {
             let handle = open_handle(&path, &[0x74u8; 32]);
             handle.add_entry(sample_draft()).unwrap();
             let file_before = std::fs::read(&path).unwrap();
-            let entries_before = handle.list_entries();
+            let entries_before = handle.list_entries().unwrap();
             Self { dir, path, handle, file_before, entries_before }
         }
 
         fn assert_untouched(&self, what: &str) {
             assert_eq!(std::fs::read(&self.path).unwrap(), self.file_before, "{what}: the vault file changed");
-            assert_eq!(self.handle.list_entries(), self.entries_before, "{what}: the vault in memory changed");
+            assert_eq!(self.handle.list_entries().unwrap(), self.entries_before, "{what}: the vault in memory changed");
             assert_eq!(file_names_in(&self.dir), vec![VAULT_FILE_NAME.to_string()], "{what}: a file was left behind");
         }
     }
@@ -3337,7 +3635,7 @@ mod tests {
         let result = vault.handle.import_plain_otpauth_list(text).unwrap();
         assert_eq!(result.report, FfiMergeReport { added: 2, updated: 0, skipped: 0 });
         assert!(result.bad_lines.is_empty());
-        assert_eq!(vault.handle.list_entries().len(), 3);
+        assert_eq!(vault.handle.list_entries().unwrap().len(), 3);
     }
 
     #[test]
@@ -3367,9 +3665,9 @@ mod tests {
         // there.
         let result = handle.import_plain_otpauth_list(plain_list_of(5_000)).unwrap();
         assert_eq!(result.report, FfiMergeReport { added: 5_000, updated: 0, skipped: 0 });
-        assert_eq!(handle.list_entries().len(), 5_001);
+        assert_eq!(handle.list_entries().unwrap().len(), 5_001);
         // And what was saved reopens with all of them.
-        assert_eq!(open_handle(&vault.path, &[0x74u8; 32]).list_entries().len(), 5_001);
+        assert_eq!(open_handle(&vault.path, &[0x74u8; 32]).list_entries().unwrap().len(), 5_001);
     }
 
     #[test]
@@ -3512,7 +3810,7 @@ mod tests {
         let mut one_more = sample_draft();
         one_more.account = "one-more@example.com".to_string();
         let one_more = source.add_entry(one_more).unwrap();
-        assert_eq!(source.list_entries().len(), 5_001);
+        assert_eq!(source.list_entries().unwrap().len(), 5_001);
 
         assert_eq!(
             source.export_to_passphrase(EXPORT_PASSPHRASE.to_string()).unwrap_err(),
@@ -3520,7 +3818,7 @@ mod tests {
         );
         // The other exports are not backups to be imported whole, and still
         // work.
-        assert_eq!(source.export_otpauth_list().lines().count(), 5_001);
+        assert_eq!(source.export_otpauth_list().unwrap().lines().count(), 5_001);
 
         // One account fewer — deleted, so there is now a tombstone as well,
         // which is not exported and does not count — and the backup is
@@ -3547,7 +3845,7 @@ mod tests {
             Ok(handle) => panic!(
                 "{what}: the vault could not be read, and it was opened as an empty one ({} entries) — \
                  the next save would have replaced the real file",
-                handle.list_entries().len()
+                handle.list_entries().unwrap().len()
             ),
             Err(FfiVaultError::Io(text)) => {
                 for part in path.components() {
@@ -3609,7 +3907,7 @@ mod tests {
 
         // The failure has passed; the vault is exactly as it was.
         assert_eq!(std::fs::read(&path).unwrap(), file_before);
-        assert_eq!(open_handle(&path, &key).list_entries().len(), 2);
+        assert_eq!(open_handle(&path, &key).list_entries().unwrap().len(), 2);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3648,7 +3946,7 @@ mod tests {
         let dir = unique_temp_dir("open-not-found");
         for path in [dir.join(VAULT_FILE_NAME), dir.join("not-created-yet").join(VAULT_FILE_NAME)] {
             let handle = open_handle(&path, &[0x77u8; 32]);
-            assert!(handle.list_entries().is_empty());
+            assert!(handle.list_entries().unwrap().is_empty());
             assert!(!path.exists(), "opening must not create anything");
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -3761,7 +4059,7 @@ mod tests {
         let ciphertext = B64.decode(raw["payload"].as_str().unwrap()).unwrap();
         let plaintext = crypto::open(key, &nonce, &spec_aad(&vault_id, &slots), &ciphertext)
             .expect("the file must open under this key with the associated data of FORMAT.md §5a");
-        String::from_utf8(plaintext).unwrap()
+        String::from_utf8(plaintext.release()).unwrap()
     }
 
     fn payload_of(file: &[u8], key: &[u8; 32]) -> serde_json::Value {
@@ -3838,7 +4136,7 @@ mod tests {
         let entry_id = id.to_string();
 
         let handle = open_handle(&path, &KEY_A);
-        assert_eq!(handle.list_entries().len(), 1);
+        assert_eq!(handle.list_entries().unwrap().len(), 1);
         assert_eq!(handle.current_code(entry_id.clone()).unwrap().code.len(), 6, "it is an ordinary, working vault");
 
         // Every operation that writes the file, each checked on the bytes.
@@ -4001,7 +4299,8 @@ mod tests {
 
         // In memory: one live entry, one marker; no secret to be found.
         {
-            let state = handle.lock();
+            let mut guard = handle.guard();
+            let state = unlocked(&mut guard).unwrap();
             assert_eq!(state.contents.entries.len(), 1);
             assert_eq!(state.contents.entries[0].id.to_string(), kept.id);
             assert_eq!(state.contents.tombstones.len(), 1);
@@ -4010,18 +4309,18 @@ mod tests {
         }
 
         // And everywhere a live entry would show, it does not.
-        assert_eq!(handle.list_entries().len(), 1);
+        assert_eq!(handle.list_entries().unwrap().len(), 1);
         assert_eq!(handle.current_code(gone.id.clone()).unwrap_err(), FfiVaultError::EntryNotFound);
         assert_eq!(handle.entry_otpauth_uri(gone.id.clone()).unwrap_err(), FfiVaultError::EntryNotFound);
-        assert!(!handle.export_otpauth_list().contains(DELETED_SECRET));
-        assert!(!String::from_utf8(handle.export_cxf().data).unwrap().contains(DELETED_SECRET));
-        assert!(handle.has_changed_since(deleted_at_earliest - 1), "a delete is a change the last backup lacks");
+        assert!(!handle.export_otpauth_list().unwrap().contains(DELETED_SECRET));
+        assert!(!String::from_utf8(handle.export_cxf().unwrap().data).unwrap().contains(DELETED_SECRET));
+        assert!(handle.has_changed_since(deleted_at_earliest - 1).unwrap(), "a delete is a change the last backup lacks");
 
         // A new session reads the same thing.
         drop(handle);
         let reopened = open_handle(&path, &KEY_B);
-        assert_eq!(reopened.list_entries().len(), 1);
-        assert_eq!(reopened.lock().contents.tombstones.len(), 1);
+        assert_eq!(reopened.list_entries().unwrap().len(), 1);
+        assert_eq!(tombstones_of(&reopened).len(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4038,15 +4337,15 @@ mod tests {
         let handle = open_handle(&path, &KEY_B);
 
         let last_backup = now_unix() - 60;
-        assert!(!handle.has_changed_since(last_backup), "nothing has changed since the last backup");
+        assert!(!handle.has_changed_since(last_backup).unwrap(), "nothing has changed since the last backup");
 
-        handle.delete_entry(handle.list_entries()[0].id.clone()).unwrap();
-        assert!(handle.has_changed_since(last_backup), "the account that backup still holds is gone from the vault");
-        assert!(!handle.has_changed_since(now_unix() + 60), "and a backup made after the delete is up to date");
+        handle.delete_entry(handle.list_entries().unwrap()[0].id.clone()).unwrap();
+        assert!(handle.has_changed_since(last_backup).unwrap(), "the account that backup still holds is gone from the vault");
+        assert!(!handle.has_changed_since(now_unix() + 60).unwrap(), "and a backup made after the delete is up to date");
 
         // The same after a relaunch: the marker is what remembers it.
         drop(handle);
-        assert!(open_handle(&path, &KEY_B).has_changed_since(last_backup));
+        assert!(open_handle(&path, &KEY_B).has_changed_since(last_backup).unwrap());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4059,7 +4358,7 @@ mod tests {
         let first = handle.add_entry(sample_draft()).unwrap();
         let second = handle.add_entry(recognisable_draft()).unwrap();
         let third = handle.add_entry(rfc4226_hotp_draft()).unwrap();
-        let listed_before = handle.list_entries();
+        let listed_before = handle.list_entries().unwrap();
         let file_before = std::fs::read(&path).unwrap();
 
         {
@@ -4068,9 +4367,10 @@ mod tests {
         }
 
         assert_eq!(std::fs::read(&path).unwrap(), file_before);
-        assert_eq!(handle.list_entries(), listed_before);
+        assert_eq!(handle.list_entries().unwrap(), listed_before);
         {
-            let state = handle.lock();
+            let mut guard = handle.guard();
+            let state = unlocked(&mut guard).unwrap();
             assert!(state.contents.tombstones.is_empty(), "no marker for a delete that did not happen");
             let order: Vec<String> = state.contents.entries.iter().map(|e| e.id.to_string()).collect();
             assert_eq!(order, vec![first.id, second.id.clone(), third.id], "and it is back in its own place");
@@ -4130,13 +4430,13 @@ mod tests {
 
         // It opens, showing the two live accounts and not the deleted one.
         let handle = open_handle(&path, &key);
-        let listed = handle.list_entries();
+        let listed = handle.list_entries().unwrap();
         assert_eq!(listed.iter().map(|e| e.account.as_str()).collect::<Vec<_>>(), ["bob@example.com", "alice@example.com"]);
         assert_eq!(handle.current_code(PRERELEASE_DELETED_ID.to_string()).unwrap_err(), FfiVaultError::EntryNotFound);
         // In memory there is already nothing of it but the marker. (The
         // marker is from 2023, past its 90 days, so opening purged it; what
         // matters here is that no entry holds the secret.)
-        assert!(handle.lock().contents.entries.iter().all(|e| e.secret != DELETED_SECRET));
+        assert!(unlocked(&mut handle.guard()).unwrap().contents.entries.iter().all(|e| e.secret != DELETED_SECRET));
 
         // The first save of any kind.
         let alice = listed.iter().find(|e| e.account == "alice@example.com").unwrap();
@@ -4166,7 +4466,7 @@ mod tests {
 
         // Two accounts; the file's tombstone is neither added nor counted.
         assert_eq!(report, FfiMergeReport { added: 2, updated: 0, skipped: 0 });
-        assert_eq!(handle.list_entries().len(), 2);
+        assert_eq!(handle.list_entries().unwrap().len(), 2);
         let text = payload_text(&std::fs::read(&path).unwrap(), &KEY_B);
         for trace in [DELETED_SECRET, "carol@example.com", PRERELEASE_DELETED_ID, "deleted_at"] {
             assert!(!text.contains(trace), "{trace:?} came in with the import");
@@ -4189,7 +4489,7 @@ mod tests {
         // nothing.
         let backup = handle.export_to_passphrase(EXPORT_PASSPHRASE.to_string()).unwrap();
         handle.delete_entry(account.id.clone()).unwrap();
-        assert_eq!(handle.list_entries().len(), 1);
+        assert_eq!(handle.list_entries().unwrap().len(), 1);
         let after_the_delete = now_unix();
 
         let report = handle.import_ferrumvault(backup.clone(), EXPORT_PASSPHRASE.to_string()).unwrap();
@@ -4198,7 +4498,7 @@ mod tests {
         assert_eq!(report, FfiMergeReport { added: 1, updated: 0, skipped: 1 });
 
         // Live everywhere: the list…
-        let listed = handle.list_entries();
+        let listed = handle.list_entries().unwrap();
         assert_eq!(listed.len(), 2);
         let restored = listed.iter().find(|e| e.id == account.id).expect("the same entry, under its own id");
         assert_eq!(restored.issuer.as_deref(), Some("Deleted-Issuer-Marker"));
@@ -4208,18 +4508,18 @@ mod tests {
         assert!(code_after.code == code_before.code || code_after.valid_until != code_before.valid_until);
         // …the exports…
         assert!(handle.entry_otpauth_uri(account.id.clone()).unwrap().contains(DELETED_SECRET));
-        assert!(handle.export_otpauth_list().contains(DELETED_SECRET));
+        assert!(handle.export_otpauth_list().unwrap().contains(DELETED_SECRET));
         let next_backup = handle.export_to_passphrase(EXPORT_PASSPHRASE.to_string()).unwrap();
         assert_eq!(vault::open_vault_with_passphrase(&next_backup, EXPORT_PASSPHRASE).unwrap().entries.len(), 2);
         // …duplicate detection…
-        assert_eq!(handle.find_duplicate(recognisable_draft()).map(|e| e.id), Some(account.id.clone()));
+        assert_eq!(handle.find_duplicate(recognisable_draft()).unwrap().map(|e| e.id), Some(account.id.clone()));
         // …and the backup reminder: the vault changed when it came back.
         assert!(restored.updated_at >= after_the_delete);
-        assert!(handle.has_changed_since(after_the_delete - 1));
+        assert!(handle.has_changed_since(after_the_delete - 1).unwrap());
 
         // The marker is gone: the account is not deleted any more, in
         // memory or in the file.
-        assert!(handle.lock().contents.tombstones.is_empty());
+        assert!(tombstones_of(&handle).is_empty());
         let payload = payload_of(&std::fs::read(&path).unwrap(), &KEY_B);
         assert!(payload["entries"].as_array().unwrap().iter().all(|e| e.get("deleted_at").is_none()));
 
@@ -4229,7 +4529,7 @@ mod tests {
 
         // And it can be deleted again, like any other.
         handle.delete_entry(account.id).unwrap();
-        assert_eq!(handle.list_entries().len(), 1);
+        assert_eq!(handle.list_entries().unwrap().len(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4243,25 +4543,25 @@ mod tests {
         let first = handle.import_plain_otpauth_list(list.to_string()).unwrap();
         assert_eq!(first.report, FfiMergeReport { added: 1, updated: 0, skipped: 0 });
         let draft = crate::parse_otpauth(list.to_string()).unwrap();
-        assert!(handle.find_duplicate(draft.clone()).is_some(), "while it is there, scanning it again warns");
+        assert!(handle.find_duplicate(draft.clone()).unwrap().is_some(), "while it is there, scanning it again warns");
 
-        handle.delete_entry(handle.list_entries()[0].id.clone()).unwrap();
+        handle.delete_entry(handle.list_entries().unwrap()[0].id.clone()).unwrap();
 
         // Scanning its QR code again: no warning about an account the user
         // cannot see.
-        assert!(handle.find_duplicate(draft.clone()).is_none());
+        assert!(handle.find_duplicate(draft.clone()).unwrap().is_none());
         // Importing the same list again: added. Before 2026-12-11 this was
         // "skipped: 1" and an empty list.
         let again = handle.import_plain_otpauth_list(list.to_string()).unwrap();
         assert_eq!(again.report, FfiMergeReport { added: 1, updated: 0, skipped: 0 });
-        assert_eq!(handle.list_entries().len(), 1);
+        assert_eq!(handle.list_entries().unwrap().len(), 1);
         // And once it is back, it is a duplicate again.
-        assert!(handle.find_duplicate(draft.clone()).is_some());
+        assert!(handle.find_duplicate(draft.clone()).unwrap().is_some());
 
         // The same by hand.
-        handle.delete_entry(handle.list_entries()[0].id.clone()).unwrap();
+        handle.delete_entry(handle.list_entries().unwrap()[0].id.clone()).unwrap();
         handle.add_entry(draft).unwrap();
-        assert_eq!(handle.list_entries().len(), 1);
+        assert_eq!(handle.list_entries().unwrap().len(), 1);
 
         let _ = std::fs::remove_file(&path);
     }
@@ -4273,7 +4573,7 @@ mod tests {
         let handle = open_handle(&path, &KEY_B);
         let alice = handle.add_entry(sample_draft()).unwrap();
         let other = handle.add_entry(recognisable_draft()).unwrap();
-        let listed_before = handle.list_entries();
+        let listed_before = handle.list_entries().unwrap();
 
         // A backup from another phone, on which both accounts were deleted
         // — one marked the new way, one the old way (the whole entry with
@@ -4303,14 +4603,14 @@ mod tests {
         // The new account is added. The three tombstones do nothing and are
         // not counted.
         assert_eq!(report, FfiMergeReport { added: 1, updated: 0, skipped: 0 });
-        let listed = handle.list_entries();
+        let listed = handle.list_entries().unwrap();
         assert_eq!(listed.len(), 3);
         for before in &listed_before {
             assert!(listed.contains(before), "{} is still there, exactly as it was", before.account);
         }
         assert_eq!(handle.current_code(alice.id).unwrap().code.len(), 6);
         // Nor are the file's tombstones kept.
-        assert!(handle.lock().contents.tombstones.is_empty());
+        assert!(tombstones_of(&handle).is_empty());
         assert!(!payload_text(&std::fs::read(&path).unwrap(), &KEY_B).contains("deleted_at"));
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -4331,12 +4631,12 @@ mod tests {
         std::fs::write(&path, vault::seal_vault(&contents, &key).unwrap()).unwrap();
 
         let handle = open_handle(&path, &KEY_B);
-        assert_eq!(handle.lock().contents.tombstones, vec![recent], "dropped on open");
+        assert_eq!(tombstones_of(&handle), vec![recent], "dropped on open");
         // Opening writes nothing: the file still has both until something
         // is saved.
         assert_eq!(vault::open_vault(&std::fs::read(&path).unwrap(), &key).unwrap().tombstones.len(), 2);
 
-        let id = handle.list_entries()[0].id.clone();
+        let id = handle.list_entries().unwrap()[0].id.clone();
         handle.set_favorite(id, true).unwrap();
         let saved = vault::open_vault(&std::fs::read(&path).unwrap(), &key).unwrap();
         assert_eq!(saved.tombstones, vec![recent]);
@@ -4415,5 +4715,683 @@ mod tests {
         }
 
         let _ = std::fs::remove_file(&source_path);
+    }
+    // ======================================================================
+    // Locking (2026-12-11): `VaultHandle::lock`, and what is wiped when
+    // ======================================================================
+    //
+    // What these tests show, and how:
+    //
+    //   - *behaviour*: after `lock`, every exported method fails with
+    //     `Locked`, reaches none of its work, and leaves the file as it was;
+    //   - *interleavings*: a lock that lands in the middle of an operation
+    //     is made to land there by a hook at a named point in the real
+    //     code (`Checkpoint`), on the calling thread — not by racing two
+    //     threads and hoping;
+    //   - *wiping*: `lock` (and dropping the handle) drops the
+    //     `VaultState`, observed through a `Weak` that dies with it; and
+    //     the fields of that state are wiping types, checked by the
+    //     compiler. That dropping those types overwrites their memory is
+    //     tested once, in `crypto`.
+    //
+    // What they do not show: that no copy of a seed existed anywhere else
+    // (in the binding layer, in a parser, on the stack), or what freed
+    // memory holds afterwards. No test here reads freed memory.
+
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::{Arc, TryLockError, Weak};
+
+    type CheckpointHook = Box<dyn FnMut(Checkpoint)>;
+
+    thread_local! {
+        /// What to do when code running on this thread reaches a
+        /// [`Checkpoint`].
+        static AT_CHECKPOINT: RefCell<Option<CheckpointHook>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn checkpoint_reached(point: Checkpoint) {
+        // Taken out while it runs, so that it may itself call into the
+        // handle.
+        let hook = AT_CHECKPOINT.with(|slot| slot.borrow_mut().take());
+        if let Some(mut hook) = hook {
+            hook(point);
+            AT_CHECKPOINT.with(|slot| *slot.borrow_mut() = Some(hook));
+        }
+    }
+
+    /// Runs `action` on this thread with `at_checkpoint` called at every
+    /// checkpoint it reaches. Returns what `action` returned and the
+    /// checkpoints it reached, in order.
+    fn run_with_checkpoints<R>(
+        mut at_checkpoint: impl FnMut(Checkpoint) + 'static,
+        action: impl FnOnce() -> R,
+    ) -> (R, Vec<Checkpoint>) {
+        struct Uninstall;
+        impl Drop for Uninstall {
+            fn drop(&mut self) {
+                AT_CHECKPOINT.with(|slot| slot.borrow_mut().take());
+            }
+        }
+
+        let reached = Rc::new(RefCell::new(Vec::new()));
+        let log = Rc::clone(&reached);
+        AT_CHECKPOINT.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |point| {
+                log.borrow_mut().push(point);
+                at_checkpoint(point);
+            }));
+        });
+        let uninstall = Uninstall;
+        let result = action();
+        drop(uninstall);
+
+        let reached = reached.borrow().clone();
+        (result, reached)
+    }
+
+    /// Runs `action` and reports the checkpoints it reached.
+    fn checkpoints_reached_by<R>(action: impl FnOnce() -> R) -> (R, Vec<Checkpoint>) {
+        run_with_checkpoints(|_| {}, action)
+    }
+
+    /// A `Weak` that dies when the handle's `VaultState` is dropped — which
+    /// is when its key and its seeds are wiped.
+    fn state_of(handle: &VaultHandle) -> Weak<()> {
+        Arc::downgrade(&unlocked(&mut handle.guard()).unwrap().alive)
+    }
+
+    const LOCK_TEST_KEY: [u8; 32] = [0x4cu8; 32];
+    const BACKUP_PASSPHRASE: &str = "a passphrase for lock tests";
+
+    /// A saved vault with a TOTP and an HOTP account, and what is needed to
+    /// show afterwards that nothing touched its file.
+    struct LockTestVault {
+        dir: PathBuf,
+        path: PathBuf,
+        handle: Arc<VaultHandle>,
+        totp: FfiEntry,
+        hotp: FfiEntry,
+        file_before: Vec<u8>,
+        state: Weak<()>,
+    }
+
+    impl LockTestVault {
+        fn new(name: &str) -> Self {
+            let dir = unique_temp_dir(name);
+            let path = dir.join(VAULT_FILE_NAME);
+            let handle = open_handle(&path, &LOCK_TEST_KEY);
+            let totp = handle.add_entry(sample_draft()).unwrap();
+            let hotp = handle.add_entry(rfc4226_hotp_draft()).unwrap();
+            let file_before = std::fs::read(&path).unwrap();
+            let state = state_of(&handle);
+            Self { dir, path, handle, totp, hotp, file_before, state }
+        }
+
+        /// The vault file is byte for byte what it was, and it is alone in
+        /// its directory: nothing was written, not even a temporary file.
+        fn assert_file_untouched(&self, what: &str) {
+            assert_eq!(std::fs::read(&self.path).unwrap(), self.file_before, "{what}: the vault file changed");
+            assert_eq!(file_names_in(&self.dir), vec![VAULT_FILE_NAME.to_string()], "{what}: a file was left behind");
+        }
+
+        /// The handle is locked and what it held has been dropped.
+        fn assert_locked_and_wiped(&self, what: &str) {
+            assert_eq!(self.handle.list_entries(), Err(FfiVaultError::Locked), "{what}");
+            assert!(self.handle.guard().is_none(), "{what}: the handle still holds a vault");
+            assert!(self.state.upgrade().is_none(), "{what}: the vault state was not dropped");
+        }
+
+        /// The ids a new session finds in the file.
+        fn ids_in_file(&self) -> Vec<String> {
+            let mut ids: Vec<String> =
+                open_handle(&self.path, &LOCK_TEST_KEY).list_entries().unwrap().into_iter().map(|e| e.id).collect();
+            ids.sort();
+            ids
+        }
+    }
+
+    impl Drop for LockTestVault {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn another_draft() -> FfiEntryDraft {
+        let mut draft = sample_draft();
+        draft.issuer = Some("Another".to_string());
+        draft.account = "bob@example.com".to_string();
+        draft.secret_base32 = "KRSXG5CTMVRXEZLU".to_string();
+        draft
+    }
+
+    /// A `.ferrumvault` backup of one account, under [`BACKUP_PASSPHRASE`].
+    /// (One real key derivation; made once per test that needs it.)
+    fn a_backup() -> Vec<u8> {
+        let path = unique_temp_path("lock-backup-source");
+        let source = open_handle(&path, &[0x4du8; 32]);
+        let mut draft = sample_draft();
+        draft.account = "from-the-backup@example.com".to_string();
+        draft.secret_base32 = "MZXW6YTBOI".to_string();
+        source.add_entry(draft).unwrap();
+        let backup = source.export_to_passphrase(BACKUP_PASSPHRASE.to_string()).unwrap();
+        let _ = std::fs::remove_file(&path);
+        backup
+    }
+
+    type Call = (&'static str, Box<dyn Fn(&VaultHandle) -> Result<(), FfiVaultError>>);
+
+    /// One call of every exported method of the handle except `new` and
+    /// `lock`, each with arguments that succeed on `vault`'s handle while
+    /// it is open — in an order in which they all still succeed when run
+    /// one after another (the delete comes last).
+    fn one_call_of_every_method(vault: &LockTestVault, backup: &[u8]) -> Vec<Call> {
+        let read = |path: &str| std::fs::read_to_string(path).unwrap();
+        let (totp, hotp) = (vault.totp.id.clone(), vault.hotp.id.clone());
+        let backup = backup.to_vec();
+        let migration = read(GOOGLE_MIGRATION_FIXTURE).trim().to_string();
+        let (plain, cxf, aegis, twofas, proton, ente) = (
+            read(PLAIN_LIST_FIXTURE),
+            read(CXF_FIXTURE),
+            read(AEGIS_FIXTURE),
+            read(TWOFAS_FIXTURE),
+            read(PROTON_FIXTURE),
+            read(ENTE_FIXTURE),
+        );
+
+        let (id1, id2, id3, id4, id5, id6, id7) =
+            (totp.clone(), totp.clone(), totp.clone(), totp.clone(), totp.clone(), totp.clone(), totp.clone());
+        let (hotp1, hotp2) = (hotp.clone(), hotp.clone());
+
+        vec![
+            ("list_entries", Box::new(|h| h.list_entries().map(drop))),
+            ("find_duplicate", Box::new(|h| h.find_duplicate(sample_draft()).map(drop))),
+            ("current_code", Box::new(move |h| h.current_code(id1.clone()).map(drop))),
+            ("next_code", Box::new(move |h| h.next_code(id2.clone()).map(drop))),
+            ("generate_hotp_code", Box::new(move |h| h.generate_hotp_code(hotp1.clone()).map(drop))),
+            ("entry_otpauth_uri", Box::new(move |h| h.entry_otpauth_uri(id3.clone()).map(drop))),
+            ("has_changed_since", Box::new(|h| h.has_changed_since(0).map(drop))),
+            ("export_otpauth_list", Box::new(|h| h.export_otpauth_list().map(drop))),
+            ("export_cxf", Box::new(|h| h.export_cxf().map(drop))),
+            ("export_to_passphrase", Box::new(|h| h.export_to_passphrase(BACKUP_PASSPHRASE.to_string()).map(drop))),
+            ("add_entry", Box::new(|h| h.add_entry(another_draft()).map(drop))),
+            (
+                "update_entry",
+                Box::new(move |h| {
+                    h.update_entry(id4.clone(), Some("Renamed".to_string()), "renamed".to_string(), None).map(drop)
+                }),
+            ),
+            ("set_favorite", Box::new(move |h| h.set_favorite(id5.clone(), true).map(drop))),
+            ("reorder", Box::new(move |h| h.reorder(vec![hotp2.clone(), id6.clone()]))),
+            (
+                "import_ferrumvault",
+                Box::new(move |h| h.import_ferrumvault(backup.clone(), BACKUP_PASSPHRASE.to_string()).map(drop)),
+            ),
+            ("import_google_migration", Box::new(move |h| h.import_google_migration(migration.clone()).map(drop))),
+            ("import_plain_otpauth_list", Box::new(move |h| h.import_plain_otpauth_list(plain.clone()).map(drop))),
+            ("import_cxf", Box::new(move |h| h.import_cxf(cxf.clone()).map(drop))),
+            ("import_aegis", Box::new(move |h| h.import_aegis(aegis.clone()).map(drop))),
+            ("import_twofas", Box::new(move |h| h.import_twofas(twofas.clone()).map(drop))),
+            ("import_proton", Box::new(move |h| h.import_proton(proton.clone()).map(drop))),
+            ("import_ente", Box::new(move |h| h.import_ente(ente.clone()).map(drop))),
+            ("delete_entry", Box::new(move |h| h.delete_entry(id7.clone()))),
+        ]
+    }
+
+    /// The names of the methods in this file's `#[uniffi::export] impl
+    /// VaultHandle` block, read from the source — so that a method added to
+    /// the handle later cannot be left out of the tests below unnoticed.
+    fn exported_method_names() -> Vec<String> {
+        let source = include_str!("vault_handle.rs");
+        let block_start = source.find("#[uniffi::export]\nimpl VaultHandle {").expect("the exported impl block");
+        let block = &source[block_start..];
+        let block = &block[..block.find("\n}\n").expect("the end of the exported impl block")];
+
+        let mut names: Vec<String> = block
+            .lines()
+            .filter_map(|line| line.strip_prefix("    pub fn "))
+            .map(|rest| rest.split('(').next().unwrap().to_string())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn the_table_of_calls_covers_every_exported_method() {
+        let vault = LockTestVault::new("lock-table");
+        let mut covered: Vec<String> =
+            one_call_of_every_method(&vault, &[]).iter().map(|(name, _)| name.to_string()).collect();
+        covered.extend(["new".to_string(), "lock".to_string()]);
+        covered.sort();
+
+        assert_eq!(covered, exported_method_names());
+        assert_eq!(covered.len(), 25);
+    }
+
+    #[test]
+    fn every_call_in_the_table_does_its_work_on_an_open_handle() {
+        // The control for the test below: these are calls that succeed —
+        // and reach their work — when the handle is not locked. Otherwise
+        // "it failed with `Locked` and did nothing" would say little.
+        let vault = LockTestVault::new("lock-control");
+        let backup = a_backup();
+
+        for (name, call) in one_call_of_every_method(&vault, &backup) {
+            let (result, reached) = checkpoints_reached_by(|| call(&vault.handle));
+            assert_eq!(result, Ok(()), "{name}");
+
+            let expected: &[Checkpoint] = match name {
+                // Read-only: nothing derived, nothing written.
+                "list_entries" | "find_duplicate" | "current_code" | "next_code" | "entry_otpauth_uri"
+                | "has_changed_since" | "export_otpauth_list" | "export_cxf" => &[],
+                "export_to_passphrase" => &[Checkpoint::ExportKeyDerived],
+                _ if name.starts_with("import_") => &[Checkpoint::ImportRead, Checkpoint::ReplacingFile],
+                _ => &[Checkpoint::ReplacingFile],
+            };
+            assert_eq!(reached, expected, "{name}");
+        }
+        assert_ne!(std::fs::read(&vault.path).unwrap(), vault.file_before, "the control run really wrote");
+    }
+
+    #[test]
+    fn after_lock_every_method_fails_with_locked_and_reads_parses_derives_and_writes_nothing() {
+        let vault = LockTestVault::new("lock-every-method");
+        let backup = a_backup();
+        let calls = one_call_of_every_method(&vault, &backup);
+
+        vault.handle.lock();
+        vault.assert_locked_and_wiped("after lock");
+
+        for (name, call) in &calls {
+            let (result, reached) = checkpoints_reached_by(|| call(&vault.handle));
+            assert_eq!(result, Err(FfiVaultError::Locked), "{name}");
+            // Not one of them got as far as its work: no import was read
+            // (so nothing was parsed and no key derived), no export key was
+            // derived, no file was about to be replaced.
+            assert_eq!(reached, [], "{name}");
+            vault.assert_file_untouched(name);
+        }
+
+        // Whatever the arguments: a locked handle does not get as far as
+        // looking at them. Each of these fails some other way on an open
+        // handle (see the control below).
+        let h = &vault.handle;
+        let nonsense = || "nonsense".to_string();
+        let checks: Vec<(&str, Result<(), FfiVaultError>)> = vec![
+            ("update_entry, unknown id", h.update_entry(nonsense(), None, nonsense(), None).map(drop)),
+            ("delete_entry, unknown id", h.delete_entry(nonsense())),
+            ("current_code, unknown id", h.current_code(nonsense()).map(drop)),
+            ("next_code on the HOTP entry", h.next_code(vault.hotp.id.clone()).map(drop)),
+            ("generate_hotp_code on the TOTP entry", h.generate_hotp_code(vault.totp.id.clone()).map(drop)),
+            ("reorder, unknown id", h.reorder(vec![nonsense()])),
+            ("export, passphrase too short", h.export_to_passphrase("short".to_string()).map(drop)),
+            ("import, not a vault file", h.import_ferrumvault(b"nonsense".to_vec(), nonsense()).map(drop)),
+            ("import, wrong passphrase", h.import_ferrumvault(backup.clone(), nonsense()).map(drop)),
+            ("import, not a migration link", h.import_google_migration(nonsense()).map(drop)),
+            ("import, not CXF", h.import_cxf(nonsense()).map(drop)),
+            ("import, not Aegis", h.import_aegis(nonsense()).map(drop)),
+            ("import, not 2FAS", h.import_twofas(nonsense()).map(drop)),
+            ("import, not Proton", h.import_proton(nonsense()).map(drop)),
+        ];
+        for (what, result) in checks {
+            assert_eq!(result, Err(FfiVaultError::Locked), "{what}");
+        }
+        vault.assert_file_untouched("after every call on the locked handle");
+
+        // The control: on an open handle those same arguments are each
+        // refused for their own reason, so `Locked` above was not standing
+        // in for one of them.
+        let open = LockTestVault::new("lock-every-method-control");
+        let h = &open.handle;
+        assert_eq!(h.update_entry(nonsense(), None, nonsense(), None).unwrap_err(), FfiVaultError::EntryNotFound);
+        assert_eq!(h.next_code(open.hotp.id.clone()).unwrap_err(), FfiVaultError::NotApplicableForHotp);
+        assert_eq!(h.generate_hotp_code(open.totp.id.clone()).unwrap_err(), FfiVaultError::NotApplicableForTotp);
+        assert!(matches!(
+            h.export_to_passphrase("short".to_string()).unwrap_err(),
+            FfiVaultError::PassphraseTooShort { .. }
+        ));
+        assert!(matches!(h.import_ferrumvault(b"nonsense".to_vec(), nonsense()).unwrap_err(), FfiVaultError::Malformed(_)));
+        assert_eq!(h.import_ferrumvault(backup, nonsense()).unwrap_err(), FfiVaultError::WrongPassphrase);
+        assert!(matches!(h.import_cxf(nonsense()).unwrap_err(), FfiVaultError::CxfMalformed(_)));
+
+        // And the file the locked handle left behind is a vault a new
+        // session opens, with what was in it.
+        assert_eq!(vault.ids_in_file().len(), 2);
+    }
+
+    #[test]
+    fn locking_twice_or_from_several_threads_at_once_is_the_same_as_locking_once() {
+        let vault = LockTestVault::new("lock-twice");
+
+        vault.handle.lock();
+        vault.handle.lock();
+        vault.assert_locked_and_wiped("locked twice");
+
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let handle = Arc::clone(&vault.handle);
+                std::thread::spawn(move || {
+                    handle.lock();
+                    handle.list_entries()
+                })
+            })
+            .collect();
+        for thread in threads {
+            assert_eq!(thread.join().unwrap(), Err(FfiVaultError::Locked));
+        }
+        vault.assert_locked_and_wiped("locked from eight threads");
+        vault.assert_file_untouched("locking");
+
+        // A handle that never held an entry, and never wrote a file, locks
+        // just the same — and writes none.
+        let path = unique_temp_path("lock-empty");
+        let empty = open_handle(&path, &LOCK_TEST_KEY);
+        empty.lock();
+        assert_eq!(empty.add_entry(sample_draft()).unwrap_err(), FfiVaultError::Locked);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn locking_drops_the_vault_state_at_once_whoever_else_still_holds_the_handle() {
+        // This is the case dropping the handle cannot cover: another
+        // reference to it is alive — a call still running on another
+        // thread holds one for as long as it runs.
+        let vault = LockTestVault::new("lock-drops-state");
+        let held_elsewhere = Arc::clone(&vault.handle);
+        assert!(vault.state.upgrade().is_some(), "open: the state is alive");
+
+        vault.handle.lock();
+        assert!(vault.state.upgrade().is_none(), "locked: the state is gone, with a reference still out");
+        assert_eq!(held_elsewhere.current_code(vault.totp.id.clone()).unwrap_err(), FfiVaultError::Locked);
+    }
+
+    #[test]
+    fn dropping_the_last_reference_to_a_handle_drops_the_vault_state_too() {
+        let path = unique_temp_path("drop-wipes");
+        let handle = open_handle(&path, &LOCK_TEST_KEY);
+        handle.add_entry(sample_draft()).unwrap();
+        let state = state_of(&handle);
+
+        // Not while another reference is alive — which is why the shell
+        // must call `lock` and not rely on this…
+        let other = Arc::clone(&handle);
+        drop(handle);
+        assert!(state.upgrade().is_some());
+        // …but when the last one goes.
+        drop(other);
+        assert!(state.upgrade().is_none());
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Compiles only while what a handle holds is held in the types that
+    /// overwrite themselves when dropped. (That they do is tested in
+    /// `crypto`; that locking drops them, just above.)
+    #[test]
+    fn what_a_handle_holds_is_held_in_the_wiping_types() {
+        let vault = LockTestVault::new("lock-types");
+        let mut guard = vault.handle.guard();
+        let state: &mut VaultState = unlocked(&mut guard).unwrap();
+
+        let _: &crypto::VaultKey = &state.vault_key;
+        let _: &crypto::SecretString = &state.contents.entries[0].secret;
+        // And nothing of either is shown if the state's parts are printed.
+        let printed = format!("{:?} {:?}", state.vault_key, state.contents);
+        assert!(printed.contains("VaultKey(..)") && printed.contains("secret: Secret(..)"), "{printed}");
+        assert!(!printed.contains("JBSWY3DPEHPK3PXP"), "{printed}");
+    }
+
+    // ---- A lock that lands in the middle of an operation ------------------
+
+    #[test]
+    fn the_handles_mutex_is_free_while_an_import_reads_and_an_export_derives_and_held_for_every_write() {
+        // The three checkpoints are where the lock tests below say they
+        // are. `try_lock` from the thread that is at the checkpoint: it
+        // succeeds exactly when nobody — this thread included — holds the
+        // mutex.
+        let vault = LockTestVault::new("lock-checkpoints");
+        let backup = a_backup();
+        let handle = Arc::clone(&vault.handle);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = Rc::clone(&seen);
+
+        let ((), reached) = run_with_checkpoints(
+            move |point| {
+                let mutex_held = match handle.inner.try_lock() {
+                    Ok(_) => false,
+                    Err(TryLockError::WouldBlock) => true,
+                    Err(TryLockError::Poisoned(_)) => panic!("the mutex is poisoned"),
+                };
+                log.borrow_mut().push((point, mutex_held));
+            },
+            || {
+                for (name, call) in one_call_of_every_method(&vault, &backup) {
+                    assert_eq!(call(&vault.handle), Ok(()), "{name}");
+                }
+            },
+        );
+
+        assert_eq!(reached.len(), seen.borrow().len());
+        for (point, mutex_held) in seen.borrow().iter() {
+            let expected = match point {
+                // The slow, untrusted part is over and the vault has not
+                // been touched yet: a lock can land here.
+                Checkpoint::ImportRead | Checkpoint::ExportKeyDerived => false,
+                // The file is replaced with the mutex held: `lock`, which
+                // takes the same mutex, cannot land between a save's
+                // decision to write and its write.
+                Checkpoint::ReplacingFile => true,
+            };
+            assert_eq!(*mutex_held, expected, "{point:?}");
+        }
+        // Eight imports, one export, and fourteen saves (the eight imports'
+        // and six other changes').
+        let count = |wanted: Checkpoint| reached.iter().filter(|point| **point == wanted).count();
+        assert_eq!(count(Checkpoint::ImportRead), 8);
+        assert_eq!(count(Checkpoint::ExportKeyDerived), 1);
+        assert_eq!(count(Checkpoint::ReplacingFile), 14);
+    }
+
+    #[test]
+    fn an_import_that_has_read_its_file_when_the_lock_lands_ends_locked_with_nothing_written() {
+        // For every import — the `.ferrumvault` one has just finished its
+        // key derivation at this point — the handle is locked after the
+        // import has read its input and before it takes the mutex to merge.
+        let backup = a_backup();
+        let mut imports_interrupted = 0;
+
+        for index in 0..23 {
+            let vault = LockTestVault::new("lock-mid-import");
+            let (name, call) = one_call_of_every_method(&vault, &backup).swap_remove(index);
+            if !name.starts_with("import_") {
+                continue;
+            }
+            imports_interrupted += 1;
+
+            let handle = Arc::clone(&vault.handle);
+            let (result, reached) = run_with_checkpoints(
+                move |point| {
+                    if point == Checkpoint::ImportRead {
+                        handle.lock();
+                    }
+                },
+                || call(&vault.handle),
+            );
+
+            assert_eq!(result, Err(FfiVaultError::Locked), "{name}");
+            assert_eq!(reached, [Checkpoint::ImportRead], "{name}: it read its input and never reached a write");
+            vault.assert_file_untouched(name);
+            vault.assert_locked_and_wiped(name);
+            assert_eq!(vault.ids_in_file(), {
+                let mut ids = vec![vault.totp.id.clone(), vault.hotp.id.clone()];
+                ids.sort();
+                ids
+            });
+        }
+        assert_eq!(imports_interrupted, 8, "every import method there is");
+    }
+
+    #[test]
+    fn an_export_whose_key_is_derived_when_the_lock_lands_ends_locked_and_returns_no_file() {
+        let vault = LockTestVault::new("lock-mid-export");
+
+        let handle = Arc::clone(&vault.handle);
+        let (result, reached) = run_with_checkpoints(
+            move |point| {
+                if point == Checkpoint::ExportKeyDerived {
+                    handle.lock();
+                }
+            },
+            || vault.handle.export_to_passphrase(BACKUP_PASSPHRASE.to_string()),
+        );
+
+        // No file comes back — not even an encrypted one: the vault it
+        // would have been made from was wiped before it could be sealed.
+        assert_eq!(result, Err(FfiVaultError::Locked));
+        assert_eq!(reached, [Checkpoint::ExportKeyDerived]);
+        vault.assert_file_untouched("export");
+        vault.assert_locked_and_wiped("export");
+    }
+
+    #[test]
+    fn a_lock_that_arrives_during_a_save_waits_for_it_and_the_save_stands() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        use std::time::Duration;
+
+        let vault = LockTestVault::new("lock-during-save");
+        let handle = Arc::clone(&vault.handle);
+        let (lock_returned, has_lock_returned) = channel::<()>();
+        let locker: Rc<RefCell<Option<std::thread::JoinHandle<()>>>> = Rc::new(RefCell::new(None));
+        let locker_slot = Rc::clone(&locker);
+
+        let (result, reached) = run_with_checkpoints(
+            move |point| {
+                assert_eq!(point, Checkpoint::ReplacingFile);
+                // This thread is inside a save, about to replace the file.
+                // Another thread asks for the lock now.
+                let handle = Arc::clone(&handle);
+                let lock_returned = lock_returned.clone();
+                *locker_slot.borrow_mut() = Some(std::thread::spawn(move || {
+                    handle.lock();
+                    let _ = lock_returned.send(());
+                }));
+
+                // It does not get it while the save is in progress. This
+                // wait cannot fail a correct `lock` by being too short: the
+                // other thread is blocked on a mutex this thread holds, for
+                // as long as this thread likes.
+                assert_eq!(
+                    has_lock_returned.recv_timeout(Duration::from_millis(200)),
+                    Err(RecvTimeoutError::Timeout),
+                    "lock() returned while a save was in progress"
+                );
+            },
+            || vault.handle.add_entry(another_draft()),
+        );
+
+        // The save finished and its result stands…
+        let added = result.expect("the save that was in progress completes");
+        assert_eq!(reached, [Checkpoint::ReplacingFile]);
+        // …and then the lock went through.
+        locker.borrow_mut().take().expect("the locking thread was started").join().unwrap();
+        vault.assert_locked_and_wiped("after the save");
+
+        let file_after_the_save = std::fs::read(&vault.path).unwrap();
+        assert_ne!(file_after_the_save, vault.file_before);
+        assert!(vault.ids_in_file().contains(&added.id), "what the save wrote is in the file");
+
+        // Nothing is written after the lock.
+        assert_eq!(vault.handle.add_entry(sample_draft()).unwrap_err(), FfiVaultError::Locked);
+        assert_eq!(vault.handle.delete_entry(added.id).unwrap_err(), FfiVaultError::Locked);
+        assert_eq!(std::fs::read(&vault.path).unwrap(), file_after_the_save);
+        assert_eq!(file_names_in(&vault.dir), vec![VAULT_FILE_NAME.to_string()]);
+    }
+
+    // ---- Two handles on one path ------------------------------------------
+
+    #[test]
+    fn a_handle_that_was_locked_cannot_overwrite_what_a_later_handle_saved() {
+        // The app locks; the shell locks its handle; the user unlocks and
+        // the shell opens a new one. A call that was still running on the
+        // old handle — an import that had read its file — comes back to
+        // find it locked. Before there was a lock, that import wrote the
+        // old handle's whole view of the vault over the new handle's saves.
+        let vault = LockTestVault::new("lock-stale-handle");
+        let backup = a_backup();
+        let old = Arc::clone(&vault.handle);
+        let path = vault.path.clone();
+        let added_by_the_new_session: Rc<RefCell<Option<FfiEntry>>> = Rc::new(RefCell::new(None));
+        let slot = Rc::clone(&added_by_the_new_session);
+
+        let (result, _) = run_with_checkpoints(
+            move |point| {
+                if point == Checkpoint::ImportRead {
+                    old.lock();
+                    let new_session = open_handle(&path, &LOCK_TEST_KEY);
+                    *slot.borrow_mut() = Some(new_session.add_entry(another_draft()).unwrap());
+                }
+            },
+            || vault.handle.import_ferrumvault(backup.clone(), BACKUP_PASSPHRASE.to_string()),
+        );
+
+        assert_eq!(result.unwrap_err(), FfiVaultError::Locked);
+        let added = added_by_the_new_session.borrow_mut().take().unwrap();
+        let ids = vault.ids_in_file();
+        assert!(ids.contains(&added.id), "the new session's account is still in the file");
+        assert_eq!(ids.len(), 3, "and the old handle's import added nothing to it");
+    }
+
+    #[test]
+    fn two_open_handles_on_one_path_still_lose_each_others_saves() {
+        // NOT a behaviour to keep: this pins a defect that is still open
+        // (`docs/FIXPLAN.md`, "two live handles on one path"), so that it
+        // is stated exactly and so that fixing it means changing this test
+        // on purpose. Locking closes the case above — a handle the shell
+        // has locked. It does nothing for two handles that are both open:
+        // each holds its own copy of the vault and each save writes the
+        // whole of it.
+        let vault = LockTestVault::new("two-open-handles");
+        let first = &vault.handle;
+        let second = open_handle(&vault.path, &LOCK_TEST_KEY);
+
+        let from_first = first.add_entry(another_draft()).unwrap();
+        // The second handle does not know about that account, and its next
+        // save — of anything — writes a file without it.
+        second.set_favorite(vault.totp.id.clone(), true).unwrap();
+
+        let ids = vault.ids_in_file();
+        assert!(!ids.contains(&from_first.id), "the first handle's save was overwritten");
+        assert_eq!(ids.len(), 2);
+    }
+
+    // ---- What is handed to the shell is built without leaving pieces behind
+
+    #[test]
+    fn the_plain_text_exports_are_each_built_in_one_buffer_of_exactly_their_length() {
+        // A buffer reserved at its final length has no room to spare; one
+        // that grew to fit — leaving each shorter buffer behind, with seeds
+        // in it — does, because growing at least doubles it.
+        let path = unique_temp_path("export-buffers");
+        let handle = open_handle(&path, &LOCK_TEST_KEY);
+        for index in 0..37 {
+            let secret = uri::encode_base32_secret(&[index as u8 + 1; 20]);
+            handle.add_entry(typed_draft(Some("Example & Co"), &format!("user {index}"), secret.expose())).unwrap();
+        }
+
+        let list = handle.export_otpauth_list().unwrap();
+        assert_eq!(list.lines().count(), 37);
+        assert_eq!(list.capacity(), list.len());
+
+        let cxf = handle.export_cxf().unwrap().data;
+        assert_eq!(cxf.capacity(), cxf.len());
+
+        let link = handle.entry_otpauth_uri(handle.list_entries().unwrap()[0].id.clone()).unwrap();
+        assert_eq!(link.capacity(), link.len());
+
+        // An empty vault exports an empty list, not an error.
+        let empty_path = unique_temp_path("export-buffers-empty");
+        assert_eq!(open_handle(&empty_path, &LOCK_TEST_KEY).export_otpauth_list().unwrap(), "");
+
+        let _ = std::fs::remove_file(&path);
     }
 }

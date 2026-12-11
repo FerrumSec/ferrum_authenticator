@@ -32,6 +32,12 @@
 //! deliberately *not* passphrase-protected, unlike `export_to_passphrase`;
 //! see those two methods' doc comments for the shell's re-authentication
 //! and warning responsibility.
+//!
+//! [`VaultHandle`]'s `lock` is what a shell calls when the app locks: it
+//! wipes the vault key and every seed the handle holds, and every later
+//! call on that handle fails with [`FfiVaultError`]'s `Locked`. What the
+//! core wipes from memory, and what it cannot, is listed in
+//! `core/README.md`.
 
 mod codegen;
 mod entry;

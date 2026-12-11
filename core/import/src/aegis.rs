@@ -137,7 +137,7 @@ fn build_entry(
         .and_then(JsonValue::as_str)
         .ok_or_else(|| "missing \"info.secret\" field".to_string())?;
     let secret_bytes = uri::decode_base32_secret(secret_text).map_err(|e| format!("invalid secret: {e}"))?;
-    let secret = uri::encode_base32_secret(&secret_bytes);
+    let secret = uri::encode_base32_secret(secret_bytes.expose());
 
     let algorithm = match info.get("algo").and_then(JsonValue::as_str) {
         Some(a) => algorithm_from_aegis(a)?,
@@ -213,7 +213,10 @@ fn build_entry(
 pub fn parse_aegis_export(text: &str, unix_time: i64) -> Result<AegisBatch, AegisError> {
     ImportLimit::check_size(text.len())?;
 
-    let root: JsonValue = serde_json::from_str(text).map_err(|e| AegisError::Malformed(e.to_string()))?;
+    // Wiped when this function returns: the tree holds every seed in the
+    // file.
+    let root = crate::read_secret_json(text).map_err(AegisError::Malformed)?;
+    let root = root.expose();
 
     let header = root
         .get("header")
@@ -232,10 +235,11 @@ pub fn parse_aegis_export(text: &str, unix_time: i64) -> Result<AegisBatch, Aegi
         return Err(AegisError::Encrypted);
     }
 
-    let entries = db
+    // Read where they are, in the tree: no second copy of the entries.
+    let entries: &[JsonValue] = db
         .get("entries")
         .and_then(JsonValue::as_array)
-        .cloned()
+        .map(Vec::as_slice)
         .unwrap_or_default();
 
     let mut out_entries = Vec::new();

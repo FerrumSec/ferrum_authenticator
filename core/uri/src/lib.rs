@@ -31,10 +31,21 @@
 //!
 //! How the label is split into issuer and account is described on
 //! [`parse_otpauth`].
+//!
+//! # Secrets
+//!
+//! A seed is held in `crypto`'s [`SecretBytes`]/[`SecretString`] — wiped
+//! when dropped, never printed — from the moment this crate has it:
+//! [`EntryDraft::secret`], what [`decode_base32_secret`] and
+//! [`encode_base32_secret`] return, and the link [`to_otpauth_uri`] writes
+//! (a link *is* the seed). Buffers a seed is built in are reserved at their
+//! final size first, so none is left behind half-filled by a reallocation.
+//! What is outside this crate's reach — the text a caller passes in, and
+//! copies the `url` parser makes while it works — is said where it applies.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 
+pub use crypto::{SecretBytes, SecretString};
 use otp::Algorithm;
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use url::Url;
@@ -109,7 +120,9 @@ pub struct EntryDraft {
     pub account: String,
     /// Decoded raw secret bytes (never the Base32 text) — see
     /// [`decode_base32_secret`] for the normalization this came through.
-    pub secret: Vec<u8>,
+    /// Wiped when the draft is dropped; `{:?}` of a draft shows
+    /// `Secret(..)` here.
+    pub secret: SecretBytes,
     pub algorithm: Algorithm,
     pub digits: u32,
     /// Set for [`OtpType::Totp`]; `None` for [`OtpType::Hotp`].
@@ -165,12 +178,21 @@ pub enum UriError {
 /// Normalizes a user- or QR-provided Base32 secret per FR-AC-2: accepts
 /// embedded spaces, lower case, and missing padding, independently of one
 /// another (any combination is handled, not just the first match).
-fn normalize_base32(input: &str) -> String {
-    let mut cleaned: String = input.chars().filter(|c| !c.is_whitespace()).collect();
-    cleaned = cleaned.to_ascii_uppercase();
-    let remainder = cleaned.len() % 8;
+///
+/// Written into one buffer reserved before the first character goes in —
+/// the text without its whitespace is no longer than the input, and padding
+/// adds at most seven characters — and wiped when the caller drops it.
+fn normalize_base32(input: &str) -> SecretString {
+    let mut cleaned = SecretString::new(String::with_capacity(input.len() + 8));
+    let text = cleaned.expose_mut();
+    for c in input.chars().filter(|c| !c.is_whitespace()) {
+        text.push(c.to_ascii_uppercase());
+    }
+    let remainder = text.len() % 8;
     if remainder != 0 {
-        cleaned.push_str(&"=".repeat(8 - remainder));
+        for _ in remainder..8 {
+            text.push('=');
+        }
     }
     cleaned
 }
@@ -179,15 +201,25 @@ fn normalize_base32(input: &str) -> String {
 /// (FR-AC-2). Returns the raw secret bytes, or a [`UriError`] describing
 /// why the text isn't valid Base32 — never a panic, since this runs on
 /// text a user may have mistyped or a QR scanner may have mis-read.
-pub fn decode_base32_secret(input: &str) -> Result<Vec<u8>, UriError> {
+///
+/// The bytes come back as [`SecretBytes`]. They are decoded into a buffer
+/// this function owns, so that when the text turns out to be invalid
+/// part-way through, what was decoded up to there is wiped as well.
+pub fn decode_base32_secret(input: &str) -> Result<SecretBytes, UriError> {
     let normalized = normalize_base32(input);
-    if normalized.is_empty() {
+    let text = normalized.expose().as_bytes();
+    if text.is_empty() {
         return Err(UriError::EmptySecret);
     }
-    let decoded = data_encoding::BASE32
-        .decode(normalized.as_bytes())
+    let room = data_encoding::BASE32
+        .decode_len(text.len())
         .map_err(|e| UriError::InvalidSecret(e.to_string()))?;
-    if decoded.is_empty() {
+    let mut decoded = SecretBytes::new(vec![0u8; room]);
+    let len = data_encoding::BASE32
+        .decode_mut(text, decoded.expose_mut())
+        .map_err(|partial| UriError::InvalidSecret(partial.error.to_string()))?;
+    decoded.expose_mut().truncate(len);
+    if decoded.expose().is_empty() {
         return Err(UriError::EmptySecret);
     }
     Ok(decoded)
@@ -195,8 +227,10 @@ pub fn decode_base32_secret(input: &str) -> Result<Vec<u8>, UriError> {
 
 /// Encodes raw secret bytes as unpadded upper-case Base32 — the
 /// conventional `otpauth://` `secret` parameter form most producers emit.
-pub fn encode_base32_secret(secret: &[u8]) -> String {
-    data_encoding::BASE32_NOPAD.encode(secret)
+/// One allocation of exactly the encoded length, returned as a
+/// [`SecretString`].
+pub fn encode_base32_secret(secret: &[u8]) -> SecretString {
+    SecretString::new(data_encoding::BASE32_NOPAD.encode(secret))
 }
 
 /// Percent-decodes (part of) a label. The error text is the decoder's own
@@ -288,9 +322,29 @@ fn split_label(raw_label: &str, issuer_param: Option<String>) -> Result<(Option<
 /// with [`UriError::Malformed`] — never resolved first-wins or last-wins.
 /// Other (unrecognized) parameters are kept in `extra_params`; if one of
 /// those is repeated the last value is kept.
+///
+/// # What is wiped
+///
+/// The link is a seed. `uri` itself is the caller's, to wipe or not. Of
+/// what this function makes from it: the parsed link (the `url` crate keeps
+/// the whole text in a buffer of its own) is overwritten before this
+/// returns, on success and on every error; the `secret` parameter's value
+/// goes straight into a [`SecretString`], and the decoded seed into the
+/// draft's [`SecretBytes`]. Not reachable from here: a buffer `url`
+/// outgrew while parsing (it starts at the input's length, and only a link
+/// that needs percent-encoding added outgrows it), and the percent-decoded
+/// copy `url` makes of a `secret` value that contains `%` or `+`.
 pub fn parse_otpauth(uri: &str) -> Result<EntryDraft, UriError> {
     let url = Url::parse(uri).map_err(|e| UriError::Malformed(e.to_string()))?;
+    let parsed = parse_url(&url);
+    // `url`'s buffer holds the link. Taken out of it and wiped, whatever
+    // `parse_url` made of it.
+    drop(SecretString::new(String::from(url)));
+    parsed
+}
 
+/// [`parse_otpauth`] proper, on a link `url` has already taken apart.
+fn parse_url(url: &Url) -> Result<EntryDraft, UriError> {
     if url.scheme() != "otpauth" {
         return Err(UriError::WrongScheme(url.scheme().to_string()));
     }
@@ -313,10 +367,15 @@ pub fn parse_otpauth(uri: &str) -> Result<EntryDraft, UriError> {
     // anything left over is preserved rather than dropped. `query_pairs`
     // hands back percent-decoded names, so `%73ecret` counts as `secret`
     // here exactly as it does everywhere below.
+    //
+    // The `secret` value never goes into the map: it is put straight into a
+    // value that is wiped, so that no way out of this function — there are
+    // a dozen `return Err`s below — leaves it behind in a plain `String`.
     let mut params: BTreeMap<String, String> = BTreeMap::new();
+    let mut secret_text: Option<SecretString> = None;
     for (k, v) in url.query_pairs() {
         if let Some(name) = SINGLE_USE_PARAMS.iter().find(|name| **name == k) {
-            if params.contains_key(*name) {
+            if params.contains_key(*name) || (*name == "secret" && secret_text.is_some()) {
                 // `name` is one of six fixed words — nothing from the link
                 // itself is quoted here, least of all either value.
                 return Err(UriError::Malformed(format!(
@@ -324,7 +383,11 @@ pub fn parse_otpauth(uri: &str) -> Result<EntryDraft, UriError> {
                 )));
             }
         }
-        params.insert(k.into_owned(), v.into_owned());
+        if k == "secret" {
+            secret_text = Some(SecretString::new(v.into_owned()));
+        } else {
+            params.insert(k.into_owned(), v.into_owned());
+        }
     }
 
     let query_issuer = params.remove("issuer").filter(|s| !s.is_empty());
@@ -333,8 +396,8 @@ pub fn parse_otpauth(uri: &str) -> Result<EntryDraft, UriError> {
         return Err(UriError::MissingLabel);
     }
 
-    let secret_text = params.remove("secret").ok_or(UriError::MissingSecret)?;
-    let secret = decode_base32_secret(&secret_text)?;
+    let secret_text = secret_text.ok_or(UriError::MissingSecret)?;
+    let secret = decode_base32_secret(secret_text.expose())?;
 
     let algorithm = match params.remove("algorithm") {
         None => DEFAULT_ALGORITHM,
@@ -424,7 +487,37 @@ pub fn parse_otpauth(uri: &str) -> Result<EntryDraft, UriError> {
 /// counter, is written without that parameter: the first reads back with
 /// the default period of 30 seconds, the second is not a link the parser
 /// accepts.
-pub fn to_otpauth_uri(entry: &EntryDraft) -> String {
+///
+/// The link is returned as a [`SecretString`] — it carries the seed — and is
+/// written into a buffer reserved at exactly its final length, so no
+/// shorter buffer holding the seed is left behind by a reallocation.
+pub fn to_otpauth_uri(entry: &EntryDraft) -> SecretString {
+    let secret = encode_base32_secret(entry.secret.expose());
+
+    // Two passes over the same writer: the first only counts, the second
+    // writes into a buffer of exactly that size.
+    let mut length = LengthOnly(0);
+    let _ = write_otpauth_uri(entry, secret.expose(), &mut length);
+    let mut uri = SecretString::new(String::with_capacity(length.0));
+    // Writing into a `String` cannot fail.
+    let _ = write_otpauth_uri(entry, secret.expose(), uri.expose_mut());
+    uri
+}
+
+/// A sink that keeps nothing of what is written to it but its length.
+struct LengthOnly(usize);
+
+impl std::fmt::Write for LengthOnly {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.0 += text.len();
+        Ok(())
+    }
+}
+
+/// Writes the link for `entry`, whose seed in Base32 is `secret_base32`, to
+/// `out`. The only implementation of the link's layout: [`to_otpauth_uri`]
+/// runs it twice.
+fn write_otpauth_uri<W: std::fmt::Write>(entry: &EntryDraft, secret_base32: &str, out: &mut W) -> std::fmt::Result {
     let issuer = entry.issuer.as_deref().filter(|issuer| !issuer.is_empty());
 
     let label = match issuer {
@@ -444,16 +537,13 @@ pub fn to_otpauth_uri(entry: &EntryDraft) -> String {
         None => encode_component(&entry.account),
     };
 
+    write!(out, "otpauth://{}/{}?secret=", entry.otp_type.as_host_str(), label)?;
     // The secret needs no encoding: unpadded Base32 is `A`–`Z` and `2`–`7`.
-    let mut uri = format!(
-        "otpauth://{}/{}?secret={}",
-        entry.otp_type.as_host_str(),
-        label,
-        encode_base32_secret(&entry.secret),
-    );
+    // Handed to the sink as it is, not through a formatter.
+    out.write_str(secret_base32)?;
 
     if let Some(issuer) = issuer {
-        let _ = write!(uri, "&issuer={}", encode_component(issuer));
+        write!(out, "&issuer={}", encode_component(issuer))?;
     }
 
     let algorithm_str = match entry.algorithm {
@@ -461,18 +551,18 @@ pub fn to_otpauth_uri(entry: &EntryDraft) -> String {
         Algorithm::Sha256 => "SHA256",
         Algorithm::Sha512 => "SHA512",
     };
-    let _ = write!(uri, "&algorithm={algorithm_str}");
-    let _ = write!(uri, "&digits={}", entry.digits);
+    write!(out, "&algorithm={algorithm_str}")?;
+    write!(out, "&digits={}", entry.digits)?;
 
     match entry.otp_type {
         OtpType::Totp => {
             if let Some(period) = entry.period_secs {
-                let _ = write!(uri, "&period={period}");
+                write!(out, "&period={period}")?;
             }
         }
         OtpType::Hotp => {
             if let Some(counter) = entry.counter {
-                let _ = write!(uri, "&counter={counter}");
+                write!(out, "&counter={counter}")?;
             }
         }
     }
@@ -487,10 +577,10 @@ pub fn to_otpauth_uri(entry: &EntryDraft) -> String {
         if is_consumed_by_parser(entry.otp_type, key) {
             continue;
         }
-        let _ = write!(uri, "&{}={}", encode_component(key), encode_component(value));
+        write!(out, "&{}={}", encode_component(key), encode_component(value))?;
     }
 
-    uri
+    Ok(())
 }
 
 /// Whether [`parse_otpauth`] takes a parameter called `name` out of the
@@ -534,8 +624,8 @@ mod tests {
         // "hello world" (11 bytes) base32-encodes to 18 chars + "======".
         let padded = data_encoding::BASE32.encode(b"hello world");
         let unpadded = padded.trim_end_matches('=');
-        assert_eq!(decode_base32_secret(unpadded).unwrap(), b"hello world");
-        assert_eq!(decode_base32_secret(&padded).unwrap(), b"hello world");
+        assert_eq!(decode_base32_secret(unpadded).unwrap().expose().as_slice(), b"hello world");
+        assert_eq!(decode_base32_secret(&padded).unwrap().expose().as_slice(), b"hello world");
     }
 
     #[test]
@@ -548,7 +638,7 @@ mod tests {
             .enumerate()
             .map(|(i, c)| if i > 0 && i % 4 == 0 { format!(" {c}") } else { c.to_string() })
             .collect::<String>();
-        assert_eq!(decode_base32_secret(&mangled).unwrap(), b"hello world");
+        assert_eq!(decode_base32_secret(&mangled).unwrap().expose().as_slice(), b"hello world");
     }
 
     #[test]
@@ -838,13 +928,103 @@ mod tests {
 
     // ---- Round-trip: parse -> serialize -> parse, semantic equivalence -
 
+    // ---- Secrets are held in the wiping type, and built without being
+    // ---- left behind in a buffer that was outgrown
+
+    /// Compiles only while every seed-bearing value this crate hands out
+    /// is `crypto`'s wiping wrapper (whose overwrite-on-drop is tested once,
+    /// in `crypto`). Changing one of them back to a plain `String` or
+    /// `Vec<u8>` is a compile error here.
+    #[test]
+    fn every_seed_this_crate_hands_out_is_held_in_the_wiping_type() {
+        let draft = parse_otpauth("otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP").unwrap();
+        let _: &SecretBytes = &draft.secret;
+        let _: SecretBytes = decode_base32_secret("JBSWY3DPEHPK3PXP").unwrap();
+        let _: SecretString = encode_base32_secret(b"12345678901234567890");
+        let _: SecretString = to_otpauth_uri(&draft);
+        let _: SecretString = normalize_base32("jbsw y3dp");
+    }
+
+    #[test]
+    fn a_draft_does_not_print_its_secret() {
+        let draft = parse_otpauth("otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP").unwrap();
+        let printed = format!("{draft:?} {draft:#?}");
+        assert!(printed.contains("secret: Secret(..)"), "{printed}");
+        // Neither as the bytes `Debug` would list ("Hello!\u{de}\u{ad}\u{be}\u{ef}"
+        // is 72, 101, 108, …) nor as text.
+        assert!(!printed.contains("72, 101") && !printed.contains("JBSWY"), "{printed}");
+        // The names are still there: this is the secret being withheld, not
+        // the whole draft.
+        assert!(printed.contains("alice") && printed.contains("Example"));
+    }
+
+    #[test]
+    fn a_written_link_is_built_in_one_buffer_of_exactly_its_length() {
+        // The buffer is reserved at the link's final length before the seed
+        // is written into it. A buffer that had to grow instead — which is
+        // what leaves a copy of the seed behind in the one it outgrew — ends
+        // up with room to spare, because growing at least doubles it.
+        let mut drafts = vec![
+            totp_draft(None, "a"),
+            totp_draft(Some("Example"), "alice@example.com"),
+            totp_draft(Some("AT&T / Disney+ : 100%"), "ünïcödé name with spaces"),
+            totp_draft(None, ".."),
+        ];
+        let mut with_extras = totp_draft(Some("Example"), "alice");
+        with_extras.extra_params = vec![
+            ("image".to_string(), "https://example.com/a b.png".to_string()),
+            ("secret".to_string(), "not written".to_string()),
+            ("counter".to_string(), "7".to_string()),
+        ];
+        drafts.push(with_extras);
+        let mut hotp = totp_draft(Some("Example"), "alice");
+        hotp.otp_type = OtpType::Hotp;
+        hotp.period_secs = None;
+        hotp.counter = Some(u64::MAX);
+        hotp.secret = SecretBytes::new(vec![0xA5; 64]);
+        drafts.push(hotp);
+
+        for draft in &drafts {
+            let uri = to_otpauth_uri(draft);
+            assert_eq!(
+                uri.expose().capacity(),
+                uri.expose().len(),
+                "{} characters in a buffer of {}",
+                uri.expose().len(),
+                uri.expose().capacity()
+            );
+        }
+    }
+
+    #[test]
+    fn a_secret_is_normalized_in_one_buffer_that_is_never_outgrown() {
+        // Reserved once, at the most the result can need: the input's own
+        // length plus padding. If the text had outgrown what was reserved,
+        // the buffer would have been replaced by a larger one.
+        for input in [
+            "",
+            "a",
+            "jbswy3dpehpk3pxp",
+            "JBSW Y3DP EHPK 3PXP",
+            "\u{2003}jb sw\u{a0}y3\tdp\n",
+            "nbswy3dpeb3w64tmmq",
+            "not-valid-base32-!!!",
+            "ünïcödé",
+        ] {
+            let normalized = normalize_base32(input);
+            assert_eq!(normalized.expose().capacity(), input.len() + 8, "{input:?}");
+            assert!(normalized.expose().len() <= input.len() + 7, "{input:?}");
+            assert_eq!(normalized.expose().len() % 8, 0, "{input:?}");
+        }
+    }
+
     #[test]
     fn round_trips_totp_entry() {
         let original = parse_otpauth(
             "otpauth://totp/Example:alice@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Example&algorithm=SHA256&digits=8&period=60",
         )
         .unwrap();
-        let serialized = to_otpauth_uri(&original);
+        let serialized = to_otpauth_uri(&original).release();
         let reparsed = parse_otpauth(&serialized).unwrap();
         assert_eq!(original, reparsed);
     }
@@ -855,7 +1035,7 @@ mod tests {
             "otpauth://hotp/Example:alice@example.com?secret=JBSWY3DPEHPK3PXP&counter=42",
         )
         .unwrap();
-        let serialized = to_otpauth_uri(&original);
+        let serialized = to_otpauth_uri(&original).release();
         let reparsed = parse_otpauth(&serialized).unwrap();
         assert_eq!(original, reparsed);
     }
@@ -864,7 +1044,7 @@ mod tests {
     fn round_trips_entry_without_issuer() {
         let original =
             parse_otpauth("otpauth://totp/alice@example.com?secret=JBSWY3DPEHPK3PXP").unwrap();
-        let serialized = to_otpauth_uri(&original);
+        let serialized = to_otpauth_uri(&original).release();
         let reparsed = parse_otpauth(&serialized).unwrap();
         assert_eq!(original, reparsed);
     }
@@ -875,7 +1055,7 @@ mod tests {
             "otpauth://totp/Example:alice@example.com?secret=JBSWY3DPEHPK3PXP&lock=true&foo=bar",
         )
         .unwrap();
-        let serialized = to_otpauth_uri(&original);
+        let serialized = to_otpauth_uri(&original).release();
         let reparsed = parse_otpauth(&serialized).unwrap();
         assert_eq!(original, reparsed);
     }
@@ -951,7 +1131,7 @@ mod tests {
 
         for (issuer, account) in cases {
             let draft = totp_draft(*issuer, account);
-            let uri = to_otpauth_uri(&draft);
+            let uri = to_otpauth_uri(&draft).release();
             assert_only_structure_is_unescaped(&uri);
 
             let reparsed = parse_otpauth(&uri).unwrap_or_else(|e| panic!("{uri} must parse: {e}"));
@@ -966,7 +1146,7 @@ mod tests {
         // read back with that second secret.
         let mut draft = totp_draft(Some("X&secret=AAAAAAAAAAAAAAAA&digits=8&algorithm=SHA512&period=60"), "eve");
         draft.account = "eve&secret=AAAAAAAAAAAAAAAA#&counter=7".to_string();
-        let uri = to_otpauth_uri(&draft);
+        let uri = to_otpauth_uri(&draft).release();
 
         for name in SINGLE_USE_PARAMS {
             assert!(uri.matches(&format!("{name}=")).count() <= 1, "{name} is named once at most in {uri}");
@@ -978,7 +1158,7 @@ mod tests {
 
     #[test]
     fn an_empty_issuer_is_written_as_no_issuer() {
-        let uri = to_otpauth_uri(&totp_draft(Some(""), "alice"));
+        let uri = to_otpauth_uri(&totp_draft(Some(""), "alice")).release();
         assert!(!uri.contains("issuer"), "{uri}");
         assert_eq!(parse_otpauth(&uri).unwrap(), totp_draft(None, "alice"));
     }
@@ -998,7 +1178,7 @@ mod tests {
             ("counter".to_string(), "4".to_string()),
             ("lock".to_string(), "a&b=c".to_string()),
         ];
-        let uri = to_otpauth_uri(&totp);
+        let uri = to_otpauth_uri(&totp).release();
         assert_only_structure_is_unescaped(&uri);
 
         let reparsed = parse_otpauth(&uri).unwrap();
@@ -1016,7 +1196,7 @@ mod tests {
         hotp.period_secs = None;
         hotp.counter = Some(3);
         hotp.extra_params = vec![("counter".to_string(), "99".to_string()), ("period".to_string(), "45".to_string())];
-        let reparsed = parse_otpauth(&to_otpauth_uri(&hotp)).unwrap();
+        let reparsed = parse_otpauth(&to_otpauth_uri(&hotp).release()).unwrap();
         assert_eq!(reparsed.counter, Some(3));
         assert_eq!(reparsed.extra_params, vec![("period".to_string(), "45".to_string())]);
     }
@@ -1070,7 +1250,7 @@ mod tests {
                 otp_type: if is_totp { OtpType::Totp } else { OtpType::Hotp },
                 issuer,
                 account,
-                secret,
+                secret: secret.into(),
                 algorithm,
                 digits,
                 period_secs: if is_totp { Some(period) } else { None },
@@ -1078,7 +1258,7 @@ mod tests {
                 extra_params: Vec::new(),
             };
 
-            let serialized = to_otpauth_uri(&entry);
+            let serialized = to_otpauth_uri(&entry).release();
             assert_only_structure_is_unescaped(&serialized);
             let reparsed = parse_otpauth(&serialized);
             proptest::prop_assert_eq!(reparsed, Ok(entry), "{}", serialized);
@@ -1111,7 +1291,7 @@ mod tests {
             }
 
             if let Ok(draft) = parse_otpauth(&uri) {
-                let rewritten = to_otpauth_uri(&draft);
+                let rewritten = to_otpauth_uri(&draft).release();
                 proptest::prop_assert_eq!(parse_otpauth(&rewritten), Ok(draft), "{} -> {}", uri, rewritten);
             }
         }

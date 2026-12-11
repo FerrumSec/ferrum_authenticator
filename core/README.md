@@ -11,10 +11,10 @@ bindings — they never parse untrusted input or run cryptography themselves (in
 | --- | --- |
 | `otp` | HOTP (RFC 4226) / TOTP (RFC 6238) generation, with the RFCs' test vectors |
 | `uri` | `otpauth://` parsing and writing (the two round-trip exactly), Base32 secret normalization |
-| `crypto` | Argon2id key derivation (over the NFC form of the passphrase), XChaCha20-Poly1305, passphrase key wrapping, key wiping |
+| `crypto` | Argon2id key derivation (over the NFC form of the passphrase), XChaCha20-Poly1305, passphrase key wrapping, and `Secret` — the one wrapper every seed, key, passphrase and decrypted payload in the core is held in, overwritten when dropped |
 | `vault` | The entry and tombstone model, the vault/export file format (`FORMAT.md` at the repo root is its specification), merge rules on import, the limits on imported files |
 | `import` | Importers for Google Authenticator migration codes, plain `otpauth://` lists, CXF 1.0, Aegis, 2FAS, Ente Auth and Proton Authenticator; the CXF writer |
-| `ffi` | The UniFFI interface surface the shells call (crate name `ferrum-ffi`, lib name `ferrum_ffi`): parsing, code generation, and `VaultHandle` — open, save, import, export |
+| `ffi` | The UniFFI interface surface the shells call (crate name `ferrum-ffi`, lib name `ferrum_ffi`): parsing, code generation, and `VaultHandle` — open, save, import, export, lock |
 
 All six are implemented; none is a stub. `core/fuzz/` holds the fuzz targets (its own workspace, never
 part of a shipped build).
@@ -135,6 +135,86 @@ device-arch build is ever needed on this toolchain (`aarch64-apple-ios`) alongsi
 one, that's the point to switch to `xcodebuild -create-xcframework` (bundling both arch slices'
 `.a` files plus the headers/module map) rather than juggling two sets of
 `LIBRARY_SEARCH_PATHS`/`HEADER_SEARCH_PATHS` by build configuration.
+
+## Secrets in memory: what is wiped, when, and what cannot be
+
+`VaultHandle::lock()` is what a shell calls the moment the app locks. It overwrites the vault key
+and every seed the handle holds and leaves the handle unusable for good: every later call fails
+with `FfiVaultError::Locked`, having read and written nothing. A call already running on another
+thread either finishes first (it was in the middle of changing or saving the vault; `lock` waits
+for it and its result stands) or ends in `Locked` with nothing written or returned (it was still
+deriving a key or parsing an import). Dropping the last reference to a handle wipes the same
+things, but only `lock` works while a call is still in flight. The details are in
+`ffi/src/vault_handle.rs`'s module documentation.
+
+Everything below is held in a type that overwrites itself when dropped — `crypto::VaultKey`,
+`crypto::Secret` (`SecretString`, `SecretBytes`), `vault::SecretJson` — so "is it wiped?" is a
+question about a field's type. Buffers a secret is built in are reserved at their final size first,
+so that none is left behind half-filled by a reallocation.
+
+| What | Wiped when |
+| --- | --- |
+| The vault key a handle holds | `lock()`; the handle is dropped |
+| Every entry's seed in an open vault | `lock()`; the handle is dropped; the entry is deleted (once the save has succeeded) or replaced by an import; any copy made for a save, a merge or a roll-back, when that copy is dropped |
+| The key bytes passed to `VaultHandle::new` (the core's copy) | before `new` returns |
+| A passphrase (the core's copy) and its NFC-normalized form | before `export_to_passphrase` / `import_ferrumvault` / `passphrase_strength` returns |
+| The key derived from a passphrase, and the Argon2id working memory (64 MiB) it was derived in | before the derivation returns, on success and on error |
+| What `argon2` and `blake2` keep of the passphrase (initial hash, final block hash, BLAKE2b state and buffered input) | as each goes out of use (those crates' `zeroize` features) |
+| What the cipher keeps of a key (its copy of the key, the ChaCha20 state, the one-time Poly1305 key and state) | when each seal or open ends (`chacha20poly1305`'s and `poly1305`'s `zeroize` features) |
+| An export's own key | when the export is sealed, or abandoned |
+| An imported `.ferrumvault` file's key, and its accounts before they are merged | before `import_ferrumvault` returns, merged or not |
+| A decrypted payload; the payload as serialized for sealing | before the open / the save returns |
+| The fields of each payload element as read — including the secret of a deleted entry in a file from before 2026-12-11 | as soon as that element has been read |
+| A seed decoded to bytes for one code, one link or one draft; the Base32 text normalized on the way | before the call returns |
+| The text of a plain-text import (an `otpauth://` list, CXF, Aegis, 2FAS, Proton, Ente, a Google migration link) — the core's copy — and everything parsed or decoded from it | before the import returns |
+| A link being parsed (`parse_otpauth`), a typed secret being validated (`validate_manual_entry`), the secret passed to `generate` / `find_duplicate` — the core's copies | before the call returns |
+| The lines of a plain-text export while it is assembled; the JSON tree of a CXF export | before the export returns |
+
+**What is not wiped, and why.** None of this is covered by the above, and nothing in the core
+claims otherwise:
+
+1. **Whatever is returned to the shell.** A code, an `otpauth://` link for a QR code
+   (`entry_otpauth_uri`), a plain-text export (`export_otpauth_list`, `export_cxf`), and the secret
+   in a draft (`parse_otpauth`, `validate_manual_entry`) leave the core by design. UniFFI copies
+   each into a Swift or Kotlin value and frees the Rust-side buffer without overwriting it; a value
+   inside a record is first serialized into a second buffer that is freed the same way. Clearing
+   what it was given is the shell's job — and a Swift or Kotlin `String` cannot be overwritten at
+   all.
+2. **Arguments on their way in.** A `String` argument's buffer is handed to the core as it is, and
+   the core wipes it. A record (`FfiEntryDraft`, `FfiCodeParams`) or a byte array (the vault key
+   passed to `VaultHandle::new`) is instead read out of a buffer the binding layer made and then
+   frees without overwriting. So each `VaultHandle::new` leaves one freed copy of the 32-byte vault
+   key, and each `add_entry` / `find_duplicate` / `generate` one freed copy of a seed, that the
+   core cannot reach — besides the shell's own copy of each.
+3. **HMAC's working state.** Generating a code runs HMAC over the seed in `otp` (`hmac` 0.12,
+   `sha1`/`sha2` 0.10), which keep the padded key block and the hash state on the stack and do not
+   overwrite them; those versions have no option to. The HMAC output a code is cut from is not
+   wiped either.
+4. **Copies made inside the libraries the core calls.** `serde_json` unescapes a string written
+   with `\u` escapes in a scratch buffer of its own; `url` replaces its buffer with a larger one
+   when a link needs percent-encoding added, and makes a decoded copy of a `secret` value that
+   contains `%` or `+`; both drop, as it is, whatever they had built when a parse fails half-way.
+   The Unicode normalizer keeps the few characters it is composing in a small buffer of its own,
+   and `argon2` fills the first blocks of each lane through a 1 KiB temporary on its stack. None
+   of these is reachable from the core.
+5. **What the compiler and the operating system do.** A key is a 32-byte value that is moved, not
+   only stored: copies in registers, in spilled stack slots and in moved-from locations are not
+   overwritten. Neither is memory the OS has paged out or a crash dump taken before the wipe.
+6. **Names, notes and unknown fields.** An entry's issuer, account and note, and anything in
+   `Entry::ext` or `vault::Carried` (fields a later version stored that this one does not
+   understand), are not treated as secrets and are freed as they are.
+7. **The old file on disk.** A save or a delete replaces the vault file with a new one; the blocks
+   of the previous file are released to the file system, not scrubbed.
+8. **A handle that is never locked or dropped.** If the shell leaks the handle, or the process is
+   killed, nothing is wiped by the core.
+
+What the tests prove is narrower than what the code does: that dropping the wrapper runs the
+overwrite (observed with a stand-in type), that the overwrite zeroes a live `String`/`Vec`
+allocation across its whole capacity, that the seed-bearing fields *are* that wrapper (checked by
+the compiler), that the Argon2id memory is all zero at the moment it is freed, that the fields of
+a parsed payload element are each handed to the wipe, and that `lock` drops the vault state. No
+test reads freed memory, so none shows what the allocator hands out afterwards, and none can show
+that a copy never existed somewhere in the list above.
 
 ## Notes for later sprints
 

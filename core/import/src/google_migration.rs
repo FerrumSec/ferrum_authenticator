@@ -72,7 +72,9 @@ pub struct GoogleMigrationBatch {
 
 #[derive(Debug, Clone, Default)]
 struct RawOtpParameters {
-    secret: Vec<u8>,
+    /// The seed, as the bytes the payload carries. Wiped when this record
+    /// is dropped.
+    secret: vault::SecretBytes,
     name: String,
     issuer: String,
     algorithm: u64,
@@ -88,7 +90,7 @@ fn decode_otp_parameters(buf: &[u8]) -> Result<RawOtpParameters, String> {
         match f.number {
             1 => {
                 if let Some(b) = f.bytes {
-                    out.secret = b.to_vec();
+                    out.secret = vault::SecretBytes::new(b.to_vec());
                 }
             }
             2 => {
@@ -172,7 +174,7 @@ fn decode_migration_payload(buf: &[u8]) -> Result<RawMigrationPayload, String> {
 /// or an unrecognized digit count) — the caller counts `None` results as
 /// "unsupported", never a crash.
 fn try_into_entry(raw: &RawOtpParameters, unix_time: i64) -> Option<vault::Entry> {
-    if raw.secret.is_empty() {
+    if raw.secret.expose().is_empty() {
         return None;
     }
 
@@ -205,7 +207,7 @@ fn try_into_entry(raw: &RawOtpParameters, unix_time: i64) -> Option<vault::Entry
         entry_type,
         issuer: if raw.issuer.is_empty() { None } else { Some(raw.issuer.clone()) },
         account: if raw.name.is_empty() { "imported".to_string() } else { raw.name.clone() },
-        secret: uri::encode_base32_secret(&raw.secret),
+        secret: uri::encode_base32_secret(raw.secret.expose()),
         algorithm,
         digits,
         period,
@@ -223,16 +225,39 @@ fn try_into_entry(raw: &RawOtpParameters, unix_time: i64) -> Option<vault::Entry
 /// value, already percent-decoded by the caller) trying the handful of
 /// base64 alphabets real-world producers use (standard padded, URL-safe,
 /// and both without padding) rather than assuming exactly one.
-fn decode_base64_flexible(data: &str) -> Result<Vec<u8>, String> {
+///
+/// What is decoded is every account's seed. It is decoded into one buffer
+/// this function owns, so that an alphabet that fails part-way through
+/// leaves nothing behind: the buffer is reused for the next attempt, and
+/// wiped when the caller drops it (or here, if every attempt fails).
+fn decode_base64_flexible(data: &str) -> Result<vault::SecretBytes, String> {
     use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
     use base64::Engine as _;
 
-    STANDARD
-        .decode(data)
-        .or_else(|_| URL_SAFE.decode(data))
-        .or_else(|_| STANDARD_NO_PAD.decode(data))
-        .or_else(|_| URL_SAFE_NO_PAD.decode(data))
-        .map_err(|e| e.to_string())
+    // Never smaller than what any of the four alphabets can decode `data`
+    // to, so "the buffer was too small" is not among the ways this fails.
+    let mut decoded = vault::SecretBytes::new(vec![0u8; base64::decoded_len_estimate(data.len())]);
+
+    let length = STANDARD
+        .decode_slice(data, decoded.expose_mut())
+        .or_else(|_| URL_SAFE.decode_slice(data, decoded.expose_mut()))
+        .or_else(|_| STANDARD_NO_PAD.decode_slice(data, decoded.expose_mut()))
+        .or_else(|_| URL_SAFE_NO_PAD.decode_slice(data, decoded.expose_mut()))
+        .map_err(|e| e.to_string())?;
+    decoded.expose_mut().truncate(length);
+    Ok(decoded)
+}
+
+/// The `data` parameter of a migration link `url` has already taken apart.
+fn migration_data(url: &url::Url) -> Result<vault::SecretString, GoogleMigrationError> {
+    if url.scheme() != "otpauth-migration" {
+        return Err(GoogleMigrationError::WrongScheme(url.scheme().to_string()));
+    }
+
+    url.query_pairs()
+        .find(|(k, _)| k == "data")
+        .map(|(_, v)| vault::SecretString::new(v.into_owned()))
+        .ok_or(GoogleMigrationError::MissingData)
 }
 
 /// Parses one scanned `otpauth-migration://offline?data=...` URI (one QR
@@ -248,22 +273,20 @@ pub fn parse_migration_uri(uri: &str, unix_time: i64) -> Result<GoogleMigrationB
     ImportLimit::check_size(uri.len())?;
 
     let url = url::Url::parse(uri).map_err(|e| GoogleMigrationError::Malformed(e.to_string()))?;
+    let data = migration_data(&url);
+    // `url` keeps the whole link — every account's seed, in base64 — in a
+    // buffer of its own. Taken out of it and wiped, whatever was found.
+    drop(vault::SecretString::new(String::from(url)));
+    // The `data` value: the same seeds, wiped when this function returns.
+    let data = data?;
 
-    if url.scheme() != "otpauth-migration" {
-        return Err(GoogleMigrationError::WrongScheme(url.scheme().to_string()));
-    }
-
-    let data = url
-        .query_pairs()
-        .find(|(k, _)| k == "data")
-        .map(|(_, v)| v.into_owned())
-        .ok_or(GoogleMigrationError::MissingData)?;
-
+    // The decoded payload, and each account's record read from it: both
+    // wiped when this function returns.
     let payload_bytes =
-        decode_base64_flexible(&data).map_err(GoogleMigrationError::InvalidBase64)?;
+        decode_base64_flexible(data.expose()).map_err(GoogleMigrationError::InvalidBase64)?;
 
     let raw_payload =
-        decode_migration_payload(&payload_bytes).map_err(GoogleMigrationError::InvalidProtobuf)?;
+        decode_migration_payload(payload_bytes.expose()).map_err(GoogleMigrationError::InvalidProtobuf)?;
 
     let total = raw_payload.accounts.len();
     // Never reserve for more than an import may yield, whatever the payload
@@ -399,6 +422,53 @@ mod tests {
         ] {
             let _ = parse_migration_uri(sample, 0);
         }
+    }
+
+    // ---- The seeds a migration link carries are held in the wiping types
+
+    /// Compiles only while every buffer here that holds the link's seeds is
+    /// one of `crypto`'s wiping wrappers (whose overwrite-on-drop is tested
+    /// once, in `crypto`).
+    #[test]
+    fn every_buffer_that_holds_the_links_seeds_is_a_wiping_type() {
+        let url = url::Url::parse(&fixture_uri()).unwrap();
+        let data: vault::SecretString = migration_data(&url).unwrap();
+        let payload: vault::SecretBytes = decode_base64_flexible(data.expose()).unwrap();
+        let raw = decode_migration_payload(payload.expose()).unwrap();
+        let _: &vault::SecretBytes = &raw.accounts[0].secret;
+        assert!(!raw.accounts[0].secret.expose().is_empty());
+
+        // And a record that is printed (it derives `Debug`) does not show
+        // its seed.
+        let printed = format!("{:?}", raw.accounts[0]);
+        assert!(printed.contains("secret: Secret(..)"), "{printed}");
+    }
+
+    #[test]
+    fn the_payload_decodes_from_each_of_the_four_base64_alphabets_into_the_one_buffer() {
+        use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+        use base64::Engine as _;
+
+        // Bytes whose base64 uses the characters the alphabets differ in
+        // (`+` `/` against `-` `_`), right at the end — so that the
+        // attempts that fail have already filled most of the buffer by the
+        // time they do — and whose length needs padding.
+        let mut payload = vec![0x41u8; 61];
+        payload.extend_from_slice(&[0xFB, 0xEF, 0xBE, 0xFF]);
+        assert_eq!(payload.len() % 3, 2);
+
+        for (name, encoded) in [
+            ("standard", STANDARD.encode(&payload)),
+            ("url-safe", URL_SAFE.encode(&payload)),
+            ("standard, no padding", STANDARD_NO_PAD.encode(&payload)),
+            ("url-safe, no padding", URL_SAFE_NO_PAD.encode(&payload)),
+        ] {
+            let decoded = decode_base64_flexible(&encoded).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(decoded.expose(), &payload, "{name}");
+        }
+
+        assert!(decode_base64_flexible("not-valid-base64-!!!").is_err());
+        assert_eq!(decode_base64_flexible("").unwrap().expose(), &Vec::<u8>::new());
     }
 
     #[test]

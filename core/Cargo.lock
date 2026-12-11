@@ -34,6 +34,7 @@ dependencies = [
  "blake2",
  "cpufeatures 0.3.1",
  "password-hash",
+ "zeroize",
 ]
 
 [[package]]
@@ -177,6 +178,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b0f73270c90b44a606fe795a9343b4dcdde2ba004e100a2657480afc6c70dfd7"
 dependencies = [
  "hybrid-array",
+ "zeroize",
 ]
 
 [[package]]
@@ -270,6 +272,7 @@ dependencies = [
  "cipher",
  "cpufeatures 0.3.1",
  "rand_core 0.10.1",
+ "zeroize",
 ]
 
 [[package]]
@@ -282,6 +285,7 @@ dependencies = [
  "chacha20",
  "cipher",
  "poly1305",
+ "zeroize",
 ]
 
 [[package]]
@@ -380,9 +384,11 @@ name = "crypto"
 version = "0.1.0"
 dependencies = [
  "argon2",
+ "blake2",
  "chacha20poly1305",
  "hex",
  "icu_normalizer",
+ "poly1305",
  "rand_core 0.9.5",
  "thiserror 1.0.69",
  "zeroize",
@@ -444,6 +450,7 @@ dependencies = [
  "block-buffer 0.12.2",
  "crypto-common 0.2.2",
  "ctutils",
+ "zeroize",
 ]
 
 [[package]]
@@ -908,6 +915,7 @@ checksum = "6e2d0073b297041425c7c3df6eb4792d598a15323fe63346852b092eca02904c"
 dependencies = [
  "cpufeatures 0.3.1",
  "universal-hash",
+ "zeroize",
 ]
 
 [[package]]
@@ -1565,6 +1573,7 @@ dependencies = [
 name = "uri"
 version = "0.1.0"
 dependencies = [
+ "crypto",
  "data-encoding",
  "otp",
  "percent-encoding",

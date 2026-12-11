@@ -355,7 +355,7 @@ slot object generically (`type` plus a map of everything else) so that:
 | Nonce length | 24 bytes, generated fresh (OS CSPRNG) for every seal of the payload. Nonce reuse under the same key is never acceptable and this crate never does it — every write gets its own `rand_core::OsRng`-sourced nonce. |
 | Key derivation (passphrase slots only) | Argon2id, RFC 9106's memory-constrained profile: 64 MiB (`m_kib = 65536`), 3 passes (`t = 3`), 4 lanes (`p = 4`), 32-byte output, over the passphrase's NFC form (§4a). These are the only parameters this version's *writer* ever uses. A *reader* uses the `m_kib`/`t`/`p` recorded in the slot being unwrapped — so a future release can raise these parameters without invalidating files sealed under today's values — **up to a ceiling of 256 MiB (`m_kib` ≤ 262144), 10 passes (`t` ≤ 10) and 16 lanes (`p` ≤ 16)**. A slot with any of the three above its ceiling, or zero, is refused (`VaultError::Kdf`, not `WrongPassphrase`) before any memory is allocated or any pass is run: these parameters are read from the file before anything in it has been authenticated (the key they derive is what authenticates the rest), so they cannot be allowed to ask for unbounded work. Decided 2026-12-11; see §10. |
 | Vault key (the on-device file's payload key) | 256 bits (32 bytes) of OS CSPRNG output, generated once per vault **by the shell** (not by this crate) and never derived from anything else. The shell stores it only as a copy wrapped under a hardware-bound key (a Secure Enclave key on iOS, an Android Keystore key on Android) — that wrapped copy is a platform-specific blob outside this format — and hands the raw key to this crate for each on-device seal/open. It is never written into a vault-format file: not the on-device file (which has no slots) and, since 2026-12-11, not an export either (§10). |
-| Export key (an export's payload key) | 256 bits (32 bytes), generated from the OS CSPRNG (`crypto::VaultKey::generate`) **fresh for every export**, inside `vault::seal_vault_for_export`, and wiped as soon as that export is sealed. The export's payload is encrypted under it, and the export's one `passphrase` slot wraps it under a passphrase-derived key (§4a). It is unrelated to the on-device vault key and to every other export's key, so two exports of the same vault share no key, and recovering one export's key opens only that export. The passphrase never becomes the payload key itself. |
+| Export key (an export's payload key) | 256 bits (32 bytes), generated from the OS CSPRNG (`crypto::VaultKey::generate`) **fresh for every export** (by `vault::ExportKey::derive`, the only way an export's key is made, which `vault::seal_vault_for_export` calls), and wiped as soon as that export is sealed. The export's payload is encrypted under it, and the export's one `passphrase` slot wraps it under a passphrase-derived key (§4a). It is unrelated to the on-device vault key and to every other export's key, so two exports of the same vault share no key, and recovering one export's key opens only that export. The passphrase never becomes the payload key itself. |
 | Salt (passphrase slots only) | 16 bytes, generated fresh (OS CSPRNG) for every export. Never reused across exports, even of the same vault. |
 
 ### 5a. Header authentication (associated data)
@@ -784,12 +784,19 @@ down here so that a change to this document is never a silent edit.
      an account that was already there.
 - **What "nothing survives" does not claim.** The delete replaces the vault
   file with a new one that lacks the entry (the atomic replace every save
-  uses) and drops the entry from the program's state. It does not overwrite
-  the freed memory, and it cannot scrub the previous file's blocks from
-  flash storage; neither is specific to deletion — no secret in this version
-  is wiped from memory other than key material, which is tracked separately.
-  And a backup made *before* the delete still holds the account: that is
-  what makes restoring it possible.
+  uses) and drops the entry from the program's state. It cannot scrub the
+  previous file's blocks from flash storage; that is not specific to
+  deletion. And a backup made *before* the delete still holds the account:
+  that is what makes restoring it possible.
+
+  (As first recorded, this paragraph also said that the freed memory was not
+  overwritten, and that no secret was wiped from memory other than key
+  material. That stopped being true later on 2026-12-11: a deleted entry's
+  secret is now overwritten in memory when the entry is dropped, as is every
+  seed the core holds once it goes out of use. Its issuer, account and note
+  are not. This is a property of the implementation, not of the file format
+  — nothing in §1–§9 depends on it — and it is described, with its limits,
+  in `core/README.md`.)
 - **The gap recorded above is closed at the writer.** `seal_vault_for_export`
   refuses to write an export this version's import would refuse: a vault
   with more than 5,000 live entries (checked before any key is derived), or

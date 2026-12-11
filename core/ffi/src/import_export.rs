@@ -148,19 +148,23 @@ pub enum FfiPassphraseStrength {
 /// (lowercase, uppercase, digit, other/symbol). Deliberately simple — this
 /// is explicitly scoped as "not a cryptographic strength meter", just
 /// enough for a UI progress bar.
+///
+/// What is rated is the passphrase as the key is derived from it: in
+/// Unicode NFC (`FORMAT.md` §4a), counted in code points. The same visible
+/// passphrase therefore gets the same rating — and is "too short" or not —
+/// however its accented characters reached the app, and
+/// `VaultHandle::export_to_passphrase`'s minimum, which counts the same
+/// way, never disagrees with it.
+///
+/// The core's copy of `passphrase`, and the normalized copy made to rate
+/// it, are overwritten before this returns.
 #[uniffi::export]
 pub fn passphrase_strength(passphrase: String) -> FfiPassphraseStrength {
-    // (The doc comment above is unchanged on purpose: a doc comment on an
-    // exported item is part of its UniFFI checksum — see the note at the
-    // top of `vault_handle.rs`.)
-    //
-    // What is rated is the passphrase as the key is derived from it: in
-    // Unicode NFC (`crypto::normalize_passphrase`, `FORMAT.md` §4a), counted
-    // in code points. The same visible passphrase therefore gets the same
-    // rating — and is "too short" or not — however its accented characters
-    // reached the app, and `VaultHandle::export_to_passphrase`'s minimum,
-    // which counts the same way, never disagrees with it.
-    let passphrase = crypto::normalize_passphrase(&passphrase);
+    // Both wiped when this function returns.
+    let typed = crypto::SecretString::new(passphrase);
+    let normalized = crypto::normalize_passphrase(typed.expose());
+    let passphrase = normalized.expose().as_str();
+
     let len = passphrase.chars().count();
     if len < crate::vault_handle::MIN_EXPORT_PASSPHRASE_LEN {
         return FfiPassphraseStrength::TooShort;

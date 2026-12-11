@@ -30,21 +30,45 @@
 //!
 //! # Wiping (secrets never outlive their scope)
 //!
-//! [`VaultKey`] and [`DerivedKey`] zeroize their backing bytes on drop
-//! (`zeroize`'s `ZeroizeOnDrop`, not hand-rolled clearing). Neither type
-//! implements `Debug` or `Display` with its bytes visible, so it cannot be
-//! logged by accident (invariant I2) — the only way to see the bytes is
-//! [`VaultKey::as_bytes`]/[`DerivedKey::as_bytes`], called explicitly by a
-//! caller that already knows it's handling a secret.
-
-use std::borrow::Cow;
+//! Everything in the core that is a secret is held in a type that
+//! overwrites it when it is dropped (`zeroize`, not hand-rolled clearing):
+//!
+//! - [`VaultKey`] and [`DerivedKey`] for keys;
+//! - [`Secret`] for everything else — a seed as Base32 text
+//!   ([`SecretString`]) or as bytes ([`SecretBytes`]), a passphrase and its
+//!   normalized form, a decrypted payload, a link that carries a seed. The
+//!   other crates of the core use this one type for every such value, so
+//!   "is it wiped?" is a question about a field's type, not about whether
+//!   some code path remembered to clear it.
+//!
+//! None of these types shows its contents through `Debug` or `Display`, so
+//! a secret cannot be logged by accident (invariant I2) — the only way to
+//! see one is [`Secret::expose`]/[`VaultKey::as_bytes`]/
+//! [`DerivedKey::as_bytes`], called explicitly by code that knows what it
+//! is handling.
+//!
+//! Inside this crate, what the primitives themselves keep is wiped too:
+//! the Argon2id memory is allocated and overwritten here ([`derive_key`]),
+//! and the `zeroize` features of `argon2`, `blake2`, `chacha20poly1305` and
+//! `poly1305` are on, so their password- and key-derived state is
+//! overwritten when it goes out of use.
+//!
+//! What this does **not** cover is stated where it applies: a wrapper wipes
+//! the allocation it ends up owning, not copies made on the way to it — a
+//! buffer that was reallocated while it grew, a value that was moved on the
+//! stack, a copy inside a parser. The core avoids the first by sizing
+//! secret buffers once; the others are outside what Rust code can promise.
 
 use aead::Payload;
 use argon2::{Algorithm as Argon2Algorithm, Argon2, Params as Argon2RawParams, Version as Argon2Version};
-use chacha20poly1305::{aead, Key as AeadKey, KeyInit, XChaCha20Poly1305, XNonce};
+use chacha20poly1305::{aead, KeyInit, XChaCha20Poly1305, XNonce};
 use icu_normalizer::ComposingNormalizerBorrowed;
 use rand_core::{OsRng, TryRngCore};
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use zeroize::{ZeroizeOnDrop, Zeroizing};
+
+/// `zeroize`'s trait, re-exported so that the rest of the core wipes
+/// through this crate and nowhere declares a wiping dependency of its own.
+pub use zeroize::Zeroize;
 
 /// Fills `dest` with OS-sourced random bytes. `OsRng` is fallible in
 /// `rand_core` 0.9 (it can block or, extremely rarely, fail on a
@@ -105,6 +129,131 @@ pub enum CryptoError {
     Open,
     #[error("wrapped key has an unexpected length (expected at least {NONCE_LEN} + {KEY_LEN} + {TAG_LEN} bytes)")]
     InvalidWrappedKeyLength,
+}
+
+/// A value that is a secret — a seed, a passphrase, a decrypted payload —
+/// and is therefore **overwritten when it is dropped** and **never
+/// printed**.
+///
+/// This is the one wrapper the whole core routes such values through. What
+/// it guarantees is narrow and exact:
+///
+/// - Dropping a `Secret<T>` calls `T`'s [`Zeroize`] first. For a `String`
+///   or a `Vec<u8>` that overwrites the whole allocation — what is in use
+///   and the spare capacity — with zeros, by writes the compiler may not
+///   remove.
+/// - `{:?}` prints `Secret(..)`, whatever is inside; there is no `Display`.
+/// - A clone is another `Secret` and is wiped the same way.
+///
+/// What it cannot guarantee: that the value was never *anywhere else*. If a
+/// `String` grew by reallocation before it was wrapped, the allocations it
+/// outgrew were freed as they were. Code that builds a secret should
+/// therefore size the buffer first and then fill it. [`Secret::release`]
+/// hands the value back out, unwiped, for the few places where a secret
+/// legitimately leaves the core (it is being returned to the shell).
+pub struct Secret<T: Zeroize>(T);
+
+/// Secret text: a seed in Base32, a passphrase, an `otpauth://` link.
+pub type SecretString = Secret<String>;
+
+/// Secret bytes: a decoded seed, a decrypted payload.
+pub type SecretBytes = Secret<Vec<u8>>;
+
+impl<T: Zeroize> Secret<T> {
+    /// Takes `value` into this wrapper's care: from here on it is wiped
+    /// when it is dropped.
+    pub fn new(value: T) -> Self {
+        Secret(value)
+    }
+
+    /// The secret itself. Named so that every use is visible in the code
+    /// that makes it.
+    pub fn expose(&self) -> &T {
+        &self.0
+    }
+
+    /// The secret itself, to be filled or changed in place. Growing a
+    /// buffer through this can reallocate it and leave the old allocation
+    /// behind unwiped — reserve the room first.
+    pub fn expose_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+
+    /// Hands the value out of this wrapper's care: **it will not be wiped
+    /// by the core any more.** Only for a secret that is leaving the core
+    /// by design — a value returned to the shell.
+    pub fn release(mut self) -> T
+    where
+        T: Default,
+    {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl<T: Zeroize> Drop for Secret<T> {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl<T: Zeroize> Zeroize for Secret<T> {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl<T: Zeroize> ZeroizeOnDrop for Secret<T> {}
+
+impl<T: Zeroize + Clone> Clone for Secret<T> {
+    fn clone(&self) -> Self {
+        Secret(self.0.clone())
+    }
+}
+
+impl<T: Zeroize + Default> Default for Secret<T> {
+    fn default() -> Self {
+        Secret(T::default())
+    }
+}
+
+impl<T: Zeroize> From<T> for Secret<T> {
+    fn from(value: T) -> Self {
+        Secret(value)
+    }
+}
+
+impl From<&str> for SecretString {
+    fn from(text: &str) -> Self {
+        Secret(text.to_string())
+    }
+}
+
+/// Equality of the contents. Not constant-time: it is used to recognise an
+/// account the vault already holds, not to check a guess.
+impl<T: Zeroize + PartialEq> PartialEq for Secret<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl<T: Zeroize + Eq> Eq for Secret<T> {}
+
+impl PartialEq<str> for SecretString {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
+impl PartialEq<&str> for SecretString {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+impl<T: Zeroize> std::fmt::Debug for Secret<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(..)")
+    }
 }
 
 /// Argon2id parameters, stored in the file alongside each passphrase slot
@@ -178,16 +327,34 @@ impl VaultKey {
     /// Generates a fresh, random vault key from the OS CSPRNG. This is the
     /// only way a new on-device vault's key should ever be created.
     pub fn generate() -> Self {
-        let mut bytes = [0u8; KEY_LEN];
-        fill_os_random(&mut bytes);
-        Self(bytes)
+        // Filled in place: there is no second array holding the key.
+        let mut key = Self([0u8; KEY_LEN]);
+        fill_os_random(&mut key.0);
+        key
     }
 
     /// Wraps existing key bytes (e.g. recovered from a platform key store,
     /// or unwrapped from a passphrase slot). Does not validate the bytes
     /// are "good" randomness — the caller is responsible for that.
+    ///
+    /// The array is passed by value, so the caller's own copy of it is the
+    /// caller's to wipe. Code that has the key in a buffer it will wipe
+    /// should use [`Self::from_slice`], which copies straight out of it.
     pub fn from_bytes(bytes: [u8; KEY_LEN]) -> Self {
         Self(bytes)
+    }
+
+    /// The key whose bytes are `bytes`, or `None` unless there are exactly
+    /// [`KEY_LEN`] of them. Copies directly from the slice into the key —
+    /// no intermediate array — so wiping the slice's owner afterwards
+    /// leaves this as the only copy.
+    pub fn from_slice(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != KEY_LEN {
+            return None;
+        }
+        let mut key = Self([0u8; KEY_LEN]);
+        key.0.copy_from_slice(bytes);
+        Some(key)
     }
 
     pub fn as_bytes(&self) -> &[u8; KEY_LEN] {
@@ -264,12 +431,19 @@ pub fn random_nonce() -> [u8; NONCE_LEN] {
 /// strength estimate) counts the characters of *this* form, so that the
 /// count, too, is the same however the passphrase was typed.
 ///
-/// Returns the input itself when it is already NFC — every ASCII passphrase
-/// is — and an owned copy otherwise. That copy is the passphrase: a caller
-/// that keeps it must treat it as one.
-pub fn normalize_passphrase(passphrase: &str) -> Cow<'_, str> {
+/// Returns the normalized text as a [`SecretString`]: it is the passphrase,
+/// and is wiped when the caller drops it. It is written into a buffer
+/// reserved once, large enough for any result (NFC never makes text more
+/// than three times longer in UTF-8), so the passphrase is not left behind
+/// in a buffer that was outgrown.
+pub fn normalize_passphrase(passphrase: &str) -> SecretString {
     const NFC: ComposingNormalizerBorrowed<'static> = ComposingNormalizerBorrowed::new_nfc();
-    NFC.normalize(passphrase)
+
+    let room = passphrase.len().saturating_mul(3).saturating_add(4);
+    let mut normalized = SecretString::new(String::with_capacity(room));
+    // Writing into a `String` cannot fail.
+    let _ = NFC.normalize_to(passphrase, normalized.expose_mut());
+    normalized
 }
 
 /// Derives a 256-bit key from `passphrase` and `salt` using Argon2id at
@@ -286,6 +460,26 @@ pub fn normalize_passphrase(passphrase: &str) -> Cow<'_, str> {
 /// [`CryptoError::Kdf`] carrying [`KDF_PARAMS_REFUSED`] **before any memory
 /// is allocated or any pass is run** — this is the single place every
 /// derivation in the core goes through, so it is where the ceiling lives.
+///
+/// # What is wiped when this returns
+///
+/// - The normalized copy of the passphrase.
+/// - **The Argon2id memory** — 64 MiB at the standard parameters. The
+///   derived key is a hash of the last block of each lane, so that memory
+///   is as good as the key. `argon2` would allocate it itself and free it
+///   as it is; this function allocates it instead, lends it to `argon2`,
+///   and overwrites all of it before freeing it, on success and on error
+///   alike.
+/// - What `argon2` and `blake2` keep of the passphrase on their own stack
+///   (the initial hash, the final block hash, the BLAKE2b state and its
+///   buffered input), through those crates' `zeroize` features.
+///
+/// Not wiped, because nothing here can reach it: a 1 KiB temporary on
+/// `argon2`'s stack through which it fills the first two blocks of each
+/// lane (hashes of the initial hash, not the passphrase or the key), and
+/// whatever the compiler kept in registers or spilled.
+///
+/// The passphrase itself belongs to the caller.
 pub fn derive_key(
     passphrase: &str,
     salt: &[u8],
@@ -295,25 +489,59 @@ pub fn derive_key(
 
     let argon2_params = Argon2RawParams::new(params.m_kib, params.t_cost, params.p_cost, Some(KEY_LEN))
         .map_err(|e| CryptoError::Kdf(e.to_string()))?;
-    let argon2 = Argon2::new(Argon2Algorithm::Argon2id, Argon2Version::V0x13, argon2_params);
 
-    // When normalizing changed anything, the normalized text is a second
-    // copy of the passphrase that this function owns: wiped when it goes
-    // out of scope.
-    let normalized = match normalize_passphrase(passphrase) {
-        Cow::Borrowed(_) => None,
-        Cow::Owned(text) => Some(Zeroizing::new(text)),
-    };
-    let passphrase_bytes = match &normalized {
-        Some(text) => text.as_bytes(),
-        None => passphrase.as_bytes(),
-    };
+    // The working memory, owned here so that it can be wiped: every block
+    // is overwritten when `memory` goes out of scope, however the function
+    // is left.
+    let mut memory = WorkingMemory::new(argon2_params.block_count())?;
+
+    let argon2 = Argon2::new(Argon2Algorithm::Argon2id, Argon2Version::V0x13, argon2_params);
+    let normalized = normalize_passphrase(passphrase);
 
     let mut out = Zeroizing::new([0u8; KEY_LEN]);
     argon2
-        .hash_password_into(passphrase_bytes, salt, out.as_mut_slice())
+        .hash_password_into_with_memory(
+            normalized.expose().as_bytes(),
+            salt,
+            out.as_mut_slice(),
+            memory.0.as_mut_slice(),
+        )
         .map_err(|e| CryptoError::Kdf(e.to_string()))?;
     Ok(DerivedKey(out))
+}
+
+/// The memory one Argon2id derivation works in, overwritten before it is
+/// freed. See [`derive_key`] for why it matters.
+struct WorkingMemory(Vec<argon2::Block>);
+
+impl WorkingMemory {
+    /// `block_count` blocks of 1 KiB, all zero. Reserved fallibly: the
+    /// amount comes from a file (within [`Argon2Params::check_limits`]),
+    /// and running out of memory should be an error, not an abort.
+    fn new(block_count: usize) -> Result<Self, CryptoError> {
+        let mut blocks = Vec::new();
+        blocks
+            .try_reserve_exact(block_count)
+            .map_err(|_| CryptoError::Kdf("not enough memory for the key derivation".to_string()))?;
+        blocks.resize(block_count, argon2::Block::new());
+        Ok(Self(blocks))
+    }
+}
+
+impl Drop for WorkingMemory {
+    fn drop(&mut self) {
+        #[cfg(test)]
+        let was_written_to = tests::any_byte_is_set(&self.0);
+
+        // Block by block, each as one slice of words: `zeroize` fills a
+        // slice in bulk, which matters for 64 MiB.
+        for block in self.0.iter_mut() {
+            block.as_mut().zeroize();
+        }
+
+        #[cfg(test)]
+        tests::note_working_memory_dropped(&self.0, was_written_to);
+    }
 }
 
 /// Seals `plaintext` under `key` with `nonce`, authenticating `aad` (the
@@ -327,7 +555,10 @@ pub fn seal(
     plaintext: &[u8],
 ) -> Result<Vec<u8>, CryptoError> {
     use aead::Aead;
-    let cipher = XChaCha20Poly1305::new(&AeadKey::from(*key));
+    // From the slice, not from a copy of the array: the cipher's own copy
+    // of the key (wiped when `cipher` is dropped) is then the only one made
+    // here.
+    let cipher = XChaCha20Poly1305::new_from_slice(key).map_err(|_| CryptoError::Seal)?;
     let nonce = XNonce::from(*nonce);
     cipher
         .encrypt(&nonce, Payload { msg: plaintext, aad })
@@ -339,17 +570,23 @@ pub fn seal(
 /// closed: any difference in key, nonce, aad, or ciphertext bytes — even a
 /// single flipped bit — returns [`CryptoError::Open`], never a silently
 /// wrong plaintext.
+///
+/// The plaintext comes back as [`SecretBytes`]: whatever was sealed — a
+/// vault's whole payload, a wrapped key — is wiped when the caller is done
+/// with it. (The buffer is the one the cipher decrypted in place; no other
+/// copy of the plaintext is made here.)
 pub fn open(
     key: &[u8; KEY_LEN],
     nonce: &[u8; NONCE_LEN],
     aad: &[u8],
     ciphertext: &[u8],
-) -> Result<Vec<u8>, CryptoError> {
+) -> Result<SecretBytes, CryptoError> {
     use aead::Aead;
-    let cipher = XChaCha20Poly1305::new(&AeadKey::from(*key));
+    let cipher = XChaCha20Poly1305::new_from_slice(key).map_err(|_| CryptoError::Open)?;
     let nonce = XNonce::from(*nonce);
     cipher
         .decrypt(&nonce, Payload { msg: ciphertext, aad })
+        .map(SecretBytes::new)
         .map_err(|_| CryptoError::Open)
 }
 
@@ -427,25 +664,319 @@ pub fn unwrap_key_from_passphrase(
     nonce.copy_from_slice(nonce_bytes);
 
     let derived = derive_key(passphrase, &slot.salt, slot.params)?;
+    // The recovered key, in a buffer that is wiped when this returns; it is
+    // copied from there straight into the `VaultKey`, which wipes itself.
     let plaintext = open(derived.as_bytes(), &nonce, b"", ciphertext)?;
-
-    if plaintext.len() != KEY_LEN {
-        return Err(CryptoError::InvalidWrappedKeyLength);
-    }
-    let mut key_bytes = [0u8; KEY_LEN];
-    key_bytes.copy_from_slice(&plaintext);
-    // `plaintext` (a `Vec<u8>` from the AEAD crate) holds the recovered
-    // vault key; wipe it now that it's copied into the fixed-size array
-    // that `VaultKey` will own and wipe on its own drop.
-    let mut plaintext = plaintext;
-    plaintext.zeroize();
-
-    Ok(VaultKey::from_bytes(key_bytes))
+    VaultKey::from_slice(plaintext.expose()).ok_or(CryptoError::InvalidWrappedKeyLength)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    // ---- `Secret`: the one wrapper every secret in the core is held in ----
+    //
+    // Two facts are pinned here, once, so that everywhere else "is it
+    // wiped?" can be answered by a field's type:
+    //
+    //   1. dropping a `Secret<T>` runs `T`'s `Zeroize` — observed with a
+    //      `T` that counts the calls;
+    //   2. `Zeroize` for the two `T`s the core uses, `String` and
+    //      `Vec<u8>`, overwrites the whole allocation — observed on an
+    //      allocation that is still alive.
+    //
+    // Neither reads memory that has been freed. What they do not show is
+    // listed at the end of the group.
+
+    /// Counts how many times it has been asked to zeroize itself.
+    #[derive(Clone, Default)]
+    struct Probe(Arc<AtomicUsize>);
+
+    impl Zeroize for Probe {
+        fn zeroize(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn dropping_a_secret_zeroizes_what_it_holds() {
+        let wipes = Arc::new(AtomicUsize::new(0));
+
+        let secret = Secret::new(Probe(Arc::clone(&wipes)));
+        assert_eq!(wipes.load(Ordering::SeqCst), 0, "nothing is wiped while the secret is in use");
+        drop(secret);
+        assert_eq!(wipes.load(Ordering::SeqCst), 1, "dropping it wipes it, exactly once");
+
+        // Leaving a scope early (`?`, a panic that unwinds) is a drop too.
+        fn leaves_early(wipes: &Arc<AtomicUsize>) -> Result<(), ()> {
+            let _held = Secret::new(Probe(Arc::clone(wipes)));
+            Err(())?;
+            Ok(())
+        }
+        assert!(leaves_early(&wipes).is_err());
+        assert_eq!(wipes.load(Ordering::SeqCst), 2);
+
+        // A value replaced by assignment is dropped, and so wiped.
+        let other = Arc::new(AtomicUsize::new(0));
+        let mut slot = Secret::new(Probe(Arc::clone(&wipes)));
+        assert_eq!(slot.expose().0.load(Ordering::SeqCst), 2, "not wiped yet");
+        slot = Secret::new(Probe(Arc::clone(&other)));
+        assert_eq!(wipes.load(Ordering::SeqCst), 3, "the value that was replaced");
+        drop(slot);
+        assert_eq!(other.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_clone_of_a_secret_is_a_secret_and_is_wiped_too() {
+        let wipes = Arc::new(AtomicUsize::new(0));
+        let original = Secret::new(Probe(Arc::clone(&wipes)));
+        let copy = original.clone();
+        drop(original);
+        assert_eq!(wipes.load(Ordering::SeqCst), 1);
+        drop(copy);
+        assert_eq!(wipes.load(Ordering::SeqCst), 2);
+
+        // In a collection, each element is wiped when the collection goes.
+        let many: Vec<Secret<Probe>> = (0..5).map(|_| Secret::new(Probe(Arc::clone(&wipes)))).collect();
+        drop(many);
+        assert_eq!(wipes.load(Ordering::SeqCst), 7);
+    }
+
+    #[test]
+    fn releasing_a_secret_hands_the_value_out_and_leaves_nothing_in_the_wrapper() {
+        // `release` is for a value that leaves the core by design. The
+        // caller gets the very allocation the secret was in — no copy is
+        // left behind for the wrapper to forget to wipe.
+        let mut text = String::with_capacity(64);
+        text.push_str("otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP");
+        let allocation = text.as_ptr();
+
+        let released = Secret::new(text).release();
+        assert_eq!(released, "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP");
+        assert_eq!(released.as_ptr(), allocation, "the same buffer, handed over");
+    }
+
+    /// Every byte of `allocation`'s capacity, read while the allocation is
+    /// alive and after every one of those bytes has been written.
+    ///
+    /// SAFETY (for both callers below): `pointer` and `capacity` are those
+    /// of a `Vec<u8>` (or a `String`'s) that is still owned by the caller
+    /// and has not been reallocated since; `zeroize` has just written a
+    /// zero to each of the `capacity` bytes (the used part and the spare
+    /// capacity alike), so all of them are initialized.
+    unsafe fn bytes_of_live_allocation(pointer: *const u8, capacity: usize) -> Vec<u8> {
+        unsafe { std::slice::from_raw_parts(pointer, capacity) }.to_vec()
+    }
+
+    #[test]
+    fn zeroizing_secret_text_overwrites_its_whole_allocation_not_just_what_is_in_use() {
+        let mut text = String::with_capacity(64);
+        text.push_str("JBSWY3DPEHPK3PXP");
+        let mut secret = SecretString::new(text);
+        let (pointer, capacity) = (secret.expose().as_ptr(), secret.expose().capacity());
+        assert!(capacity >= 64);
+
+        // What `Drop` does, done while the allocation can still be looked
+        // at.
+        secret.zeroize();
+
+        assert!(secret.expose().is_empty());
+        assert_eq!(secret.expose().as_ptr(), pointer, "the same allocation, not a new empty one");
+        let bytes = unsafe { bytes_of_live_allocation(pointer, capacity) };
+        assert!(bytes.iter().all(|byte| *byte == 0), "every byte of the buffer is zero: {bytes:?}");
+    }
+
+    #[test]
+    fn zeroizing_secret_bytes_overwrites_its_whole_allocation_not_just_what_is_in_use() {
+        let mut seed = Vec::with_capacity(48);
+        seed.extend_from_slice(b"12345678901234567890");
+        let mut secret = SecretBytes::new(seed);
+        let (pointer, capacity) = (secret.expose().as_ptr(), secret.expose().capacity());
+
+        secret.zeroize();
+
+        assert!(secret.expose().is_empty());
+        let bytes = unsafe { bytes_of_live_allocation(pointer, capacity) };
+        assert_eq!(bytes, vec![0u8; capacity]);
+    }
+
+    #[test]
+    fn a_secret_never_prints_what_it_holds() {
+        let seed = SecretString::from("JBSWY3DPEHPK3PXP");
+        let bytes = SecretBytes::new(b"12345678901234567890".to_vec());
+        for printed in [format!("{seed:?}"), format!("{seed:#?}"), format!("{bytes:?}"), format!("{:?}", Some(&seed))] {
+            assert!(printed.contains("Secret(..)"), "{printed}");
+            assert!(!printed.contains("JBSWY") && !printed.contains("49") && !printed.contains("1234"), "{printed}");
+        }
+    }
+
+    #[test]
+    fn secrets_compare_by_what_they_hold() {
+        assert_eq!(SecretString::from("abc"), SecretString::from("abc"));
+        assert_ne!(SecretString::from("abc"), SecretString::from("abd"));
+        let abc = SecretString::from("abc");
+        assert_eq!(abc, "abc");
+        assert_ne!(abc, "ABC");
+    }
+
+    /// Compiles only while the values named here are held in the wiping
+    /// types. Changing one of them to a plain `String`, `Vec<u8>` or array
+    /// is a compile error in this test, not a silent loss of the wipe.
+    #[test]
+    fn this_crates_secrets_are_held_in_the_wiping_types() {
+        fn wiped_on_drop<T: ZeroizeOnDrop>(_: &T) {}
+
+        let key = VaultKey::generate();
+        wiped_on_drop(&key);
+        wiped_on_drop(&key.clone());
+
+        let normalized: SecretString = normalize_passphrase("a passphrase");
+        wiped_on_drop(&normalized);
+
+        let nonce = random_nonce();
+        let sealed = seal(key.as_bytes(), &nonce, b"", b"a payload").unwrap();
+        let plaintext: SecretBytes = open(key.as_bytes(), &nonce, b"", &sealed).unwrap();
+        wiped_on_drop(&plaintext);
+
+        let fast = Argon2Params { m_kib: 8, t_cost: 1, p_cost: 1 };
+        let derived: DerivedKey = derive_key("a passphrase", &[0u8; SALT_LEN], fast).unwrap();
+        let _: &Zeroizing<[u8; KEY_LEN]> = &derived.0;
+
+        let slot = wrap_key_with_passphrase_params(&key, "a passphrase", fast).unwrap();
+        let unwrapped: VaultKey = unwrap_key_from_passphrase(&slot, "a passphrase").unwrap();
+        wiped_on_drop(&unwrapped);
+    }
+
+    #[test]
+    fn a_vault_key_is_made_from_exactly_32_bytes_copied_straight_out_of_the_slice() {
+        let bytes: Vec<u8> = (0u8..32).collect();
+        let key = VaultKey::from_slice(&bytes).expect("32 bytes are a key");
+        assert_eq!(key.as_bytes().as_slice(), bytes.as_slice());
+        assert_eq!(key, VaultKey::from_bytes(bytes.clone().try_into().unwrap()));
+
+        for wrong in [0usize, 1, 16, 31, 33, 64] {
+            assert!(VaultKey::from_slice(&vec![7u8; wrong]).is_none(), "{wrong} bytes are not a key");
+        }
+
+        // A generated key is not left all zero by being filled in place.
+        assert_ne!(VaultKey::generate().as_bytes(), &[0u8; KEY_LEN]);
+        assert_ne!(VaultKey::generate(), VaultKey::generate());
+    }
+
+    // What the tests above do not show, and no test here can:
+    //
+    //   - that a value was never copied before it was wrapped — a buffer
+    //     that grew by reallocation, an array moved on the stack;
+    //   - that the freed memory still reads as zero later (looking would be
+    //     undefined behaviour, and the allocator may reuse it at once);
+    //   - that the compiler has not kept a copy in a register or a spilled
+    //     stack slot.
+
+    // ---- The Argon2id working memory is overwritten before it is freed ----
+
+    /// What a `WorkingMemory` looked like when it was dropped.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct DroppedMemory {
+        /// How many 1 KiB blocks it had room for.
+        blocks: usize,
+        /// Whether anything had been written into it — that is, whether
+        /// Argon2id really did its work *in this memory* and not in some
+        /// other that nobody wipes.
+        was_written_to: bool,
+        /// Whether every byte of it was zero after the wipe, just before
+        /// it was freed.
+        all_zero_when_freed: bool,
+    }
+
+    thread_local! {
+        /// The last `WorkingMemory` dropped on this thread.
+        static LAST_WORKING_MEMORY: Cell<Option<DroppedMemory>> = const { Cell::new(None) };
+    }
+
+    /// Whether any byte of the memory `blocks` owns is not zero.
+    pub(super) fn any_byte_is_set(blocks: &Vec<argon2::Block>) -> bool {
+        let capacity = blocks.capacity();
+        // SAFETY: the vector owns its allocation of `capacity` blocks, and
+        // it is alive: this is called from `WorkingMemory`'s `Drop`, before
+        // the vector is freed. Every one of those blocks was initialized
+        // when the memory was made (`resize`), and `Block` is plain 64-bit
+        // words, so reading them — here as bytes — is reading initialized
+        // memory, whatever the vector's length is now.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(blocks.as_ptr().cast::<u8>(), capacity * std::mem::size_of::<argon2::Block>())
+        };
+        bytes.iter().any(|byte| *byte != 0)
+    }
+
+    /// Called from `WorkingMemory`'s `Drop` in test builds, after the wipe
+    /// and before the memory is freed — the one moment at which the result
+    /// of the wipe can be looked at without touching freed memory.
+    pub(super) fn note_working_memory_dropped(blocks: &Vec<argon2::Block>, was_written_to: bool) {
+        let dropped = DroppedMemory {
+            blocks: blocks.capacity(),
+            was_written_to,
+            all_zero_when_freed: !any_byte_is_set(blocks),
+        };
+        LAST_WORKING_MEMORY.with(|last| last.set(Some(dropped)));
+    }
+
+    fn last_working_memory() -> Option<DroppedMemory> {
+        LAST_WORKING_MEMORY.with(|last| last.take())
+    }
+
+    #[test]
+    fn the_argon2id_memory_is_the_one_this_crate_owns_and_is_all_zero_when_it_is_freed() {
+        let salt = [9u8; SALT_LEN];
+        let used_and_wiped =
+            |blocks| Some(DroppedMemory { blocks, was_written_to: true, all_zero_when_freed: true });
+
+        // A derivation that succeeds, at the standard parameters: 64 MiB of
+        // working memory. Argon2id worked in it — it had been written to —
+        // and all of it was zero by the time it was given back.
+        assert_eq!(last_working_memory(), None);
+        derive_key("correct horse battery staple", &salt, Argon2Params::STANDARD).unwrap();
+        assert_eq!(last_working_memory(), used_and_wiped(64 * 1024));
+
+        // What that memory holds if it is not wiped: the same kind of
+        // derivation, in a plain vector, looked at while it is alive.
+        // Every block has something in it.
+        let params = Argon2RawParams::new(64, 1, 1, Some(KEY_LEN)).unwrap();
+        let mut unwiped = vec![argon2::Block::new(); params.block_count()];
+        let mut out = [0u8; KEY_LEN];
+        Argon2::new(Argon2Algorithm::Argon2id, Argon2Version::V0x13, params)
+            .hash_password_into_with_memory(b"a passphrase", &salt, &mut out, unwiped.as_mut_slice())
+            .unwrap();
+        let blocks_in_use = unwiped.iter().filter(|block| block.as_ref().iter().any(|word| *word != 0)).count();
+        assert_eq!(blocks_in_use, unwiped.len(), "Argon2id fills every block it is given");
+        assert_eq!(last_working_memory(), None, "(no `WorkingMemory` was involved in that)");
+
+        // A derivation that fails after the memory was allocated (Argon2
+        // refuses a salt this short, before it starts) gives its memory
+        // back through the same wipe.
+        assert!(matches!(
+            derive_key("a passphrase", b"short", Argon2Params { m_kib: 64, t_cost: 1, p_cost: 1 }),
+            Err(CryptoError::Kdf(_))
+        ));
+        assert_eq!(
+            last_working_memory(),
+            Some(DroppedMemory { blocks: 64, was_written_to: false, all_zero_when_freed: true })
+        );
+
+        // One refused before any memory was allocated has none to wipe.
+        assert!(derive_key("a passphrase", &salt, Argon2Params { m_kib: 0, t_cost: 1, p_cost: 1 }).is_err());
+        assert_eq!(last_working_memory(), None);
+
+        // Wrapping and unwrapping a key go through the same derivation —
+        // with a wrong passphrase too.
+        let fast = Argon2Params { m_kib: 16, t_cost: 1, p_cost: 1 };
+        let slot = wrap_key_with_passphrase_params(&VaultKey::generate(), "a passphrase", fast).unwrap();
+        assert_eq!(last_working_memory(), used_and_wiped(16));
+        unwrap_key_from_passphrase(&slot, "not the passphrase").unwrap_err();
+        assert_eq!(last_working_memory(), used_and_wiped(16));
+    }
 
     // ---- Known-answer tests -------------------------------------------
     //
@@ -538,7 +1069,7 @@ mod tests {
         assert_eq!(ciphertext, expected);
 
         let decrypted = open(&key, &nonce, aad, &ciphertext).unwrap();
-        assert_eq!(decrypted, plaintext);
+        assert_eq!(decrypted.expose().as_slice(), plaintext);
     }
 
     // ---- Tamper tests: flip any byte, decryption must fail -------------
@@ -773,7 +1304,7 @@ mod tests {
         ];
         for (what, input, expected_hex) in cases {
             let normalized = normalize_passphrase(input);
-            assert_eq!(hex::encode(normalized.as_bytes()), *expected_hex, "{what}");
+            assert_eq!(hex::encode(normalized.expose().as_bytes()), *expected_hex, "{what}");
         }
         // Nothing else is touched: case, surrounding spaces, ASCII.
         assert_eq!(normalize_passphrase(" Tr0ub4dor &3 "), " Tr0ub4dor &3 ");
@@ -781,7 +1312,7 @@ mod tests {
         assert_eq!(normalize_passphrase(VISIBLE_PASSPHRASE_NFD), VISIBLE_PASSPHRASE_NFC);
         assert_eq!(normalize_passphrase(VISIBLE_PASSPHRASE_NFC), VISIBLE_PASSPHRASE_NFC);
         assert_eq!(
-            hex::encode(normalize_passphrase(VISIBLE_PASSPHRASE_NFD).as_bytes()),
+            hex::encode(normalize_passphrase(VISIBLE_PASSPHRASE_NFD).expose().as_bytes()),
             "4372c3a86d65206272c3bb6cc3a96520c3a020c3856e67737472c3b66d203132"
         );
         assert_eq!(VISIBLE_PASSPHRASE_NFC.chars().count(), 26);
@@ -789,12 +1320,17 @@ mod tests {
     }
 
     #[test]
-    fn normalizing_text_that_is_already_nfc_does_not_copy_it() {
-        // An ASCII passphrase — and any other that is already NFC — is used
-        // in place: no second copy of it is made to be wiped.
-        assert!(matches!(normalize_passphrase("correct horse battery staple"), Cow::Borrowed(_)));
-        assert!(matches!(normalize_passphrase(VISIBLE_PASSPHRASE_NFC), Cow::Borrowed(_)));
-        assert!(matches!(normalize_passphrase(VISIBLE_PASSPHRASE_NFD), Cow::Owned(_)));
+    fn the_normalized_passphrase_is_built_in_one_buffer_that_is_never_outgrown() {
+        // The buffer is reserved before anything is written into it, for
+        // the worst case (three times the input). A character that NFC
+        // makes longer — U+0958, three bytes, becomes six — is the case
+        // that would outgrow a buffer reserved at the input's own length
+        // and leave the first part of the passphrase behind in it.
+        let grows = "\u{958}".repeat(200);
+        let normalized = normalize_passphrase(&grows);
+        assert_eq!(normalized.expose().len(), 2 * grows.len());
+        assert!(normalized.expose().capacity() >= 3 * grows.len());
+        assert!(normalize_passphrase("").expose().is_empty());
     }
 
     #[test]

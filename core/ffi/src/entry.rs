@@ -151,7 +151,10 @@ impl From<uri::EntryDraft> for FfiEntryDraft {
             otp_type: d.otp_type.into(),
             issuer: d.issuer,
             account: d.account,
-            secret_base32: uri::encode_base32_secret(&d.secret),
+            // Handed to the shell (the Confirm-entry screen passes it back
+            // to `add_entry`): from here it is the shell's to clear. The
+            // draft's own bytes are wiped as `d` is dropped.
+            secret_base32: uri::encode_base32_secret(d.secret.expose()).release(),
             algorithm: d.algorithm.into(),
             digits: d.digits,
             period_secs: d.period_secs,
@@ -270,19 +273,29 @@ impl From<uri::UriError> for FfiParseError {
 /// (invariant I3).
 #[uniffi::export]
 pub fn parse_otpauth(uri: String) -> Result<FfiEntryDraft, FfiParseError> {
-    let draft = uri::parse_otpauth(&uri)?;
+    // The link is a seed. The core's copy of it is wiped when this returns.
+    let uri = crypto::SecretString::new(uri);
+    let draft = uri::parse_otpauth(uri.expose())?;
     Ok(draft.into())
 }
 
 /// Validates hand-typed Add-by-hand fields (FR-AC-2) into the same kind of
 /// confirmable draft [`parse_otpauth`] produces.
 ///
-/// Implementation note: this assembles a synthetic `otpauth://` URI from
-/// its arguments and calls `uri::parse_otpauth` on it, rather than
-/// re-implementing Base32 normalization or digit/period range checks here.
-/// That keeps manual entry and QR entry on exactly one validation path
-/// (`uri::parse_otpauth`'s), so the two can never silently drift apart on
-/// what counts as valid.
+/// The issuer and account come back exactly as they were passed in — every
+/// character, surrounding spaces included. The one exception is an issuer
+/// that is empty or only whitespace, which is "no issuer" (`None`). An
+/// account that is empty or only whitespace is rejected with
+/// [`FfiParseError::MissingLabel`], the same answer a link with no label
+/// gets.
+///
+/// Implementation note: the secret, algorithm, digits and period/counter
+/// are checked by assembling a synthetic `otpauth://` URI from them and
+/// calling `uri::parse_otpauth` on it, rather than re-implementing Base32
+/// normalization or digit/period range checks here. That keeps manual entry
+/// and QR entry on exactly one validation path (`uri::parse_otpauth`'s), so
+/// the two can never silently drift apart on what counts as valid. The
+/// issuer and account do not go through that link at all.
 #[uniffi::export]
 #[allow(clippy::too_many_arguments)]
 pub fn validate_manual_entry(
@@ -295,33 +308,22 @@ pub fn validate_manual_entry(
     period_secs: Option<u64>,
     counter: Option<u64>,
 ) -> Result<FfiEntryDraft, FfiParseError> {
-    // NOTE ON THE DOC COMMENT ABOVE: it is deliberately left exactly as it
-    // was. UniFFI folds an exported item's doc comment into that item's API
-    // checksum, which the generated Swift and Kotlin bindings verify when
-    // the library loads — editing it means regenerating and recommitting
-    // both bindings, or the apps fail at start-up with a checksum mismatch
-    // (see the note at the top of `vault_handle.rs`). What this function
-    // guarantees is therefore written here instead.
-    //
-    // The issuer and account come back exactly as they were passed in —
-    // every character, surrounding spaces included. The one exception is an
-    // issuer that is empty or only whitespace, which is "no issuer"
-    // (`None`). An account that is empty or only whitespace is rejected with
-    // `FfiParseError::MissingLabel`, the same answer a link with no label
-    // gets.
-    //
+    // The core's copy of the secret as it was typed: wiped when this
+    // returns, whichever way.
+    let secret_base32 = crypto::SecretString::new(secret_base32);
+
     // Until 2026-12-11 the two names were joined into an `issuer:account`
     // label and read back out of it, which moved text from one field to the
     // other whenever the issuer contained a colon (issuer `Foo: Bar`,
     // account `carol` was stored as account `Bar:carol`). They no longer
     // pass through a link at all: only the secret, algorithm, digits and
-    // period/counter go into the synthetic URI the doc comment describes.
+    // period/counter go into the synthetic URI.
     if account.trim().is_empty() {
         return Err(FfiParseError::MissingLabel);
     }
 
-    let uri_text = build_manual_otpauth_uri(otp_type, &secret_base32, algorithm, digits, period_secs, counter);
-    let mut draft: FfiEntryDraft = uri::parse_otpauth(&uri_text)?.into();
+    let uri_text = build_manual_otpauth_uri(otp_type, secret_base32.expose(), algorithm, digits, period_secs, counter);
+    let mut draft: FfiEntryDraft = uri::parse_otpauth(uri_text.expose())?.into();
 
     // The names never went into `uri_text`; put the caller's own in place
     // of the placeholder label the parser read back.
@@ -330,9 +332,20 @@ pub fn validate_manual_entry(
     Ok(draft)
 }
 
+/// How much room [`build_manual_otpauth_uri`] reserves besides the secret:
+/// the scheme, type and label (`otpauth://totp/manual`, 21), `?secret=`
+/// (8), `&algorithm=SHA512` (17), `&digits=` and a `u32` (18), `&period=`
+/// or `&counter=` and a `u64` (29) — 93 at the very most.
+const MANUAL_URI_FIXED_ROOM: usize = 128;
+
 /// The synthetic link [`validate_manual_entry`] validates the typed secret
 /// and parameters through. It carries no issuer and no account — only
 /// [`MANUAL_PLACEHOLDER_LABEL`] where a label has to be.
+///
+/// The link holds the secret, so it is a [`crypto::SecretString`], and it
+/// is written into a buffer reserved once at the most it can need (every
+/// byte of the secret percent-encoded is three), so that the secret is not
+/// left behind in a buffer that was outgrown.
 fn build_manual_otpauth_uri(
     otp_type: FfiOtpType,
     secret_base32: &str,
@@ -340,42 +353,100 @@ fn build_manual_otpauth_uri(
     digits: u32,
     period_secs: Option<u64>,
     counter: Option<u64>,
-) -> String {
+) -> crypto::SecretString {
+    use std::fmt::Write as _;
+
     let host = match otp_type {
         FfiOtpType::Totp => "totp",
         FfiOtpType::Hotp => "hotp",
     };
-    let encoded_secret = utf8_percent_encode(secret_base32, MANUAL_ENCODE_SET).to_string();
-
-    let mut out = format!("otpauth://{host}/{MANUAL_PLACEHOLDER_LABEL}?secret={encoded_secret}");
-
     let algorithm_str = match algorithm {
         FfiAlgorithm::Sha1 => "SHA1",
         FfiAlgorithm::Sha256 => "SHA256",
         FfiAlgorithm::Sha512 => "SHA512",
     };
-    out.push_str(&format!("&algorithm={algorithm_str}"));
-    out.push_str(&format!("&digits={digits}"));
+
+    let room = secret_base32.len().saturating_mul(3).saturating_add(MANUAL_URI_FIXED_ROOM);
+    let mut link = crypto::SecretString::new(String::with_capacity(room));
+    let out = link.expose_mut();
+
+    // Writing into a `String` cannot fail.
+    let _ = write!(out, "otpauth://{host}/{MANUAL_PLACEHOLDER_LABEL}?secret=");
+    // Piece by piece, straight into the link: no encoded copy of the secret
+    // on the side.
+    for piece in utf8_percent_encode(secret_base32, MANUAL_ENCODE_SET) {
+        out.push_str(piece);
+    }
+    let _ = write!(out, "&algorithm={algorithm_str}&digits={digits}");
 
     match otp_type {
         FfiOtpType::Totp => {
             if let Some(period) = period_secs {
-                out.push_str(&format!("&period={period}"));
+                let _ = write!(out, "&period={period}");
             }
         }
         FfiOtpType::Hotp => {
             if let Some(counter) = counter {
-                out.push_str(&format!("&counter={counter}"));
+                let _ = write!(out, "&counter={counter}");
             }
         }
     }
 
-    out
+    link
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---- The secret a shell passes in is wiped; the link made from it too
+
+    #[test]
+    fn the_manual_entry_link_is_a_secret_built_in_one_buffer_that_is_never_outgrown() {
+        // The buffer is reserved once, for the worst case, before the
+        // secret is written into it. Had the link outgrown it, the buffer
+        // would have been replaced by a larger one (and the outgrown one,
+        // holding the secret, freed as it was) — and its capacity would no
+        // longer be what was reserved.
+        type Case<'a> = (&'a str, FfiOtpType, u32, Option<u64>, Option<u64>);
+        let long_secret = "A".repeat(4_096);
+        let cases: [Case<'_>; 5] = [
+            ("JBSWY3DPEHPK3PXP", FfiOtpType::Totp, 6, Some(30), None),
+            ("", FfiOtpType::Totp, 6, None, None),
+            // Every byte of it percent-encoded to three, and every number
+            // as long as its type allows.
+            ("!!!! !!!! !!!! !!!!", FfiOtpType::Hotp, u32::MAX, None, Some(u64::MAX)),
+            ("\u{e9}\u{e9}\u{e9}", FfiOtpType::Totp, u32::MAX, Some(u64::MAX), None),
+            (&long_secret, FfiOtpType::Hotp, 8, None, Some(0)),
+        ];
+
+        for (secret, otp_type, digits, period, counter) in cases {
+            // (A compile error here if the link goes back to a plain
+            // `String`.)
+            let link: crypto::SecretString =
+                build_manual_otpauth_uri(otp_type, secret, FfiAlgorithm::Sha512, digits, period, counter);
+            assert_eq!(link.expose().capacity(), secret.len() * 3 + MANUAL_URI_FIXED_ROOM, "{secret:?}");
+            assert!(link.expose().len() <= link.expose().capacity());
+        }
+
+        // The longest the fixed part can be is well inside the room kept
+        // for it.
+        let longest = build_manual_otpauth_uri(FfiOtpType::Hotp, "", FfiAlgorithm::Sha512, u32::MAX, None, Some(u64::MAX));
+        assert_eq!(longest.expose().len(), 93);
+        assert!(longest.expose().len() <= MANUAL_URI_FIXED_ROOM);
+    }
+
+    #[test]
+    fn a_draft_handed_to_the_shell_carries_the_secret_and_the_cores_own_copy_was_a_wiping_type() {
+        // What goes back to the shell is a plain record — it has to be —
+        // and is the shell's to clear. What it was made from is not plain:
+        // a compile error here if `uri::EntryDraft::secret` stops being the
+        // wiping type.
+        let parsed = uri::parse_otpauth("otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP").unwrap();
+        let _: &crypto::SecretBytes = &parsed.secret;
+        let draft: FfiEntryDraft = parsed.into();
+        assert_eq!(draft.secret_base32, "JBSWY3DPEHPK3PXP");
+    }
 
     // ---- parse_otpauth: success and failure, through the ffi wrapper ---
 

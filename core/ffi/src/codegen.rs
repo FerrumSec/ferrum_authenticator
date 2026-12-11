@@ -94,9 +94,12 @@ impl From<uri::UriError> for FfiOtpError {
 /// like every `otp` function it wraps.
 #[uniffi::export]
 pub fn generate(params: FfiCodeParams, unix_time: u64) -> Result<FfiCode, FfiOtpError> {
+    // The core's copy of the secret the shell passed: wiped when this
+    // returns.
+    let secret_base32 = crypto::SecretString::new(params.secret_base32);
     compute_code(
         params.otp_type,
-        &params.secret_base32,
+        secret_base32.expose(),
         params.algorithm,
         params.digits,
         params.period_secs,
@@ -117,13 +120,17 @@ pub(crate) fn compute_code(
     counter: Option<u64>,
     unix_time: u64,
 ) -> Result<FfiCode, FfiOtpError> {
+    // The seed as bytes, for this one code: a `SecretBytes`, overwritten
+    // when this function returns. (What `otp`'s HMAC keeps of it on the
+    // stack while it runs is outside this crate's reach.)
     let secret_bytes = uri::decode_base32_secret(secret_base32)?;
+    let secret = secret_bytes.expose();
     let algo: otp::Algorithm = algorithm.into();
 
     match otp_type {
         FfiOtpType::Totp => {
             let period = period_secs.unwrap_or(uri::DEFAULT_PERIOD_SECS);
-            let code = otp::totp(&secret_bytes, unix_time, period, digits, algo)?;
+            let code = otp::totp(secret, unix_time, period, digits, algo)?;
             let remaining = otp::totp_seconds_remaining(unix_time, period)?;
             Ok(FfiCode {
                 code,
@@ -132,7 +139,7 @@ pub(crate) fn compute_code(
         }
         FfiOtpType::Hotp => {
             let counter = counter.unwrap_or(0);
-            let code = otp::hotp(&secret_bytes, counter, digits, algo)?;
+            let code = otp::hotp(secret, counter, digits, algo)?;
             Ok(FfiCode {
                 code,
                 valid_until: u64::MAX,
@@ -151,7 +158,7 @@ mod tests {
 
     #[test]
     fn generate_totp_matches_rfc6238_vector_through_ffi() {
-        let secret_base32 = uri::encode_base32_secret(b"12345678901234567890");
+        let secret_base32 = uri::encode_base32_secret(b"12345678901234567890").release();
         let params = FfiCodeParams {
             otp_type: FfiOtpType::Totp,
             secret_base32,
@@ -167,7 +174,7 @@ mod tests {
 
     #[test]
     fn generate_totp_defaults_period_when_absent() {
-        let secret_base32 = uri::encode_base32_secret(b"12345678901234567890");
+        let secret_base32 = uri::encode_base32_secret(b"12345678901234567890").release();
         let params = FfiCodeParams {
             otp_type: FfiOtpType::Totp,
             secret_base32,
@@ -185,7 +192,7 @@ mod tests {
 
     #[test]
     fn generate_hotp_matches_rfc4226_vector_through_ffi() {
-        let secret_base32 = uri::encode_base32_secret(b"12345678901234567890");
+        let secret_base32 = uri::encode_base32_secret(b"12345678901234567890").release();
         let params = FfiCodeParams {
             otp_type: FfiOtpType::Hotp,
             secret_base32,
@@ -201,7 +208,7 @@ mod tests {
 
     #[test]
     fn generate_hotp_defaults_counter_to_zero_when_absent() {
-        let secret_base32 = uri::encode_base32_secret(b"12345678901234567890");
+        let secret_base32 = uri::encode_base32_secret(b"12345678901234567890").release();
         let params = FfiCodeParams {
             otp_type: FfiOtpType::Hotp,
             secret_base32,
@@ -232,7 +239,7 @@ mod tests {
 
     #[test]
     fn generate_rejects_out_of_range_digits() {
-        let secret_base32 = uri::encode_base32_secret(b"12345678901234567890");
+        let secret_base32 = uri::encode_base32_secret(b"12345678901234567890").release();
         let params = FfiCodeParams {
             otp_type: FfiOtpType::Totp,
             secret_base32,
@@ -247,7 +254,7 @@ mod tests {
 
     #[test]
     fn generate_rejects_out_of_range_period() {
-        let secret_base32 = uri::encode_base32_secret(b"12345678901234567890");
+        let secret_base32 = uri::encode_base32_secret(b"12345678901234567890").release();
         let params = FfiCodeParams {
             otp_type: FfiOtpType::Totp,
             secret_base32,
@@ -264,7 +271,7 @@ mod tests {
 
     #[test]
     fn generate_same_inputs_give_same_code() {
-        let secret_base32 = uri::encode_base32_secret(b"12345678901234567890");
+        let secret_base32 = uri::encode_base32_secret(b"12345678901234567890").release();
         let params = FfiCodeParams {
             otp_type: FfiOtpType::Totp,
             secret_base32,

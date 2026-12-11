@@ -81,8 +81,10 @@ struct CxfAccount {
 struct CxfItem {
     #[serde(default)]
     title: String,
+    /// Each credential as the JSON it was — a TOTP one holds its seed — in
+    /// a tree that is wiped when the parsed file is dropped.
     #[serde(default)]
-    credentials: Vec<JsonValue>,
+    credentials: Vec<vault::SecretJson>,
 }
 
 fn build_totp_entry(cred: &JsonValue, item_title: &str, unix_time: i64) -> Result<vault::Entry, String> {
@@ -93,7 +95,7 @@ fn build_totp_entry(cred: &JsonValue, item_title: &str, unix_time: i64) -> Resul
         .and_then(JsonValue::as_str)
         .ok_or_else(|| "missing \"secret\" field".to_string())?;
     let secret_bytes = uri::decode_base32_secret(secret_text).map_err(|e| format!("invalid secret: {e}"))?;
-    let secret = uri::encode_base32_secret(&secret_bytes);
+    let secret = uri::encode_base32_secret(secret_bytes.expose());
 
     let algorithm = match obj.get("algorithm").and_then(JsonValue::as_str) {
         None => uri::DEFAULT_ALGORITHM,
@@ -187,6 +189,7 @@ pub fn parse_cxf(text: &str, unix_time: i64) -> Result<CxfBatch, CxfError> {
     for (account_idx, account) in header.accounts.iter().enumerate() {
         for (item_idx, item) in account.items.iter().enumerate() {
             for (cred_idx, cred) in item.credentials.iter().enumerate() {
+                let cred = cred.expose();
                 total += 1;
                 let context = if item.title.is_empty() {
                     format!("account {account_idx}, item {item_idx}, credential {cred_idx}")
@@ -227,7 +230,9 @@ pub fn parse_cxf(text: &str, unix_time: i64) -> Result<CxfBatch, CxfError> {
 /// import-side skip-and-count rule).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CxfExport {
-    pub json: String,
+    /// The file's text: every exported account's seed, unencrypted. Held
+    /// as a secret until the caller takes it out to hand it on.
+    pub json: vault::SecretString,
     pub exported: usize,
     pub skipped_hotp: usize,
 }
@@ -263,7 +268,7 @@ pub fn write_cxf(entries: &[vault::Entry], exporter_display_name: &str, timestam
         };
         let mut credential = serde_json::json!({
             "type": "totp",
-            "secret": entry.secret,
+            "secret": entry.secret.expose(),
             "period": entry.period.unwrap_or(uri::DEFAULT_PERIOD_SECS),
             "digits": entry.digits,
             "algorithm": algorithm,
@@ -300,7 +305,24 @@ pub fn write_cxf(entries: &[vault::Entry], exporter_display_name: &str, timestam
         }],
     });
 
-    CxfExport { json: header.to_string(), exported, skipped_hotp }
+    // The tree holds a copy of every seed: wiped when this returns.
+    let header = vault::SecretJson::new(header);
+
+    // The text is written into one buffer of exactly its length (see
+    // `vault::serialize_secret`) and handed over as it is — the bytes
+    // become the string without being copied. Serializing a JSON tree
+    // cannot fail, and JSON is UTF-8; were either ever not so, the result
+    // is an empty file rather than a panic, and the bytes are wiped.
+    let json = match vault::serialize_secret(header.expose()).map(|bytes| String::from_utf8(bytes.release())) {
+        Ok(Ok(text)) => vault::SecretString::new(text),
+        Ok(Err(not_utf8)) => {
+            drop(vault::SecretBytes::new(not_utf8.into_bytes()));
+            vault::SecretString::default()
+        }
+        Err(_) => vault::SecretString::default(),
+    };
+
+    CxfExport { json, exported, skipped_hotp }
 }
 
 #[cfg(test)]
@@ -427,7 +449,7 @@ mod tests {
             entry_type,
             issuer: Some("Example".to_string()),
             account: account.to_string(),
-            secret: "JBSWY3DPEHPK3PXP".to_string(),
+            secret: "JBSWY3DPEHPK3PXP".into(),
             algorithm: vault::Algorithm::Sha256,
             digits: 8,
             period: if entry_type == vault::EntryType::Totp { Some(45) } else { None },
@@ -450,7 +472,7 @@ mod tests {
         assert_eq!(export.exported, 1);
         assert_eq!(export.skipped_hotp, 1, "the HOTP entry must be counted, not silently dropped (FORMAT.md §8)");
 
-        let batch = parse_cxf(&export.json, 1_700_000_001).unwrap();
+        let batch = parse_cxf(export.json.expose(), 1_700_000_001).unwrap();
         assert_eq!(batch.total, 1);
         assert_eq!(batch.entries.len(), 1);
         let round_tripped = &batch.entries[0];
@@ -463,11 +485,42 @@ mod tests {
     }
 
     #[test]
+    fn the_export_text_is_a_secret_built_in_one_buffer_of_exactly_its_length() {
+        // It is every exported seed, in the clear. Held in the wiping type
+        // (a compile error here if `json` goes back to a plain `String`)…
+        let entries: Vec<vault::Entry> =
+            (0..40).map(|index| sample_entry(vault::EntryType::Totp, &format!("account {index}"))).collect();
+        let export = write_cxf(&entries, "Ferrum Authenticator", 1_700_000_000);
+        let json: &vault::SecretString = &export.json;
+
+        // …not shown when the result is printed…
+        let printed = format!("{export:?}");
+        assert!(printed.contains("json: Secret(..)") && !printed.contains("JBSWY3DPEHPK3PXP"), "{printed}");
+
+        // …and written into a buffer that was reserved at its final length:
+        // one that had grown to fit would have room to spare.
+        assert!(json.expose().len() > 4_000);
+        assert_eq!(json.expose().capacity(), json.expose().len());
+        assert_eq!(json.expose().matches("JBSWY3DPEHPK3PXP").count(), 40);
+    }
+
+    /// Compiles only while a parsed file's credentials — each TOTP one
+    /// holds its seed — are kept in the tree type that is wiped on drop.
+    #[test]
+    fn a_parsed_files_credentials_are_held_in_the_wiped_tree_type() {
+        let header: CxfHeader = serde_json::from_str(&fixture_text()).unwrap();
+        let credentials: &Vec<vault::SecretJson> = &header.accounts[0].items[0].credentials;
+        assert!(!credentials.is_empty());
+        // The header derives `Debug`; a credential in it prints as nothing.
+        assert!(!format!("{header:?}").contains("secret"));
+    }
+
+    #[test]
     fn write_cxf_of_no_entries_is_a_valid_empty_export() {
         let export = write_cxf(&[], "Ferrum Authenticator", 0);
         assert_eq!(export.exported, 0);
         assert_eq!(export.skipped_hotp, 0);
-        let batch = parse_cxf(&export.json, 0).unwrap();
+        let batch = parse_cxf(export.json.expose(), 0).unwrap();
         assert!(batch.entries.is_empty());
     }
 }

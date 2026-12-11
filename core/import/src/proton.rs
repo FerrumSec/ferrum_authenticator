@@ -122,7 +122,7 @@ fn build_entry(entry_val: &JsonValue, unix_time: i64) -> Result<vault::Entry, St
         },
         issuer: draft.issuer,
         account: draft.account,
-        secret: uri::encode_base32_secret(&draft.secret),
+        secret: uri::encode_base32_secret(draft.secret.expose()),
         algorithm: match draft.algorithm {
             uri::OtpAlgorithm::Sha1 => vault::Algorithm::Sha1,
             uri::OtpAlgorithm::Sha256 => vault::Algorithm::Sha256,
@@ -146,8 +146,11 @@ fn build_entry(entry_val: &JsonValue, unix_time: i64) -> Result<vault::Entry, St
 pub fn parse_proton_export(text: &str, unix_time: i64) -> Result<ProtonBatch, ProtonError> {
     ImportLimit::check_size(text.len())?;
 
-    let root: JsonValue = serde_json::from_str(text).map_err(|e| ProtonError::Malformed(e.to_string()))?;
+    // Wiped when this function returns: the tree holds every seed in the
+    // file.
+    let root = crate::read_secret_json(text).map_err(ProtonError::Malformed)?;
     let obj = root
+        .expose()
         .as_object()
         .ok_or_else(|| ProtonError::Malformed("top-level value is not a JSON object".to_string()))?;
 
@@ -168,10 +171,11 @@ pub fn parse_proton_export(text: &str, unix_time: i64) -> Result<ProtonBatch, Pr
         return Err(ProtonError::UnsupportedVersion(version));
     }
 
-    let entries_arr = obj
+    // Read where they are, in the tree: no second copy of the entries.
+    let entries_arr: &[JsonValue] = obj
         .get("entries")
         .and_then(JsonValue::as_array)
-        .cloned()
+        .map(Vec::as_slice)
         .ok_or_else(|| ProtonError::Malformed("\"entries\" is not an array".to_string()))?;
 
     let mut entries = Vec::new();

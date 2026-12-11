@@ -34,12 +34,37 @@
 //! There is deliberately no way to open a vault and get *only* its entries:
 //! a caller that re-sealed from such a list would drop the rest, which is
 //! exactly what this crate did until 2026-12-11.
+//!
+//! # Secrets in memory
+//!
+//! An entry's seed is a [`SecretString`] ([`Entry::secret`]): it is
+//! overwritten when the entry is dropped — when the vault it is in is
+//! dropped, when the entry is deleted, when it is replaced — and it is not
+//! shown by `{:?}`. The other places a seed passes through in this crate
+//! are wiped when the call that made them ends:
+//!
+//! - the decrypted payload ([`open_vault`], [`open_vault_with_passphrase`]);
+//! - the fields of each `entries` element as they were read, before they
+//!   become an [`Entry`] or a [`Tombstone`] — which is where the secret of
+//!   a deleted entry in a file from before 2026-12-11 ends;
+//! - the payload as it is serialized for sealing ([`seal_vault`],
+//!   [`seal_vault_for_export`]), which is written into a buffer of exactly
+//!   its final size rather than one that grows;
+//! - the copy of each entry the seal path makes, and an export's key.
+//!
+//! **Not wiped**: an entry's issuer, account and note, and anything in
+//! [`Entry::ext`] or [`Carried`] — names and unknown fields are not seeds.
+//! And nothing here can reach a copy `serde_json` makes while it parses
+//! (a string written with `\u` escapes is unescaped in a buffer of its
+//! own).
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
+pub use crypto::{SecretBytes, SecretString};
+use crypto::Zeroize as _;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
@@ -259,8 +284,11 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issuer: Option<String>,
     pub account: String,
-    /// Base32 text. Never editable after creation, never logged (I2).
-    pub secret: String,
+    /// Base32 text. Never editable after creation, never logged (I2):
+    /// `{:?}` of an entry shows `Secret(..)` here. Overwritten when the
+    /// entry is dropped.
+    #[serde(with = "secret_text")]
+    pub secret: SecretString,
     #[serde(default)]
     pub algorithm: Algorithm,
     #[serde(default = "default_digits")]
@@ -288,6 +316,98 @@ pub struct Entry {
     /// key named in [`RESERVED_ENTRY_FIELDS`], which is never written.
     #[serde(flatten)]
     pub ext: BTreeMap<String, JsonValue>,
+}
+
+/// How [`Entry::secret`] is written and read: as the JSON string it has
+/// always been (`FORMAT.md` §3). The wrapper is about memory, not about the
+/// file.
+mod secret_text {
+    use super::SecretString;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(secret: &SecretString, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(secret.expose())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<SecretString, D::Error> {
+        String::deserialize(deserializer).map(SecretString::new)
+    }
+}
+
+/// Calls `visit` on every string in a JSON tree — every string value and
+/// every object key, at every depth — and leaves `null` where the tree was.
+/// (Object keys cannot be changed in place, so the tree is taken apart to
+/// reach them.)
+fn for_each_string_in(value: &mut JsonValue, visit: &mut dyn FnMut(&mut String)) {
+    match std::mem::take(value) {
+        JsonValue::String(mut text) => visit(&mut text),
+        JsonValue::Array(items) => {
+            for mut item in items {
+                for_each_string_in(&mut item, visit);
+            }
+        }
+        JsonValue::Object(fields) => {
+            for (mut key, mut item) in fields {
+                visit(&mut key);
+                for_each_string_in(&mut item, visit);
+            }
+        }
+        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => {}
+    }
+}
+
+/// Overwrites every string in a JSON tree — values and object keys, at
+/// every depth — and leaves `null` in its place.
+///
+/// For JSON that was parsed from something that holds seeds and is not
+/// kept: a payload element that turned out to be a tombstone, another
+/// app's export once its accounts have been read out of it. Whether a
+/// given string is a seed is not asked; all of them go.
+pub fn wipe_json(value: &mut JsonValue) {
+    for_each_string_in(value, &mut wipe_text);
+}
+
+/// Overwrites one string. Everything in this crate that wipes parsed JSON
+/// comes down to this.
+fn wipe_text(text: &mut String) {
+    #[cfg(test)]
+    tests::note_text_wiped(text);
+    text.zeroize();
+}
+
+/// A JSON tree that holds seeds: [`wipe_json`] is run on it when it is
+/// dropped, however the code holding it is left.
+pub struct SecretJson(JsonValue);
+
+impl SecretJson {
+    /// Takes `value` into this wrapper's care.
+    pub fn new(value: JsonValue) -> Self {
+        SecretJson(value)
+    }
+
+    /// The tree, to read.
+    pub fn expose(&self) -> &JsonValue {
+        &self.0
+    }
+}
+
+impl Drop for SecretJson {
+    fn drop(&mut self) {
+        wipe_json(&mut self.0);
+    }
+}
+
+/// Read exactly as the JSON value it wraps.
+impl<'de> Deserialize<'de> for SecretJson {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        JsonValue::deserialize(deserializer).map(SecretJson)
+    }
+}
+
+impl fmt::Debug for SecretJson {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("SecretJson(..)")
+    }
 }
 
 /// What is left of a deleted entry: its `id` and when it was deleted
@@ -349,10 +469,18 @@ impl<'de> Deserialize<'de> for EntryRecord {
                 // Every key, in order, repeats included: a key that appears
                 // twice must stay visible to the checks below (and to
                 // `Entry`'s own), not be silently resolved by a map.
-                let mut pairs: Vec<(String, JsonValue)> = Vec::new();
+                //
+                // Held in `RawFields`, which overwrites every string in it
+                // when this function is left, by any way out. One of these
+                // values is a secret: a live entry's, which is copied into
+                // the `Entry` below, or — in a file from before 2026-12-11
+                // — a deleted entry's, which is read by nothing and must
+                // not outlive this function.
+                let mut pairs = RawFields(Vec::new());
                 while let Some(pair) = map.next_entry::<String, JsonValue>()? {
-                    pairs.push(pair);
+                    pairs.0.push(pair);
                 }
+                let pairs = &pairs.0;
 
                 let mut markers = pairs.iter().filter(|(key, _)| key == "deleted_at").map(|(_, value)| value);
                 let marker = markers.next().cloned();
@@ -385,12 +513,21 @@ impl<'de> Deserialize<'de> for EntryRecord {
                     // Live. A `"deleted_at": null` says the same as no
                     // `deleted_at` at all and is dropped rather than kept
                     // as an unknown field.
+                    //
+                    // The entry is read *from* the fields, not made *of*
+                    // them: they stay where they are, to be wiped, and the
+                    // entry gets its own copy of each value — its secret
+                    // straight into a `SecretString`. (Moving the values
+                    // into the entry would save that copy, and would leave
+                    // whatever an entry that fails to parse had not yet
+                    // consumed to be freed as it is.)
                     _ => {
-                        pairs.retain(|(key, _)| key != "deleted_at");
-                        let entry = Entry::deserialize(de::value::MapDeserializer::<_, serde_json::Error>::new(
-                            pairs.into_iter(),
-                        ))
-                        .map_err(de::Error::custom)?;
+                        let live = pairs
+                            .iter()
+                            .filter(|(key, _)| key != "deleted_at")
+                            .map(|(key, value)| (key.as_str(), value));
+                        let entry = Entry::deserialize(de::value::MapDeserializer::<_, serde_json::Error>::new(live))
+                            .map_err(de::Error::custom)?;
                         Ok(EntryRecord::Live(Box::new(entry)))
                     }
                 }
@@ -398,6 +535,20 @@ impl<'de> Deserialize<'de> for EntryRecord {
         }
 
         deserializer.deserialize_map(RecordVisitor)
+    }
+}
+
+/// The fields of one `entries` element as they were read from the
+/// decrypted payload. Every string in them — names and values — is
+/// overwritten when this is dropped.
+struct RawFields(Vec<(String, JsonValue)>);
+
+impl Drop for RawFields {
+    fn drop(&mut self) {
+        for (key, value) in &mut self.0 {
+            wipe_text(key);
+            wipe_json(value);
+        }
     }
 }
 
@@ -605,6 +756,17 @@ impl VaultContents {
         Self { vault_id, entries, tombstones: Vec::new(), carried: Carried::default() }
     }
 
+    /// Whether this vault can be exported at all: one with more than
+    /// [`MAX_IMPORT_ENTRIES`] live entries cannot, because this version's
+    /// own import would refuse the file ([`EXPORT_TOO_MANY_ENTRIES`]).
+    /// Costs nothing, so that it can be asked before a key is derived.
+    pub fn check_exportable(&self) -> Result<(), VaultError> {
+        if self.entries.len() > MAX_IMPORT_ENTRIES {
+            return Err(VaultError::Malformed(EXPORT_TOO_MANY_ENTRIES.to_string()));
+        }
+        Ok(())
+    }
+
     /// Drops every tombstone that was made more than
     /// [`TOMBSTONE_RETENTION_SECS`] (90 days) before `now`, and returns how
     /// many were dropped (`FORMAT.md` §3a: a tombstone is kept for 90
@@ -703,10 +865,14 @@ fn decrypt_contents(file: VaultFile, vault_key: &crypto::VaultKey) -> Result<Vau
     let plaintext = crypto::open(vault_key.as_bytes(), &nonce, &aad, &ciphertext)
         .map_err(|_| VaultError::Tampered)?;
 
+    // `plaintext` is every seed in the vault, as JSON. It is a
+    // `SecretBytes`: overwritten when this function returns, whether the
+    // payload parsed or not.
+    //
     // The parser's own error is deliberately not forwarded: it can quote a
     // field's value, and these values are the user's secrets.
-    let payload: PayloadIn =
-        serde_json::from_slice(&plaintext).map_err(|_| VaultError::Malformed(PAYLOAD_MALFORMED.to_string()))?;
+    let payload: PayloadIn = serde_json::from_slice(plaintext.expose())
+        .map_err(|_| VaultError::Malformed(PAYLOAD_MALFORMED.to_string()))?;
 
     let mut entries = Vec::new();
     let mut tombstones = Vec::new();
@@ -723,6 +889,35 @@ fn decrypt_contents(file: VaultFile, vault_key: &crypto::VaultKey) -> Result<Vau
         tombstones,
         carried: Carried { file_fields: file.ext, slots: file.slots, payload_fields: payload.ext },
     })
+}
+
+/// `value` as JSON, in a buffer that is wiped when it is dropped and that
+/// was never anywhere else: the value is serialized twice, the first time
+/// only to learn the length, the second into a buffer reserved at exactly
+/// that length. (`serde_json::to_vec` grows its buffer as it goes; each
+/// time it does, the allocator frees the outgrown one with part of the
+/// payload still in it.)
+pub fn serialize_secret<T: Serialize>(value: &T) -> Result<SecretBytes, serde_json::Error> {
+    /// Keeps nothing of what is written to it but how much there was.
+    struct LengthOnly(usize);
+
+    impl std::io::Write for LengthOnly {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut length = LengthOnly(0);
+    serde_json::to_writer(&mut length, value)?;
+
+    let mut bytes = SecretBytes::new(Vec::with_capacity(length.0));
+    serde_json::to_writer(&mut *bytes.expose_mut(), value)?;
+    Ok(bytes)
 }
 
 /// Everything [`seal_file`] writes besides the key it writes it under.
@@ -756,7 +951,10 @@ fn seal_file(parts: FileParts<'_>, vault_key: &crypto::VaultKey) -> Result<Vec<u
         entries: records,
         ext: without_reserved(parts.payload_fields, RESERVED_PAYLOAD_FIELDS),
     };
-    let payload_bytes = serde_json::to_vec(&payload)
+    // Every seed in the vault, as JSON, about to be encrypted: wiped when
+    // this function returns. (`payload` itself holds a copy of each entry,
+    // whose secrets are wiped with it.)
+    let payload_bytes = serialize_secret(&payload)
         .map_err(|e| VaultError::Malformed(format!("failed to serialize payload: {e}")))?;
 
     let mut slots = parts.slots;
@@ -766,7 +964,7 @@ fn seal_file(parts: FileParts<'_>, vault_key: &crypto::VaultKey) -> Result<Vec<u
 
     let nonce = crypto::random_nonce();
     let aad = header_aad(FORMAT_NAME, CURRENT_VERSION, parts.vault_id, &slots, CIPHER_NAME);
-    let ciphertext = crypto::seal(vault_key.as_bytes(), &nonce, &aad, &payload_bytes)
+    let ciphertext = crypto::seal(vault_key.as_bytes(), &nonce, &aad, payload_bytes.expose())
         .map_err(|e| VaultError::Malformed(format!("failed to seal payload: {e}")))?;
 
     let file = VaultFile {
@@ -858,6 +1056,10 @@ pub fn seal_vault(contents: &VaultContents, vault_key: &crypto::VaultKey) -> Res
 /// Uses the standard Argon2id parameters
 /// ([`crypto::Argon2Params::STANDARD`]) — there is no parameter override
 /// in this crate's public API, matching invariant I4.
+///
+/// This is [`ExportKey::derive`] followed by [`ExportKey::seal`]. A caller
+/// that must not hold the vault while the key is derived — the derivation
+/// takes about a second — calls those two itself.
 pub fn seal_vault_for_export(contents: &VaultContents, passphrase: &str) -> Result<Vec<u8>, VaultError> {
     seal_export(contents, passphrase, crypto::Argon2Params::STANDARD)
 }
@@ -871,29 +1073,75 @@ fn seal_export(
     passphrase: &str,
     params: crypto::Argon2Params,
 ) -> Result<Vec<u8>, VaultError> {
-    if contents.entries.len() > MAX_IMPORT_ENTRIES {
-        return Err(VaultError::Malformed(EXPORT_TOO_MANY_ENTRIES.to_string()));
+    // Before any key is derived.
+    contents.check_exportable()?;
+    ExportKey::derive_with(passphrase, params)?.seal(contents)
+}
+
+/// The key of one export, with the `passphrase` slot that wraps it: the
+/// slow half of an export — one Argon2id derivation — done, and nothing of
+/// any vault touched yet.
+///
+/// An export is two steps so that the caller can do the slow one without
+/// holding the vault, and the quick one ([`Self::seal`]) while it does:
+/// nothing has to copy the vault's entries out to work on them at leisure.
+///
+/// The rule that an export's key is that export's alone (`FORMAT.md` §5 and
+/// §10, 2026-12-11) is kept by this type's shape. The only way to make one
+/// is [`Self::derive`], which generates a fresh random key — there is no
+/// way to put the device's key, or any other, into one. It cannot be
+/// cloned, and [`Self::seal`] consumes it: one key, one export. The key is
+/// wiped when this is dropped, used or not.
+pub struct ExportKey {
+    key: crypto::VaultKey,
+    slot: Slot,
+}
+
+impl ExportKey {
+    /// Generates the key for one export and wraps it under `passphrase`
+    /// with a fresh salt, at the standard Argon2id parameters. Slow: this
+    /// is the key derivation.
+    pub fn derive(passphrase: &str) -> Result<Self, VaultError> {
+        Self::derive_with(passphrase, crypto::Argon2Params::STANDARD)
     }
 
-    let export_key = crypto::VaultKey::generate();
-    let wrapped = crypto::wrap_key_with_passphrase_params(&export_key, passphrase, params)
-        .map_err(|e| VaultError::Kdf(e.to_string()))?;
-    let sealed = seal_file(
-        FileParts {
-            vault_id: contents.vault_id,
-            entries: &contents.entries,
-            tombstones: &[],
-            payload_fields: &contents.carried.payload_fields,
-            slots: vec![Slot::from_passphrase(&wrapped)],
-            file_fields: &BTreeMap::new(),
-        },
-        &export_key,
-    )?;
-
-    if sealed.len() > MAX_IMPORT_BYTES {
-        return Err(VaultError::Malformed(EXPORT_TOO_LARGE.to_string()));
+    fn derive_with(passphrase: &str, params: crypto::Argon2Params) -> Result<Self, VaultError> {
+        let key = crypto::VaultKey::generate();
+        let wrapped = crypto::wrap_key_with_passphrase_params(&key, passphrase, params)
+            .map_err(|e| VaultError::Kdf(e.to_string()))?;
+        Ok(Self { slot: Slot::from_passphrase(&wrapped), key })
     }
-    Ok(sealed)
+
+    /// Seals `contents` as an export under this key, which is used up —
+    /// see [`seal_vault_for_export`] for what of `contents` is written and
+    /// what is refused. Quick: no key is derived here.
+    pub fn seal(self, contents: &VaultContents) -> Result<Vec<u8>, VaultError> {
+        contents.check_exportable()?;
+
+        let ExportKey { key, slot } = self;
+        let sealed = seal_file(
+            FileParts {
+                vault_id: contents.vault_id,
+                entries: &contents.entries,
+                tombstones: &[],
+                payload_fields: &contents.carried.payload_fields,
+                slots: vec![slot],
+                file_fields: &BTreeMap::new(),
+            },
+            &key,
+        )?;
+
+        if sealed.len() > MAX_IMPORT_BYTES {
+            return Err(VaultError::Malformed(EXPORT_TOO_LARGE.to_string()));
+        }
+        Ok(sealed)
+    }
+}
+
+impl fmt::Debug for ExportKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("ExportKey(..)")
+    }
 }
 
 /// Opens an at-rest vault file with the vault key the caller already
@@ -1002,7 +1250,7 @@ pub struct MergeReport {
 /// not-yet-saved draft, e.g. FR-AC-6's scan-time duplicate check) so the
 /// definition of "same account" exists in exactly one place.
 fn matches_secret_issuer_account(entry: &Entry, secret: &str, issuer: Option<&str>, account: &str) -> bool {
-    entry.secret == secret && entry.issuer.as_deref() == issuer && entry.account == account
+    entry.secret.expose() == secret && entry.issuer.as_deref() == issuer && entry.account == account
 }
 
 /// Finds the first entry in `existing` that is the "same account" as
@@ -1094,7 +1342,7 @@ pub fn merge_entries(existing: &VaultContents, incoming: &[Entry], now: i64) -> 
         // live entry is a duplicate. Shares its comparator with
         // `find_duplicate` rather than redefining "same account" a second
         // time.
-        if find_duplicate(&result.entries, &inc.secret, inc.issuer.as_deref(), &inc.account).is_some() {
+        if find_duplicate(&result.entries, inc.secret.expose(), inc.issuer.as_deref(), &inc.account).is_some() {
             report.skipped += 1;
             continue;
         }
@@ -1127,7 +1375,7 @@ mod tests {
             entry_type: EntryType::Totp,
             issuer: Some(issuer.to_string()),
             account: account.to_string(),
-            secret: secret.to_string(),
+            secret: secret.into(),
             algorithm: Algorithm::Sha1,
             digits: 6,
             period: Some(30),
@@ -1206,7 +1454,7 @@ mod tests {
         let aad = header_aad(&file.format, file.version, file.vault_id, &file.slots, &file.cipher);
         let plaintext =
             crypto::open(key.as_bytes(), &nonce, &aad, &BASE64.decode(&file.payload).unwrap()).unwrap();
-        serde_json::from_slice(&plaintext).unwrap()
+        serde_json::from_slice(plaintext.expose()).unwrap()
     }
 
     fn live_json(id: Uuid, account: &str, secret: &str) -> JsonValue {
@@ -1223,6 +1471,206 @@ mod tests {
 
     fn malformed_payload() -> Result<VaultContents, VaultError> {
         Err(VaultError::Malformed(PAYLOAD_MALFORMED.to_string()))
+    }
+
+    // ---- Secrets in memory ----------------------------------------------
+    //
+    // What is pinned here, and how:
+    //
+    //   - *by type*: an entry's secret, the decrypted payload and the
+    //     serialized payload are `crypto::Secret`s, whose overwrite-on-drop
+    //     is tested once, in `crypto`. A field changed back to a plain
+    //     `String` does not compile here.
+    //   - *by a probe*: parsed JSON that is thrown away is wiped string by
+    //     string through `wipe_text`, which in test builds records what it
+    //     was asked to wipe — so these tests can say *which* strings were
+    //     wiped by an `open_vault`, not only that some function exists.
+    //   - *by the buffer's size*: a buffer that was reserved once at its
+    //     final length has no room to spare; one that grew does.
+    //
+    // What none of it shows: that no other copy existed (inside
+    // `serde_json`, in a register, on the stack), or what freed memory
+    // holds afterwards.
+
+    thread_local! {
+        /// Every string `wipe_text` has been asked to wipe on this thread,
+        /// as it was just before it was wiped.
+        static WIPED_TEXT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn note_text_wiped(text: &str) {
+        WIPED_TEXT.with(|wiped| wiped.borrow_mut().push(text.to_string()));
+    }
+
+    /// What has been wiped on this thread since this was last called.
+    fn wiped_since_last_asked() -> Vec<String> {
+        let mut wiped = WIPED_TEXT.with(|wiped| std::mem::take(&mut *wiped.borrow_mut()));
+        wiped.sort();
+        wiped
+    }
+
+    #[test]
+    fn an_entrys_secret_is_held_in_the_wiping_type_and_everything_that_carries_one_is_too() {
+        fn wiped_on_drop<T: crypto::Zeroize>(_: &crypto::Secret<T>) {}
+
+        let entry = fully_populated_entry();
+        wiped_on_drop::<String>(&entry.secret);
+
+        // The serialized payload, on its way to being sealed.
+        let serialized: SecretBytes = serialize_secret(&payload_of(vec![live_json(Uuid::new_v4(), "a", "JBSWY3DP")])).unwrap();
+        wiped_on_drop::<Vec<u8>>(&serialized);
+
+        // The decrypted payload, on its way to being parsed.
+        let key = crypto::VaultKey::generate();
+        let nonce = crypto::random_nonce();
+        let sealed = crypto::seal(key.as_bytes(), &nonce, b"", serialized.expose()).unwrap();
+        let decrypted: SecretBytes = crypto::open(key.as_bytes(), &nonce, b"", &sealed).unwrap();
+        wiped_on_drop::<Vec<u8>>(&decrypted);
+
+        // A clone of an entry — what a merge, a save and an export all make
+        // — is wiped the same way, because it is the same type.
+        let copy: Entry = entry.clone();
+        wiped_on_drop::<String>(&copy.secret);
+    }
+
+    #[test]
+    fn neither_an_entry_nor_a_vault_prints_a_secret() {
+        let entry = fully_populated_entry();
+        let contents = VaultContents::with_entries(Uuid::new_v4(), vec![entry.clone()]);
+        for printed in [format!("{entry:?}"), format!("{entry:#?}"), format!("{contents:?}")] {
+            assert!(printed.contains("secret: Secret(..)"), "{printed}");
+            assert!(!printed.contains(entry.secret.expose().as_str()), "{printed}");
+            // Still a description of the entry — only the secret is withheld.
+            assert!(printed.contains("alice@example.com"), "{printed}");
+        }
+    }
+
+    #[test]
+    fn the_secret_is_still_the_plain_json_string_the_format_says_it_is() {
+        // The wrapper changes what happens in memory, not one byte of the
+        // file (`FORMAT.md` §3: `secret` is a string).
+        let entry = fully_populated_entry();
+        let json = serde_json::to_value(&entry).unwrap();
+        assert_eq!(json["secret"], JsonValue::String("JBSWY3DPEHPK3PXP".to_string()));
+        let back: Entry = serde_json::from_value(json).unwrap();
+        assert_eq!(back, entry);
+        assert_eq!(back.secret, "JBSWY3DPEHPK3PXP");
+
+        // And anything but a string is still refused.
+        let mut wrong = serde_json::to_value(&entry).unwrap();
+        wrong["secret"] = serde_json::json!(["JBSWY3DPEHPK3PXP"]);
+        assert!(serde_json::from_value::<Entry>(wrong).is_err());
+    }
+
+    #[test]
+    fn the_payload_is_serialized_into_one_buffer_of_exactly_its_length() {
+        // Sizes on both sides of every power of two a growing buffer would
+        // have passed through.
+        for count in [0usize, 1, 2, 3, 7, 40, 333, 1_500] {
+            let entries: Vec<JsonValue> = (0..count)
+                .map(|index| live_json(Uuid::new_v4(), &format!("account \"{index}\" \u{e9}"), "JBSWY3DPEHPK3PXP"))
+                .collect();
+            let payload = payload_of(entries);
+
+            let serialized = serialize_secret(&payload).unwrap();
+            assert_eq!(serialized.expose(), &serde_json::to_vec(&payload).unwrap(), "{count} entries: the same bytes");
+            assert_eq!(
+                serialized.expose().capacity(),
+                serialized.expose().len(),
+                "{count} entries: no room to spare, so the buffer never grew"
+            );
+        }
+    }
+
+    #[test]
+    fn every_string_in_a_json_tree_is_reached_values_and_keys_at_every_depth() {
+        let mut tree = serde_json::json!({
+            "secret": "JBSWY3DPEHPK3PXP",
+            "nested": { "inner key": ["one", 2, null, { "deep key": "deep value" }], "flag": true },
+            "list": [["a"], [], "b"],
+            "number": 7.5,
+            "empty": ""
+        });
+
+        let mut seen: Vec<String> = Vec::new();
+        for_each_string_in(&mut tree, &mut |text| seen.push(text.clone()));
+        seen.sort();
+
+        let mut expected = vec![
+            // keys
+            "secret", "nested", "inner key", "deep key", "flag", "list", "number", "empty",
+            // values
+            "JBSWY3DPEHPK3PXP", "one", "deep value", "a", "b", "",
+        ];
+        expected.sort();
+        assert_eq!(seen, expected);
+        assert_eq!(tree, JsonValue::Null, "and nothing of the tree is left");
+    }
+
+    #[test]
+    fn wiping_a_json_tree_wipes_every_string_in_it() {
+        assert!(wiped_since_last_asked().is_empty());
+
+        let mut tree = serde_json::json!({ "k": ["v", { "k2": "v2" }] });
+        wipe_json(&mut tree);
+        assert_eq!(wiped_since_last_asked(), ["k", "k2", "v", "v2"]);
+        assert_eq!(tree, JsonValue::Null);
+
+        // `SecretJson` does the same when it is dropped — at the end of a
+        // scope, or on the way out of one.
+        let held = SecretJson::new(serde_json::json!({ "accounts": [{ "secret": "JBSWY3DPEHPK3PXP" }] }));
+        assert_eq!(held.expose()["accounts"][0]["secret"], "JBSWY3DPEHPK3PXP");
+        assert_eq!(format!("{held:?}"), "SecretJson(..)");
+        assert!(wiped_since_last_asked().is_empty(), "not before it is dropped");
+        drop(held);
+        assert_eq!(wiped_since_last_asked(), ["JBSWY3DPEHPK3PXP", "accounts", "secret"]);
+    }
+
+    #[test]
+    fn opening_a_vault_wipes_the_fields_of_every_element_it_read() {
+        let key = crypto::VaultKey::generate();
+        let live_id = Uuid::new_v4();
+        let deleted_id = Uuid::new_v4();
+
+        // One live entry, and one deleted entry in the shape files had
+        // before 2026-12-11: the whole entry, secret included, with
+        // `deleted_at` set.
+        let mut deleted = live_json(deleted_id, "deleted@example.com", "DELETEDSECRETAAAA");
+        deleted["deleted_at"] = serde_json::json!(5_000);
+        deleted["note"] = serde_json::json!("a note on the deleted entry");
+        let bytes = seal_raw(&payload_of(vec![live_json(live_id, "alice", "LIVESECRETAAAAAA"), deleted]), &key);
+
+        assert!(wiped_since_last_asked().is_empty());
+        let contents = open_vault(&bytes, &key).unwrap();
+        let wiped = wiped_since_last_asked();
+
+        // The deleted entry's secret was read from the file, used for
+        // nothing, and wiped. So was every other string of that element.
+        for gone in ["DELETEDSECRETAAAA", "deleted@example.com", "a note on the deleted entry"] {
+            assert_eq!(wiped.iter().filter(|text| *text == gone).count(), 1, "{gone}: {wiped:?}");
+        }
+        assert_eq!(contents.tombstones, vec![Tombstone { id: deleted_id, deleted_at: 5_000 }]);
+
+        // The live entry's fields as they were read are wiped too; the
+        // entry holds its own copy of the secret, in the wiping type.
+        assert_eq!(wiped.iter().filter(|text| *text == "LIVESECRETAAAAAA").count(), 1, "{wiped:?}");
+        assert_eq!(contents.entries.len(), 1);
+        assert_eq!(contents.entries[0].secret, "LIVESECRETAAAAAA");
+        assert_eq!(contents.entries[0].account, "alice");
+
+        // Every field name of both elements went the same way: 12 names on
+        // the live one, 14 on the deleted one.
+        assert_eq!(wiped.iter().filter(|text| *text == "secret").count(), 2);
+        assert_eq!(wiped.iter().filter(|text| *text == "deleted_at").count(), 1);
+
+        // A payload that fails to parse part-way through an element leaves
+        // nothing of that element behind either: here the secret is read
+        // and then the entry turns out to have no `account`.
+        let mut broken = live_json(Uuid::new_v4(), "x", "BROKENSECRETAAAA");
+        broken.as_object_mut().unwrap().remove("account");
+        let bytes = seal_raw(&payload_of(vec![broken]), &key);
+        assert_eq!(open_vault(&bytes, &key), malformed_payload());
+        assert!(wiped_since_last_asked().contains(&"BROKENSECRETAAAA".to_string()));
     }
 
     // ---- Entry (de)serialization ---------------------------------------
@@ -1300,7 +1748,7 @@ mod tests {
             entry_type: EntryType::Hotp,
             issuer: Some("Example".to_string()),
             account: "alice@example.com".to_string(),
-            secret: "JBSWY3DPEHPK3PXP".to_string(),
+            secret: "JBSWY3DPEHPK3PXP".into(),
             algorithm: Algorithm::Sha256,
             digits: 8,
             period: Some(30),
@@ -2258,6 +2706,70 @@ mod tests {
         // Nothing was derived (the standard parameters take well over this
         // in a test build) and nothing was sealed.
         assert!(took < Duration::from_millis(250), "refusing took {took:?}");
+    }
+
+    // ---- An export in two steps: derive the key, then seal ----------------
+
+    #[test]
+    fn an_export_made_in_two_steps_is_the_same_kind_of_file_as_one_made_in_one() {
+        let a = entry(Uuid::new_v4(), "Example", "alice", "JBSWY3DPEHPK3PXP", 100);
+        let mut contents = VaultContents::with_entries(Uuid::new_v4(), vec![a.clone()]);
+        contents.tombstones.push(Tombstone { id: Uuid::new_v4(), deleted_at: 5 });
+
+        // The slow step, with nothing of the vault in hand; then the quick
+        // one.
+        let export_key = ExportKey::derive_with(PASSPHRASE, FAST).unwrap();
+        let export = export_key.seal(&contents).unwrap();
+
+        let opened = open_vault_with_passphrase(&export, PASSPHRASE).unwrap();
+        assert_eq!(opened.entries, vec![a]);
+        assert!(opened.tombstones.is_empty(), "an export carries no tombstones");
+        assert_eq!(opened.vault_id, contents.vault_id);
+
+        let file: VaultFile = serde_json::from_slice(&export).unwrap();
+        assert_eq!(file.slots.len(), 1, "exactly the one passphrase slot");
+        assert_eq!(file.slots[0].slot_type, "passphrase");
+        assert_eq!(open_vault_with_passphrase(&export, "not the passphrase"), Err(VaultError::WrongPassphrase));
+    }
+
+    #[test]
+    fn every_export_key_is_a_new_random_key_under_a_new_salt_and_is_not_shown() {
+        let first = ExportKey::derive_with(PASSPHRASE, FAST).unwrap();
+        let second = ExportKey::derive_with(PASSPHRASE, FAST).unwrap();
+
+        // Held in the type that is wiped when it is dropped (a compile
+        // error here otherwise) — used or not.
+        let (first_key, second_key): (&crypto::VaultKey, &crypto::VaultKey) = (&first.key, &second.key);
+        assert_ne!(first_key.as_bytes(), second_key.as_bytes(), "the same passphrase, a different key each time");
+        assert_ne!(first.slot, second.slot, "and a different salt and wrapping");
+        assert_eq!(format!("{first:?}"), "ExportKey(..)");
+
+        // The slot wraps this key and no other.
+        let unwrapped = crypto::unwrap_key_from_passphrase(&first.slot.as_passphrase().unwrap(), PASSPHRASE).unwrap();
+        assert_eq!(unwrapped.as_bytes(), first.key.as_bytes());
+    }
+
+    #[test]
+    fn sealing_with_an_export_key_applies_the_export_limits_itself() {
+        // A caller that derives first and seals later (so as not to hold
+        // the vault during the derivation) gets the same refusals as one
+        // that does both at once: the vault may have grown in between.
+        let one_over = VaultContents::with_entries(Uuid::new_v4(), many_entries(MAX_IMPORT_ENTRIES + 1));
+        assert_eq!(one_over.check_exportable(), Err(VaultError::Malformed(EXPORT_TOO_MANY_ENTRIES.to_string())));
+        assert_eq!(
+            ExportKey::derive_with(PASSPHRASE, FAST).unwrap().seal(&one_over),
+            Err(VaultError::Malformed(EXPORT_TOO_MANY_ENTRIES.to_string()))
+        );
+
+        let at_the_limit = VaultContents::with_entries(Uuid::new_v4(), many_entries(MAX_IMPORT_ENTRIES));
+        assert_eq!(at_the_limit.check_exportable(), Ok(()));
+
+        let too_large = vault_with_a_note_of(MAX_IMPORT_BYTES);
+        assert_eq!(too_large.check_exportable(), Ok(()), "size is only known once it is sealed");
+        assert_eq!(
+            ExportKey::derive_with(PASSPHRASE, FAST).unwrap().seal(&too_large),
+            Err(VaultError::Malformed(EXPORT_TOO_LARGE.to_string()))
+        );
     }
 
     /// A vault whose one entry has a note of `note_len` ASCII characters:

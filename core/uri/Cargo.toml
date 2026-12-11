@@ -14,6 +14,10 @@ name = "uri"
 # (algorithm, digit, and period ranges) — `uri` builds `EntryDraft`s that
 # are meant to be fed straight into `otp::totp`/`otp::hotp` later.
 otp = { path = "../otp" }
+# Only for `crypto::Secret`, the wrapper every secret in the core is held in
+# (overwritten when dropped, never printed): a draft's seed, the Base32 text
+# of one, a link that carries one. No cryptography is done in this crate.
+crypto = { path = "../crypto" }
 # WHATWG URL parsing for the `otpauth://` scheme/host/path/query split. No
 # networking is performed — this is pure string parsing (verified by
 # `cargo tree`, invariant I1).

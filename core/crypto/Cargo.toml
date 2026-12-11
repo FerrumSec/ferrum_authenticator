@@ -13,11 +13,31 @@ name = "crypto"
 # Argon2id key derivation (RFC 9106) — the only KDF this crate uses, run at
 # the fixed, published parameters (64 MiB, 3 passes, 4 lanes). RustCrypto
 # implementation, not hand-rolled (invariant I4).
-argon2 = "0.6"
+#
+# `zeroize`: the crate then overwrites the two password-derived values it
+# keeps on its own stack — the initial hash H0 and the final block hash. It
+# does NOT overwrite the memory matrix (64 MiB at the standard parameters),
+# from which the derived key can be recomputed; this crate therefore supplies
+# that memory itself and wipes it (`derive_key`), whatever this feature does.
+# Nor does it overwrite the 1 KiB temporary it fills each lane's first
+# blocks through.
+argon2 = { version = "0.6", features = ["zeroize"] }
+# Not used directly: named here only to switch on the `zeroize` feature of a
+# crate `argon2` already depends on (no new package). Argon2 hashes the
+# passphrase with BLAKE2b; with this feature the BLAKE2b state, and the
+# block of input it has buffered, are overwritten when it is dropped.
+blake2 = { version = "0.11", default-features = false, features = ["zeroize"] }
 # XChaCha20-Poly1305 AEAD for sealing the vault payload and for wrapping the
 # vault key under a passphrase-derived key. RustCrypto implementation, not a
 # custom cipher (invariant I4).
-chacha20poly1305 = "0.11"
+#
+# `zeroize`: the cipher's copy of the key, the ChaCha20 state and the
+# one-time Poly1305 key are overwritten when a cipher instance is dropped.
+chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
+# Not used directly: named here only to switch on the `zeroize` feature of a
+# crate `chacha20poly1305` already depends on (no new package) — the
+# Poly1305 state is overwritten when it is dropped.
+poly1305 = { version = "0.9", default-features = false, features = ["zeroize"] }
 # Secret wiping for anything holding a derived key, the vault key, or a
 # passphrase-derived intermediate (invariant: wipe on drop). RustCrypto
 # ecosystem crate, not hand-rolled memory clearing.

@@ -86,7 +86,7 @@ pub fn parse_plain_otpauth_list(text: &str, unix_time: i64) -> Result<PlainListB
                     entry_type,
                     issuer: draft.issuer,
                     account: draft.account,
-                    secret: uri::encode_base32_secret(&draft.secret),
+                    secret: uri::encode_base32_secret(draft.secret.expose()),
                     algorithm,
                     digits: draft.digits,
                     period: draft.period_secs,
