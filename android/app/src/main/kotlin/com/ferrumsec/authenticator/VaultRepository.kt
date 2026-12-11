@@ -149,22 +149,27 @@ class VaultRepository(
     private var session: VaultSession? by mutableStateOf(null)
 
     /**
-     * The session that most recently ended. Its wipe may still be running: a save that was in
-     * the vault when the lock landed finishes first, and the core's `lock()` returns only
-     * after it. Until then that session's handle can still write the vault file.
+     * The session of this repository that most recently ended. Its wipe may still be running:
+     * a save that was in the vault when the lock landed finishes first, and the core's
+     * `lock()` returns only after it. Until then that session's handle can still write the
+     * vault file — which is why it is also entered in [EndingSessions], where every
+     * repository on the same file finds it.
      */
-    internal var lastEndedSession: VaultSession? by mutableStateOf(null)
+    internal var lastEndedSession: VaultSession? = null
         private set
+
+    /** What [EndingSessions] knows this repository's file by. */
+    private val fileKey: String = vaultFile.absolutePath
 
     fun isOpen(): Boolean = session != null
 
     /**
-     * Whether the last session is still finishing — a save of its own is still in the vault.
-     * The next unlock waits for it ([awaitPreviousSessionEnded]); the Lock screen says so if
-     * the wait is long enough to notice.
+     * Whether a session on this vault file is still finishing — a save of its own is still in
+     * the vault. The next unlock waits for it ([awaitPreviousSessionEnded]); the Lock screen
+     * says so if the wait is long enough to notice.
      */
     val isPreviousSessionStillEnding: Boolean
-        get() = lastEndedSession?.isWiped == false
+        get() = EndingSessions.stillEnding(fileKey).isNotEmpty()
 
     /**
      * Suspends, off the main thread, until the last session's wipe has finished. Call it
@@ -181,17 +186,24 @@ class VaultRepository(
      * The core's `lock()` returning is exactly the promise that the old handle will never
      * write again, so that is what is waited for.
      *
+     * "The last session" is whichever session on this file ended last **in this process**,
+     * not only one of this repository's: an Activity that is finished and started again gets
+     * a new view model and a new repository, and the session its predecessor locked on the way
+     * out can still be inside a save ([EndingSessions]).
+     *
      * Cannot wait for ever on a wipe that failed: the wipe always reports that it ended
      * ([VaultSession]). Returns at once when there is nothing to wait for — which is always,
      * unless a save was in flight at the lock.
      */
     suspend fun awaitPreviousSessionEnded() {
-        val previous = lastEndedSession ?: return
-        if (previous.isWiped) return
+        val ending = EndingSessions.stillEnding(fileKey)
+        if (ending.isEmpty()) return
         withContext(Dispatchers.IO) {
-            // In slices, so that a caller that goes away is not left parked on a thread.
-            while (!previous.awaitWiped(WIPE_POLL_MILLIS)) {
-                ensureActive()
+            for (previous in ending) {
+                // In slices, so that a caller that goes away is not left parked on a thread.
+                while (!previous.awaitWiped(WIPE_POLL_MILLIS)) {
+                    ensureActive()
+                }
             }
         }
     }
@@ -211,11 +223,12 @@ class VaultRepository(
         session = VaultSession(openHandle(vaultFile.absolutePath, vaultKey), lockHandle)
     }
 
-    /** Blocks until the last session's handle can no longer write the vault file. */
+    /** Blocks until no ended session's handle can still write the vault file. */
     private fun blockUntilPreviousSessionEnded() {
-        val previous = lastEndedSession ?: return
-        while (!previous.awaitWiped(WIPE_POLL_MILLIS)) {
-            // Still inside its last save. Nothing to do but let it finish.
+        for (previous in EndingSessions.stillEnding(fileKey)) {
+            while (!previous.awaitWiped(WIPE_POLL_MILLIS)) {
+                // Still inside its last save. Nothing to do but let it finish.
+            }
         }
     }
 
@@ -271,6 +284,7 @@ class VaultRepository(
         val ending = session ?: return
         session = null
         lastEndedSession = ending
+        EndingSessions.add(fileKey, ending) // before the wipe starts: never ended and unlisted
         ending.lock(LOCK_WAIT_MILLIS)
     }
 
@@ -308,6 +322,36 @@ class VaultRepository(
 }
 
 /** What becomes of a result that arrives after its session has ended. */
+/**
+ * Every session in this process that has been ended and whose wipe has not finished yet, by
+ * vault file: the handles that can no longer be used and can still write. Process-wide rather
+ * than a field of [VaultRepository], because the repository that opens the next handle on a
+ * file is not always the one that ended the last: when an Activity is finished and started
+ * again (Back, on Android 11; a system that destroys a stopped Activity) the vault is locked
+ * by the outgoing view model's repository and unlocked by a new one. A wipe takes a few
+ * milliseconds, so this is almost always empty.
+ */
+internal object EndingSessions {
+    private val ending = ArrayList<Pair<String, VaultSession>>()
+
+    @Synchronized
+    fun add(fileKey: String, session: VaultSession) {
+        forgetFinished()
+        ending += fileKey to session
+    }
+
+    /** The sessions on [fileKey] whose handles can still write, oldest first. */
+    @Synchronized
+    fun stillEnding(fileKey: String): List<VaultSession> {
+        forgetFinished()
+        return ending.filter { it.first == fileKey }.map { it.second }
+    }
+
+    private fun forgetFinished() {
+        ending.removeAll { it.second.isWiped }
+    }
+}
+
 internal object LateResults {
     /**
      * Bytes are overwritten: a late result that is a `ByteArray` is an export — every seed,

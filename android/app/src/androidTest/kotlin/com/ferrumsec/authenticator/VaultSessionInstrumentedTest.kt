@@ -300,13 +300,21 @@ class VaultSessionInstrumentedTest {
 
     // --- An unlock waits for the last session to stop writing -----------------------------------------
 
+    /** Every wipe a test holds open, so that a test that fails half-way cannot leave one held. */
+    private val heldWipes = mutableListOf<java.util.concurrent.CountDownLatch>()
+
+    @After
+    fun releaseEveryHeldWipe() {
+        heldWipes.forEach { it.countDown() }
+    }
+
     /**
      * A repository whose core wipe is held open until [release] is counted down — which is how
      * a session looks while a save of its own is still inside the vault: the core's `lock()`
      * has been called and has not returned. [handlesOpened] counts every handle made.
      */
-    private class HeldWipe(scratch: ScratchVault) {
-        val release = java.util.concurrent.CountDownLatch(1)
+    private inner class HeldWipe(scratch: ScratchVault) {
+        val release = java.util.concurrent.CountDownLatch(1).also { heldWipes += it }
         val handlesOpened = java.util.concurrent.atomic.AtomicInteger(0)
         val repository = VaultRepository(
             scratch.vaultFile,
@@ -350,6 +358,43 @@ class VaultSessionInstrumentedTest {
         assertFalse(held.repository.isPreviousSessionStillEnding)
         assertEquals(1, held.repository.requireHandle().listEntries().size)
         held.repository.lock()
+    }
+
+    @Test
+    fun aNewRepositoryOnTheSameFile_waitsForASessionAnotherOneEnded() = runBlocking {
+        // An Activity that is finished and started again: the old view model's repository locks
+        // the vault on its way out, and a new view model — with a new repository, which has
+        // never had a session of its own — unlocks it.
+        scratch.writeVaultFile()
+        val outgoing = HeldWipe(scratch)
+        outgoing.repository.open(scratch.vaultKey.copyOf())
+        outgoing.repository.lock()
+
+        val handlesOpened = java.util.concurrent.atomic.AtomicInteger(0)
+        val incoming = VaultRepository(
+            scratch.vaultFile,
+            openHandle = { path, key ->
+                handlesOpened.incrementAndGet()
+                VaultHandle(path, key)
+            },
+        )
+        assertTrue(incoming.isPreviousSessionStillEnding)
+        assertNull(kotlinx.coroutines.withTimeoutOrNull(400) { incoming.awaitPreviousSessionEnded() })
+        val unlocking = kotlin.concurrent.thread { incoming.open(scratch.vaultKey.copyOf()) }
+        Thread.sleep(600)
+        assertEquals("no handle beside the other repository's, which can still write", 0, handlesOpened.get())
+
+        // A repository on a different file is not held up by any of this.
+        val elsewhere = VaultRepository(File(scratch.vaultDir, "another.ferrumvault"))
+        assertFalse(elsewhere.isPreviousSessionStillEnding)
+        kotlinx.coroutines.withTimeout(2_000) { elsewhere.awaitPreviousSessionEnded() }
+
+        outgoing.release.countDown()
+        unlocking.join(10_000)
+        assertEquals(1, handlesOpened.get())
+        assertTrue(incoming.isOpen())
+        assertFalse(incoming.isPreviousSessionStillEnding)
+        incoming.lock()
     }
 
     @Test
