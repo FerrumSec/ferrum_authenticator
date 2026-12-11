@@ -122,6 +122,31 @@ cd android
 
 `connectedDebugAndroidTest` requires a running device/emulator (`adb devices` should show one).
 
+The suite runs on the **`ferrum_api36`** emulator (Android 16, `google_apis` x86_64, 720x1600,
+on-screen navigation bar) — the only one kept on this machine. Start it headless with
+
+```sh
+$ANDROID_HOME/emulator/emulator -avd ferrum_api36 -no-window -no-audio -no-boot-anim \
+    -gpu swiftshader_indirect -no-snapshot
+```
+
+and, without Gradle's connected task, run the suite pinned to its serial:
+
+```sh
+adb devices                                   # the emulator's serial, and nothing you care about
+adb -s emulator-5554 emu avd name             # must say ferrum_api36
+adb -s emulator-5554 install -r -t app/build/outputs/apk/debug/app-debug.apk
+adb -s emulator-5554 install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s emulator-5554 shell am instrument -w \
+    com.ferrumsec.authenticator.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+The emulator must have **no screen lock** when the suite starts (the Keystore tests set and
+clear their own PIN, and `ScreenLockRemovalInstrumentedTest` removes and re-sets it on purpose)
+and its keyguard must be dismissed. `ScreenLockRemovalInstrumentedTest` and the Keystore reading
+have an Android 11 branch that no emulator here can exercise; when an API 30 image is available,
+run that class and `DeviceVaultStateInstrumentedTest` on it.
+
 **Never run a `connected…AndroidTest` task with a real phone attached.** Gradle runs it on every
 device `adb devices` lists and uninstalls the app from each afterwards, and several tests write to
 the production vault path — on a phone in real use that destroys the vault, and there is no backup
