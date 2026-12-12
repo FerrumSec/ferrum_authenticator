@@ -13,7 +13,7 @@ change to this format after this sprint needs an explicit, deliberate
 decision — see the PRD's invariant I9 ("old files stay readable") and risk R8
 ("the vault format is frozen with a mistake in it").
 
-**Recorded decisions since the freeze.** Nine, all dated 2026-12-11.
+**Recorded decisions since the freeze.** Twelve, all dated 2026-12-11.
 (1) An export's payload is encrypted under a random key generated for that
 export, and its `passphrase` slot wraps that key — no longer the on-device
 vault key. This is a writer-side change only: the file's shape, every field
@@ -36,8 +36,15 @@ is checked before it is merged: one no code could come from is skipped, and
 a date later than the import is taken as the time of the import. (9) What
 the third review of the code found unwritten: Argon2id's own lower bound on
 memory, the read-back of an export, and what the on-device reader does with
-an `id` that appears more than once. §10 holds the full record of all nine;
-the format is still frozen, and nothing has been released under it yet.
+an `id` that appears more than once. (10) An entry's `issuer` and `account`
+are at most 255 characters and its `note` at most 4,096, wherever an entry
+is made, changed or imported. (11) What a second pass of that review found:
+an HOTP entry without a `counter` is imported (at counter 0), the rule for a
+repeated `id` is restated so that it cannot lose a code or a deletion, and
+rule 7's wording is made exact. (12) An entry's `secret` is at most 1,024
+characters as stored — 640 bytes — like the three text limits and by the
+same rule. §10 holds the full record of all twelve; the format is still
+frozen, and nothing has been released under it yet.
 
 ## 1. Scope: one format, three jobs
 
@@ -145,8 +152,9 @@ writes `schema: 1`, always, and **reads `schema: 1` only**:
   `schema` members, is malformed — `VaultError::Malformed` — like any other
   payload that is not one.)
 - The refusal is `VaultError::UnsupportedSchema(n)`, where `n` is the
-  integer the payload gave if it gave a non-negative one (reported as
-  100,000 if it is that or more), and 0 otherwise. It is the payload-level
+  integer the payload gave if it is from 0 to 2⁶⁴−1 (reported as 100,000 if
+  it is that or more), and 0 otherwise — which includes an integer of 2⁶⁴ or
+  more: this reader does not read a number that large as an integer. It is the payload-level
   counterpart of `VaultError::UnsupportedVersion` (§7) and means the same
   to the person holding the phone: *this was made by a newer version of
   Ferrum*. It is never reported as a failure to authenticate — the payload
@@ -196,14 +204,14 @@ A live entry:
 | --- | --- | --- | --- |
 | `id` | string (UUID) | `Uuid` | Stable across devices and across re-saves; the merge key (§6). Required. |
 | `type` | string: `"totp"` or `"hotp"` | `EntryType` | Selects time-based or counter-based codes. Required. |
-| `issuer` | string, optional | `Option<String>` | Shown in the list; editable. Omitted (not `null`) when absent. |
-| `account` | string | `String` | Shown in the list; editable. Required. |
-| `secret` | string | `String` | The shared secret, as Base32 text (RFC 4648), the same text `otpauth://` URIs use in their `secret` parameter. **Never editable after creation. Never logged, under any build configuration (I2).** Required. |
+| `issuer` | string, optional | `Option<String>` | Shown in the list; editable. Omitted (not `null`) when absent. **At most 255 characters** (see "Length limits" below). |
+| `account` | string | `String` | Shown in the list; editable. Required. **At most 255 characters.** |
+| `secret` | string | `String` | The shared secret, as Base32 text (RFC 4648), the same text `otpauth://` URIs use in their `secret` parameter. **Never editable after creation. Never logged, under any build configuration (I2).** Required. **At most 1,024 characters as stored — 640 bytes decoded** (see "Length limits" below). This app stores it in its canonical spelling: upper case, no whitespace, no padding. |
 | `algorithm` | string: `"SHA1"`, `"SHA256"`, or `"SHA512"` | `Algorithm` | Defaults to `"SHA1"` when the key is absent. |
 | `digits` | integer, 6–8 | `u32` | Defaults to `6` when absent. |
 | `period` | integer (seconds) | `Option<u64>` | TOTP only; omitted/ignored for HOTP entries. Not defaulted by this crate on read — a caller generating codes should treat an absent `period` on a `totp` entry as `30`, matching the `otpauth://` convention (`uri::DEFAULT_PERIOD_SECS`), but this crate stores exactly what it's given. |
-| `counter` | integer | `Option<u64>` | HOTP only; omitted/ignored for TOTP entries. Persisted so it survives an app kill — this crate stores whatever value the caller supplies and never increments it itself; incrementing and persisting the next value is the caller's job (mirroring `otp::next_hotp`'s explicit-counter design one layer up). |
-| `note` | string, optional | `Option<String>` | Free text. Organization only. |
+| `counter` | integer | `Option<u64>` | HOTP only; omitted/ignored for TOTP entries. **An HOTP entry without one is at counter 0**, on the device and when it is imported (§6 rule 6). Persisted so it survives an app kill — this crate stores whatever value the caller supplies and never increments it itself; incrementing and persisting the next value is the caller's job (mirroring `otp::next_hotp`'s explicit-counter design one layer up). |
+| `note` | string, optional | `Option<String>` | Free text. Organization only. **At most 4,096 characters.** |
 | `favorite` | boolean | `bool` | Defaults to `false` when absent. |
 | `sort` | integer | `i64` | Defaults to `0` when absent. Organization only; no particular unit or scale is implied. |
 | `created_at` | integer (Unix seconds) | `i64` | Required. |
@@ -257,6 +265,82 @@ BTreeMap<String, serde_json::Value>` via `#[serde(flatten)]`.
 `vault::VaultContents::purge_expired_tombstones` applies the 90 days; the
 `ffi` crate, which has the clock, calls it when it opens a vault.
 
+**Length limits** (the owner's decisions of 2026-12-11; §10). Four fields
+of an entry hold text, and each has a limit:
+
+| Field | At most |
+| --- | --- |
+| `issuer` | 255 characters |
+| `account` | 255 characters |
+| `note` | 4,096 characters |
+| `secret` | 1,024 characters — which is 640 bytes of secret |
+
+One rule covers all four:
+
+- **A character is one Unicode scalar value of the string as it is
+  stored** — a code point other than a surrogate; what a JSON parser
+  yields after undoing its escapes. Nothing is normalised or trimmed before
+  counting. It is not a byte (`é` is 1, `東` is 1, `👍` is 1), not a UTF-16
+  code unit (`👍` is 1, not 2), and not what a person would call a letter:
+  `e` followed by a combining accent is 2, and an emoji made of several
+  joined code points counts each of them.
+- **The limits hold at every way in.** An entry is not made with a longer
+  field from a link or from typed fields, an edit cannot make a field
+  longer than its limit, and an imported record with a longer one — from
+  any format, this one included — is skipped and reported (§6). **Nothing
+  is ever shortened to fit.**
+- **They are not applied to the on-device vault when it is opened or
+  saved.** A vault that already holds a longer field — written before the
+  limits, or by a later version with higher ones — opens, shows its codes
+  and saves with every character kept; an edit that passes such a field
+  back unchanged is accepted, so the entry's other fields can still be
+  changed, and a long text can be shortened. (A secret cannot be edited at
+  all, so an entry with a longer one is as it is until it is removed.)
+  What cannot be done with such a vault is exporting it: see §6.
+
+**The secret's limit, exactly.** A secret is Base32 text, and what is
+counted is that text as stored, like any other field: every character of
+it, including whitespace, lower-case letters and `=` padding if it was
+stored with any. 1,024 characters of Base32 are 5,120 bits — 640 bytes — so:
+
+- a secret within the limit decodes to at most **640 bytes**;
+- the **canonical spelling** — upper case, no whitespace, no padding, which
+  is how this app stores every secret it reads from a link, a typed entry
+  or another app's export — of a secret of *n* bytes is ⌈8*n*/5⌉ characters:
+  exactly 1,024 for 640 bytes, 1,026 for 641. For a secret in that
+  spelling, "at most 1,024 characters" and "at most 640 bytes" are the same
+  test, and an implementation holding the decoded bytes may apply the
+  second;
+- only an entry of an imported `.ferrumvault` file is stored as the file
+  spells it. There the text is counted as it is: a 640-byte secret written
+  with a space in it is 1,025 characters, and is over. No real secret is
+  anywhere near long enough for the spelling to decide (§10). (The
+  interface's `add_entry` likewise stores the secret of the draft it is
+  handed as that draft spells it, and counts it so. Both apps only hand it
+  a draft made from a link or from typed fields, whose secret is in the
+  canonical spelling already.)
+
+The limit is on the stored text rather than on the decoded length alone
+because only that bounds what a secret adds to a file: Base32 text may have
+whitespace between its letters, and a ten-byte secret can be spelled with a
+megabyte of it.
+
+For someone writing a field in front of this format:
+
+- a *text* field that admits at most 255 (or 4,096) **UTF-16 code units**
+  is always within the limit, since a string never has more scalar values
+  than code units; one that counts user-perceived characters (grapheme
+  clusters) is not, since one of those can be many scalar values;
+- a *secret* field — which accepts spaces and lower case, and whose
+  contents are stored without them — is within the limit if it holds at
+  most **1,024 characters that are neither whitespace nor `=`**. No
+  decoding is needed to check that.
+
+In a file, each scalar value is at most 6 bytes of JSON (a control
+character written `\u00XX`; anything else is at most 4 bytes of UTF-8), so
+the four fields together are at most (255 + 255 + 4,096 + 1,024) × 6 =
+33,780 bytes of an entry.
+
 ### 3b. An `id` appears once
 
 Every element of `entries` has an `id`, and in a file this version writes
@@ -268,23 +352,48 @@ restore left one of them beside the entry it had just restored).
 
 A reader of the **on-device vault** (`vault::open_vault`) does not refuse
 such a file — it is the user's only copy — and does not carry the
-contradiction either. It settles it, the same way every time, without
-dropping anything that could show a code:
+contradiction either. It settles it, the same way every time, so that
+**nothing that could show a code is dropped, and no entry's deletion is
+forgotten**. The live entries are taken in the order they are in the file:
 
-| In the payload | Read as |
-| --- | --- |
-| the same `id` on two live entries with the **same `secret`** | one account: the entry with the later `updated_at` is kept (the first, if they are equal), in the first one's position |
-| the same `id` on two live entries with **different `secret`s** | two accounts: both are kept, and the later one in the file is given another `id` — the first of `id ⊕ 1`, `id ⊕ 2`, … (the number XORed into the last four bytes of the `id`, big-endian) that is not the `id` of a live entry already read |
-| the same `id` on a live entry and on a tombstone | live; the tombstone is dropped |
-| the same `id` on two tombstones | one tombstone, with the later `deleted_at`, in the first one's position |
+1. **The first live entry with a given `id` keeps it.**
+2. **A later live entry with an `id` already seen is compared with every
+   entry that came under that `id` before it** (not only the first). Two
+   entries *show the same codes* if they have the same `type`, `secret` (as
+   stored), `algorithm`, `digits`, `period` and `counter`. `algorithm` and
+   `digits` are compared as read, so an absent one is its default (§3a);
+   for `period` and `counter`, an absent member and a present one are
+   different.
+   - If it shows the same codes as one of them, the two are **one account,
+     saved twice**: the one with the later `updated_at` is kept (the earlier
+     in the file, if they are equal), in the earlier one's position and
+     under the `id` the earlier one has by now. What the other was called,
+     its note and its unknown fields go with it; no code does.
+   - Otherwise it is **another account** — it shows codes no entry before
+     it under that `id` shows, were it only for another digit count — and
+     it is kept, whole, under another `id` (rule 3).
+3. **An entry that needs another `id`** gets the first of `id ⊕ 1`,
+   `id ⊕ 2`, … (the number XORed into the last four bytes of the `id`,
+   big-endian) that is **not the `id` of any element of the payload** — a
+   live entry or a tombstone, before it or after it in the file — and has
+   not been given to another entry by this rule. So it can never be taken
+   for an entry that really has that `id`, and never stands where a
+   deleted entry's tombstone is.
+4. **A tombstone whose `id` is on a live entry of the file is dropped:** the
+   entry is in the file as an account, and is one. (An `id` given by rule 3
+   is never a tombstone's, so this is only ever an entry's own marker —
+   never another entry's.)
+5. **Two tombstones with one `id`** are one, with the later `deleted_at`,
+   in the first one's position.
 
 Nothing here is random, so the same file always opens as the same vault,
-and the first save writes the settled state. An **imported** file is not
-settled: its tombstones are ignored anyway, and its live entries are merged
-one at a time by the rules of §6, which leave each `id` live at most once.
+and the first save writes the settled state, in which every `id` is on one
+live entry or one tombstone. An **imported** file is not settled: its
+tombstones are ignored anyway, and its live entries are merged one at a
+time by the rules of §6, which leave each `id` live at most once.
 
-Chosen while the review of 2026-12-11 was being implemented; recorded in
-§10, and the owner's to revise.
+Chosen while the review of 2026-12-11 was being implemented, and restated
+after its second pass (§10); the owner's to revise.
 
 ## 4. Slots
 
@@ -569,11 +678,32 @@ this app wrote what is in it.
    - its `digits` is 6, 7 or 8;
    - if its `type` is `totp` and it has a `period`, the period is from 15
      to 300 seconds;
-   - if its `type` is `hotp`, it has a `counter`.
+   - its `issuer` and its `account` are at most 255 characters each, its
+     `note` at most 4,096 and its `secret`, as stored, at most 1,024 (§3a,
+     which says what a character is). An entry with a longer one is
+     skipped; nothing is ever cut. (The secret's length is checked before
+     the secret is decoded.)
 
-   Its `issuer`, `account` and `note` are not checked: a vault can hold an
-   account with a blank name (it works, and can be renamed), and a backup
-   of that vault must bring it back.
+   Read as they are on the device, and never a reason to skip: a `totp`
+   entry without a `period` (30 seconds) and a `hotp` entry without a
+   `counter` (counter 0). What an `issuer`, an `account` or a `note` *says*
+   is not checked either: a vault can hold an account with a blank name (it
+   works, and can be renamed), and a backup of that vault must bring it
+   back.
+
+   These are also what `add_entry` holds a new account to, with the same
+   code (`import::ferrumvault::why_not_an_account`) — so an account that
+   can be added on a device is one this rule takes: **no account this
+   version adds is refused by this rule when its backup is imported**.
+   (That is this rule's promise, not the whole import's. Rule 2 still
+   applies to what this rule takes, and at present it also compares the
+   entries of one file with each other: of two accounts with the same
+   `secret`, `issuer` and `account` — a pair the user kept with "Keep
+   both" — the second is counted as a duplicate of the first, and the
+   backup brings back one of them.) The test suite
+   holds the rule to that from the other side as well: across every
+   combination of values at and just outside each range, an entry is
+   taken by this rule exactly when the app can show a code for it.
 
    **Dates.** `created_at` and `updated_at` are brought into the range from
    0 to the time of the import — a value later than the import becomes the
@@ -611,8 +741,29 @@ this app wrote what is in it.
    differ in how they spell one (`100`, `100.0`, `1e2`) and the spelling is
    not preserved (§7); 24 is the longest spelling this implementation
    produces, so the size is never less than what the fields add to a file.
-   It is measured on the entry as it is in the imported file, before
-   anything is merged (`vault::unknown_fields_size`).
+
+   **What is measured** is the entry *as this format reads it* (§7), before
+   anything is merged (`vault::unknown_fields_size`) — not the bytes of the
+   imported file:
+   - an unknown member is one whose name is not in the entry table of §3a
+     (`deleted_at` is in it: `"deleted_at": null` on a live entry is not an
+     unknown field);
+   - a name given more than once, at any depth, counts once, with the last
+     value given — which is all that is kept of it. A file can therefore
+     carry more bytes of unknown data than the cap and import: one member
+     written a hundred times at 60,000 bytes each is 60,000 bytes here,
+     and 60,000 bytes are stored;
+   - whitespace, the order of members and the way a string was escaped in
+     the file make no difference.
+
+   **What "every number counts 24" costs:** a number takes 24 bytes of the
+   cap however short it is written, and 25 with the comma after it. About
+   2,600 numbers therefore fill the cap by themselves — an array of 2,621
+   numbers under a one-letter name is 65,532 and comes in; one of 2,622
+   zeros, 5,251 bytes as written with its name, is 65,557 and does not. Unknown data that
+   is mostly short numbers is bounded at roughly a twelfth of what the cap
+   suggests. That is the price of a rule every implementation computes
+   alike, and it errs on the side of refusing.
 
 An entry that fails rule 6 or rule 7 is **left out of the merge
 altogether**: it does not replace the live entry with its `id` (rule 1),
@@ -623,11 +774,43 @@ the file's live entries (counting from 1), its name, and what was wrong
 with it — and the rest of the file is imported.
 
 Neither rule applies to the on-device vault, which is never second-guessed
-(§10). The writer keeps its side of rule 7: a vault in which some entry
-carries more than 64 KiB of unknown fields — which only a later version of
-the app can have written — is not exported (`VaultError::Malformed`, before
-any key is derived), because this version's own import would bring that
-backup back one account short.
+(§10). **The writer keeps its side of both**, so that a backup it writes
+holds no entry its own import would skip for its size: a vault is not
+exported
+(`VaultError::Malformed`, before any key is derived) while some entry in it
+
+- carries more than 64 KiB of unknown fields — which only a later version
+  of the app can have written — or
+- has an `issuer`, an `account`, a `note` or a `secret` over its limit
+  (§3a) — which only a vault from before the limits, or from a later
+  version, can hold.
+
+In the second case the entry can be found and put right on the device: the
+list of entries has every field but the secret, the limits are counted as
+§3a says, and an edit that shortens a text is accepted. (An entry whose
+*secret* is over the limit cannot be put right, only removed — and nothing
+this version shows says which entry it is: the list of entries does not
+carry the secret. No way into this version makes such an entry; only a
+vault written before the limits, or by a later version with a higher one,
+could hold it.) (An entry that fails rule 6 for another reason — a digit
+count out of range, a secret that does not decode — cannot be added by
+this app and shows no code; if a device file holds one, it is exported
+with the rest, and the import skips and counts it.)
+
+**What bounds what** (with the three text fields bounded):
+
+- *One imported entry* is at most **99,615 bytes** as this implementation
+  writes it — under 100,000: its four texts (at most 33,780 bytes, §3a; a
+  secret, which needs two letters, cannot quite cost its full 6,144), its
+  unknown fields (65,536, less the two braces they are not written with),
+  and 311 bytes for everything else — the members' names, the `id`, and
+  every number at its longest. A test builds that entry.
+- *One import* is at most 8 MiB and 5,000 entries.
+- *The vault* has no bound, and this is what remains unbounded: there is
+  no limit on how many imports are made, on how many accounts they add up to, or on the size of the
+  on-device file. A vault grown past 5,000 accounts, or past what seals to
+  8 MiB — about a hundred accounts each at the cap on unknown fields will
+  do it — opens, works and saves, and is not exported until it is smaller.
 
 ## 7. Versioning and forward compatibility
 
@@ -1179,4 +1362,157 @@ correct one, and is the owner's to revise.
   accounts under one `id` are both kept (one under a new `id`), and two
   tombstones are one. It was considered whether to refuse such a file
   instead; it is the only copy of the user's accounts, and nothing in it is
-  unreadable.
+  unreadable. *(Restated the same day, after the review's second pass found
+  three cases in which the code and this text disagreed — see the last
+  entry below. §3b is now the whole rule.)*
+
+### 2026-12-11 — an entry's text fields are bounded
+
+- **Before.** `issuer`, `account` and `note` had no length limit, and §6
+  said so ("not checked"). The cap on unknown fields (above) does not apply
+  to a field this version knows, so the same harm was one field away: the
+  second pass of the third review imported one account with a 6 MB `note`
+  — from a `.ferrumvault` file, and, needing no passphrase at all, from an
+  Aegis file — and the on-device vault was then too large to export until
+  that account was deleted.
+- **Decided (owner).** `issuer` at most 255 characters, `account` at most
+  255, `note` at most 4,096, at every way in. An imported entry over a
+  limit is skipped and reported like any other skipped record, and never
+  truncated; adding, editing, typing an entry by hand and reading a link
+  refuse an over-limit field.
+- **Now.** §3a ("Length limits", as it is now called) and §6 rule 6. Chosen while implementing it,
+  and the owner's to revise:
+  - *A character is a Unicode scalar value of the string as stored.* Not
+    bytes: the limit would then be 63 emoji or 85 CJK characters, and would
+    read as arbitrary to the person typing. Not after normalising: two
+    implementations would have to agree on a Unicode version to count
+    alike, and nothing else in an entry is normalised. Scalar values are
+    what every platform can count exactly (`unicodeScalars.count`,
+    `codePointCount`), and a field limited in UTF-16 code units is always
+    inside.
+  - *An edit is refused only for a field it changes.* A field passed back
+    exactly as stored is not measured, so a vault that already holds a
+    longer text is not frozen by it.
+  - *A third-party record over a limit is skipped whole*, like a
+    `.ferrumvault` entry — including for a note, which the app could have
+    imported without. Cutting or dropping what the user wrote, silently, is
+    what the decision rules out; skipping says so.
+- **What is already on a device.** Nothing in this version can make an
+  over-limit field, and every released file is unaffected (there is none).
+  A pre-release vault, or one from a later version with higher limits, may
+  hold one: it opens, shows its codes and saves, with every character
+  kept. It is **not exported** while it holds one — for the reason the
+  over-cap entry above is not: this version's import would skip that
+  account, and a backup that comes back short must not be handed over as a
+  backup. Unlike the over-cap case, the user can put it right here: the
+  account is in the list with all its fields, and shortening the field is
+  an ordinary edit. What the app must do for that — say *which* account —
+  the core's fixed error text cannot; the apps find it by measuring the
+  listed entries by §3a's rule, until the interface can name it.
+- **What this bounds, and what it does not.** §6 ("What bounds what"). In
+  one sentence: an entry's texts and unknown fields are now bounded, an
+  import is bounded, and the vault is not — the number of imports, and so
+  of accounts and bytes, has no limit, and a vault that has outgrown a
+  backup file is not exported until it is smaller.
+- *(Closed the same day — see "an entry's secret is bounded" below.)*
+  **Known gap: `secret` has no length limit.** It must be Base32 and must
+  decode, and that is all. A secret of megabytes is a valid entry, from
+  any source, and does to a vault what the 6 MB note did. No real secret
+  is longer than a few hundred characters (the longest HMAC key that is
+  not simply hashed down is 128 bytes — 205 characters of Base32), so a
+  limit would cost nothing; but which limit is a decision about the
+  format, and it has not been made. Recorded, not decided.
+- **What did not change.** The file's shape, `version` and `schema`. The
+  golden fixtures, whose texts are all short, read and write as before.
+
+### 2026-12-11 — what the second pass of the third review found
+
+Four places where the code and this document disagreed, or where the text
+was not exact. None is the owner's decision; each is the owner's to revise.
+
+- **An HOTP entry without a `counter` is imported.** §3a lets `counter` be
+  omitted and the app reads an HOTP entry without one as at counter 0; the
+  import check written earlier the same day skipped such an entry. It was
+  the one state the app could hold that its own backup did not return.
+  §6 rule 6 now reads a missing `counter` as 0, as it read a missing
+  `period` as 30, and the rule is held to its purpose by a test over every
+  combination of edge values: *an entry is taken exactly when the app can
+  show a code for it*. `add_entry` is held to the same check, so what can
+  be added is what comes back.
+- **A repeated `id` in the on-device file (§3b), restated.** Three things
+  the earlier wording and code got wrong: an entry was compared only with
+  the *first* entry under its `id` (of three with secrets s1, s2, s2, both
+  s2 entries were kept); two entries with the same secret and different
+  `digits` were called one account, and one was dropped — though they show
+  different codes; and an entry given the new `id` `id ⊕ 1` was then
+  confused with a later entry that really had that `id`, and removed that
+  entry's tombstone if it had been deleted. §3b now says: same account
+  only if nothing a code depends on differs; compared with every earlier
+  entry under the `id`; and a new `id` is never one that anything in the
+  file has, live or deleted, before or after.
+- **§6 rule 7, said exactly.** What is measured is the entry as read — a
+  repeated name counts once, with its last value — not the bytes in the
+  file; and a number costs 24 bytes of the cap however it is written, so
+  about 2,600 of them fill it. Both are in rule 7 now.
+- **§3: a `schema` of 2⁶⁴ or more** is reported as 0, not as the capped
+  100,000; the text said otherwise.
+
+And one consequence of the owner's decision on unknown fields, stated here
+because it was only implied: **a backup made by a later version, restored
+by this one, loses the whole of any account whose unknown fields are over
+64 KiB — not those fields alone.** Skip, never strip, is the decision: an
+account restored without data a later version stored on it would look
+complete and not be. The account is counted as skipped, and the backup
+still opens in full in the version that wrote it.
+
+### 2026-12-11 — an entry's secret is bounded
+
+- **Before.** The entry above bounded an entry's three texts and recorded
+  that its `secret` had no limit: it had to be Base32 and decode, and a
+  secret of megabytes was a valid entry from any source.
+- **Decided (owner).** The secret is bounded too — at most 1,024 Base32
+  characters (640 bytes decoded) — enforced exactly like the three text
+  limits: an imported entry over it is skipped and reported, never
+  truncated, and filtered before the merge; adding, typing an entry and
+  reading a link refuse it; every importer skips it.
+- **Now.** §3a ("Length limits") states the four limits as one rule, and
+  §6 rule 6 applies it. Chosen while implementing it, and the owner's to
+  revise:
+  - *What is measured is the secret's text as stored* — its characters,
+    counted as for the other three fields — and not its decoded length
+    alone. The two agree for every secret this app stores (all in the
+    canonical spelling: 640 bytes are exactly 1,024 characters). They
+    differ only for an entry of an imported `.ferrumvault` file whose
+    secret is spelled with whitespace, lower case or padding, which is
+    stored as the file has it: there the text is what is counted, because
+    a limit on decoded bytes would leave the text itself — which may hold
+    any amount of whitespace — unbounded, and bounding what an entry adds
+    to a vault is what the limit is for.
+  - *Where the secret is in hand as bytes* (a link, a typed entry, a
+    migration code — all stored canonically afterwards), "at most 640
+    bytes" is applied, which is the same test.
+  - *An edit never changes a secret*, so there is nothing for an edit to
+    refuse.
+- **Nothing real is refused.** Counted, not estimated (two tests do the
+  counting): the longest secret in any of this repository's sample files
+  is **64 bytes (103 characters)** — in the importers' samples; the three
+  vault fixtures hold secrets of at most 20 bytes (32 characters). The RFC
+  4226 and RFC 6238 test vectors use keys of 20, 32 and 64 bytes. The
+  longest secret any test puts through an import, other than the tests of
+  this limit, is 80 bytes (128 characters), written to be long. So the
+  limit is ten times the longest sample and eight times the longest test.
+  HMAC hashes a key longer
+  than its block down to the hash's length, so a key of more than 128
+  bytes (SHA-512's block; 205 characters) is no stronger than a shorter
+  one, and no issuer hands one out; the limit is five times that.
+- **What is already on a device.** As for the text limits: a vault that
+  holds a longer secret opens, shows that account's codes and saves; it
+  is not exported while it holds it (§6). Since a secret cannot be edited,
+  the way out is to remove that account — after moving it by its QR code or
+  the plain-text export, which carry the secret as it is.
+- **What this bounds.** One imported entry is now at most 99,615 bytes
+  (§6, "What bounds what"). The vault as a whole is still not bounded: the
+  number of imports is not.
+- **What did not change.** The file's shape, `version` and `schema`; every
+  fixture.
+

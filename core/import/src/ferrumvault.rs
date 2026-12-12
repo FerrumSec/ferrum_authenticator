@@ -31,7 +31,10 @@
 //! 2. its `digits` is 6, 7 or 8;
 //! 3. if it is a TOTP entry and gives a `period`, the period is from 15 to
 //!    300 seconds (no `period` means 30, as in a link);
-//! 4. if it is an HOTP entry, it has a `counter`;
+//! 4. its `issuer` and its `account` are at most 255 characters each, its
+//!    `note` at most 4,096 and its `secret`, as it is stored, at most
+//!    1,024 (`vault::TextField` says what a character is). An entry with a
+//!    longer one is skipped — never taken with the text cut;
 //! 5. its unknown fields are no more than 64 KiB
 //!    (`vault::MAX_IMPORT_ENTRY_UNKNOWN_BYTES`, measured by
 //!    `vault::unknown_fields_size`). They are kept on import, so that an
@@ -41,9 +44,18 @@
 //!    with the data dropped, which would be losing it without saying so.
 //!
 //! Rules 1 to 4 are what a link or a manual entry must pass to become an
-//! account, and what every third-party importer already holds its records
-//! to — so nothing this app itself put into a vault fails them, and an
-//! export of this app's comes back whole.
+//! account, what every third-party importer holds its records to, and
+//! what `add_entry` checks with this very function
+//! ([`why_not_an_account`]) — so nothing this app itself put into a vault
+//! fails them: no entry of this app's own export is skipped by these rules.
+//! (Whether it then comes in is the merge's business — `FORMAT.md` §6
+//! rule 2.)
+//!
+//! An HOTP entry need not have a `counter`: one without is at counter 0,
+//! as on the device (and as a TOTP entry without a `period` is at 30
+//! seconds). Until 2026-12-11 such an entry was skipped here, which made
+//! this the one state the app could hold and its own backup would not
+//! return.
 //!
 //! # What is deliberately not a rule: the names
 //!
@@ -88,8 +100,23 @@ pub struct FerrumVaultBatch {
     pub skipped: Vec<ImportWarning>,
 }
 
-/// Why `entry` cannot be imported, or `None` if it can.
+/// Why `entry` cannot be an account in a vault — the rules of this module —
+/// in this crate's own words, or `None` if it can.
+///
+/// Public for the one other place an entry is made that has to agree with
+/// it: adding an account by hand or from a link (`ffi`'s `add_entry`). What
+/// can be added on a device is then exactly what a backup of that device
+/// will bring back.
+pub fn why_not_an_account(entry: &vault::Entry) -> Option<String> {
+    why_not(entry).map(Reason::into_text)
+}
+
 fn why_not(entry: &vault::Entry) -> Option<Reason> {
+    // The secret's length before anything is done with the secret: one of
+    // megabytes is refused without being decoded.
+    if vault::TextField::Secret.is_too_long(entry.secret.expose()) {
+        return Some(Reason::from(vault::TextField::Secret.too_long()));
+    }
     if let Err(error) = uri::decode_base32_secret(entry.secret.expose()) {
         return Some(Reason::from_uri("invalid secret", &error));
     }
@@ -102,11 +129,13 @@ fn why_not(entry: &vault::Entry) -> Option<Reason> {
                 return Some(Reason::out_of_range("period", otp::MIN_PERIOD_SECS, otp::MAX_PERIOD_SECS, " seconds", period));
             }
         }
-        vault::EntryType::Hotp => {
-            if entry.counter.is_none() {
-                return Some(Reason::from("a counter-based (HOTP) entry has no counter"));
-            }
-        }
+        // An HOTP entry with no `counter` is at counter 0: that is how
+        // the app reads it on the device it came from, and the entry
+        // table lets the member be left out. Nothing to check.
+        vault::EntryType::Hotp => {}
+    }
+    if let Some(field) = entry.text_field_over_limit() {
+        return Some(Reason::from(field.too_long()));
     }
     if vault::unknown_fields_size(&entry.ext) > vault::MAX_IMPORT_ENTRY_UNKNOWN_BYTES {
         return Some(Reason::from(
@@ -239,7 +268,32 @@ mod tests {
             (changed("  ", |e| e.period = Some(1)), Some("period must be between 15 and 300 seconds, got 1")),
             (hotp(Some(0)), None),
             (hotp(Some(u64::MAX)), None),
-            (hotp(None), Some("a counter-based (HOTP) entry has no counter")),
+            // No counter is counter 0, as on the device it came from.
+            (hotp(None), None),
+            (changed("long issuer", |e| e.issuer = Some("i".repeat(256))), Some("the issuer is longer than 255 characters")),
+            (changed("at the issuer's limit", |e| e.issuer = Some("i".repeat(255))), None),
+            (changed(&"a".repeat(256), |_| {}), Some("the account name is longer than 255 characters")),
+            (changed(&"👍".repeat(255), |_| {}), None),
+            (changed(&"👍".repeat(256), |_| {}), Some("the account name is longer than 255 characters")),
+            (changed("long note", |e| e.note = Some("n".repeat(4_097))), Some("the note is longer than 4,096 characters")),
+            (changed("at the note's limit", |e| e.note = Some("é".repeat(4_096))), None),
+            // 640 bytes of secret are 1,024 characters; 641 are 1,026.
+            (changed("at the secret's limit", |e| e.secret = "A".repeat(1_024).into()), None),
+            (
+                changed("641 bytes of secret", |e| e.secret = "A".repeat(1_026).into()),
+                Some("the secret is longer than 1,024 Base32 characters (640 bytes)"),
+            ),
+            // As it is stored: a space is a character of it.
+            (
+                changed("640 bytes and a space", |e| e.secret = format!("{} ", "A".repeat(1_024)).into()),
+                Some("the secret is longer than 1,024 Base32 characters (640 bytes)"),
+            ),
+            (changed("spaced, within the limit", |e| e.secret = format!("{} {}", "a".repeat(512), "a".repeat(504)).into()), None),
+            // Too long comes before "not Base32": it is not decoded to find out.
+            (
+                changed("megabytes", |e| e.secret = "!".repeat(3_000_000).into()),
+                Some("the secret is longer than 1,024 Base32 characters (640 bytes)"),
+            ),
             // A period means nothing on an HOTP entry, and a counter nothing
             // on a TOTP one: neither is held against it.
             (changed("hotp with a period", |e| { e.entry_type = vault::EntryType::Hotp; e.counter = Some(1); e.period = Some(0); }), None),

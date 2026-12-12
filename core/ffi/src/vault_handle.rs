@@ -147,7 +147,19 @@
 //!   account with more than 64 KiB of unknown fields is not exported;
 //! - [`FfiVaultError::UnsupportedVersion`] is also what a payload `schema`
 //!   other than 1 is reported as (`FORMAT.md` §3);
-//! - `FfiMergeReport::skipped` also counts the entries left out above.
+//! - `FfiMergeReport::skipped` also counts the entries left out above;
+//! - the length limits of `FORMAT.md` §3a (issuer and account 255
+//!   characters, note 4,096, secret 1,024 as stored — 640 bytes; Unicode
+//!   scalar values) are in no doc comment yet. They are refused by `crate::parse_otpauth` and
+//!   `crate::validate_manual_entry` (`FfiParseError::Malformed`, a fixed
+//!   text), by [`VaultHandle::add_entry`] and [`VaultHandle::update_entry`]
+//!   ([`FfiVaultError::Malformed`], a fixed text; an edit only for a field
+//!   it changes), and by every `import_*` method, which skips the record;
+//!   and [`VaultHandle::export_to_passphrase`] refuses a vault that holds
+//!   an over-limit text from before the limits;
+//! - [`VaultHandle::add_entry`] refuses a draft no code could come from (a
+//!   secret that does not decode, digits outside 6 to 8, a period outside
+//!   15 to 300 seconds) — the check an imported entry passes.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -919,6 +931,20 @@ impl VaultHandle {
             updated_at: now,
             ext: Default::default(),
         };
+        // NOT IN THE DOC COMMENT ABOVE (frozen interface): a draft is held
+        // to what an entry of an imported backup is held to
+        // (`import::ferrumvault`; `FORMAT.md` §6 rule 6) — a secret that
+        // decodes, 6 to 8 digits, a period of 15 to 300 seconds, an issuer
+        // and a name of at most 255 characters — and refused, with that
+        // rule's fixed text, if it is not. Both shells only ever pass a
+        // draft that `parse_otpauth` or `validate_manual_entry` returned,
+        // which has passed all of it already; this is what makes it true
+        // whatever is passed: an account that can be added here is one that
+        // rule takes from this app's own backup. (`entry` is dropped, and
+        // its secret wiped, on the way out.)
+        if let Some(why) = import::ferrumvault::why_not_an_account(&entry) {
+            return Err(FfiVaultError::Malformed(why));
+        }
         let added = FfiEntry::from(&entry);
 
         let mut guard = self.guard();
@@ -993,6 +1019,25 @@ impl VaultHandle {
             .iter()
             .position(|e| e.id == uuid)
             .ok_or(FfiVaultError::EntryNotFound)?;
+
+        // NOT IN THE DOC COMMENT ABOVE (frozen interface): an edit cannot
+        // make an issuer or a name longer than 255 characters, or a note
+        // longer than 4,096 (`FORMAT.md` §3a); it is refused with a fixed
+        // text and nothing is changed. A field that is passed back exactly
+        // as it is stored is not looked at: an entry that already has a
+        // longer one (from before the limits, or from a later version) can
+        // still have its other fields edited — and that one shortened.
+        let stored = &state.contents.entries[idx];
+        let made_too_long = [
+            (vault::TextField::Issuer, issuer.as_deref(), stored.issuer.as_deref()),
+            (vault::TextField::Account, Some(account.as_str()), Some(stored.account.as_str())),
+            (vault::TextField::Note, note.as_deref(), stored.note.as_deref()),
+        ]
+        .into_iter()
+        .find(|(field, new, old)| new != old && new.is_some_and(|text| field.is_too_long(text)));
+        if let Some((field, _, _)) = made_too_long {
+            return Err(FfiVaultError::Malformed(field.too_long().to_string()));
+        }
 
         let previous = state.contents.entries[idx].clone();
         state.contents.entries[idx].issuer = issuer;
@@ -6080,6 +6125,27 @@ mod tests {
         };
         assert_eq!(before.seeds.len(), 3);
 
+        // The state is these fields and nothing else — and so is the vault
+        // inside it. A field added to either does not compile here, and
+        // does not add up below, until someone has been here: **a new
+        // field must not hold key material or a seed inline** (an array, an
+        // integer, a struct of them). `lock` wipes what it knows about, and
+        // a move of the state copies everything that is not behind a
+        // pointer.
+        {
+            let mut guard = handle.guard();
+            let VaultState { path: _, vault_key: _, contents, alive: _ } = unlocked(&mut guard).unwrap();
+            let vault::VaultContents { vault_id: _, entries: _, tombstones: _, carried: _ } = contents;
+        }
+        assert_eq!(
+            std::mem::size_of::<VaultState>(),
+            std::mem::size_of::<PathBuf>()
+                + std::mem::size_of::<crypto::VaultKey>()
+                + std::mem::size_of::<vault::VaultContents>()
+                + std::mem::size_of::<Arc<()>>(),
+            "VaultState has grown: is what was added a secret, and is it inline?"
+        );
+
         // No byte of the key is stored in the state itself — which is what
         // made the old `lock` leave it behind: a move of the state copied
         // it. The key is a pointer there, and its bytes are somewhere a
@@ -6376,12 +6442,14 @@ mod tests {
         let report = handle.import_ferrumvault(file, IMPORT_PASSPHRASE.to_string()).unwrap();
         let after = now_unix();
 
-        // Seven left out, four taken — and the seven are counted.
-        assert_eq!(report, FfiMergeReport { added: 4, updated: 0, skipped: 7 });
+        // Six left out, five taken — and the six are counted. (The HOTP
+        // entry with no counter is taken: it is at counter 0, as it was on
+        // the device it came from.)
+        assert_eq!(report, FfiMergeReport { added: 5, updated: 0, skipped: 6 });
         let listed = handle.list_entries().unwrap();
         let mut accounts: Vec<&str> = listed.iter().map(|e| e.account.as_str()).collect();
         accounts.sort();
-        assert_eq!(accounts, vec!["", "future@example.com", "good@example.com", "hotp-max@example.com"]);
+        assert_eq!(accounts, vec!["", "future@example.com", "good@example.com", "hotp-max@example.com", "hotp-no-counter"]);
 
         // Every account that was taken can do what an account is for.
         for entry in &listed {
@@ -6403,10 +6471,12 @@ mod tests {
         let future = listed.iter().find(|e| e.account == "future@example.com").unwrap();
         assert!((before..=after).contains(&future.updated_at), "{}", future.updated_at);
         assert_eq!(future.created_at, 0);
+        // (Against the time now: showing an HOTP code, above, is a change.)
+        let now = now_unix();
         for entry in entries_on_disk(&path, &IMPORT_KEY) {
-            assert!(entry.updated_at <= after && entry.created_at <= after && entry.created_at >= 0);
+            assert!(entry.updated_at <= now && entry.created_at <= now && entry.created_at >= 0);
         }
-        assert_eq!(handle.has_changed_since(after + 1), Ok(false), "nothing claims to have changed after now");
+        assert_eq!(handle.has_changed_since(now + 1), Ok(false), "nothing claims to have changed after now");
 
         // What the vault now holds can be written out and read back in
         // full by every way out: nothing was taken that an export chokes
@@ -6415,12 +6485,12 @@ mod tests {
         // have one.)
         let list = handle.export_otpauth_list().unwrap();
         let read_back = import::parse_plain_otpauth_list(&list, 0).unwrap();
-        assert_eq!((read_back.entries.len(), read_back.bad_lines.len()), (3, 1));
+        assert_eq!((read_back.entries.len(), read_back.bad_lines.len()), (4, 1));
         let backup = handle.export_to_passphrase(IMPORT_PASSPHRASE.to_string()).unwrap();
         let restored = open_handle(&dir.join("restored.ferrumvault"), &IMPORT_KEY);
         assert_eq!(
             restored.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap(),
-            FfiMergeReport { added: 4, updated: 0, skipped: 0 }
+            FfiMergeReport { added: 5, updated: 0, skipped: 0 }
         );
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -6552,11 +6622,16 @@ mod tests {
     fn an_entry_that_is_left_out_does_not_replace_restore_or_stand_in_for_anything() {
         let dir = unique_temp_dir("import-skipped-is-inert");
         let path = dir.join(VAULT_FILE_NAME);
+        // (Two accounts last changed long ago, so that "newer" below does
+        // not depend on how long this test takes to get there.)
+        let (kept_id, deleted_id) = (Uuid::new_v4(), Uuid::new_v4());
+        let old = json!({ "schema": 1, "entries": [
+            live_entry_json(kept_id, "alice@example.com", "JBSWY3DPEHPK3PXP"),
+            live_entry_json(deleted_id, "bob@example.com", "KRSXG5CTMVRXEZLU"),
+        ] });
+        std::fs::write(&path, foreign_file(&IMPORT_KEY, vec![], &old, &[])).unwrap();
         let handle = open_handle(&path, &IMPORT_KEY);
-        let kept = handle.add_entry(sample_draft()).unwrap();
-        let deleted = handle.add_entry(another_draft()).unwrap();
-        handle.delete_entry(deleted.id.clone()).unwrap();
-        let (kept_id, deleted_id) = (Uuid::parse_str(&kept.id).unwrap(), Uuid::parse_str(&deleted.id).unwrap());
+        handle.delete_entry(deleted_id.to_string()).unwrap();
 
         let on_disk = |path: &Path| {
             vault::open_vault(&std::fs::read(path).unwrap(), &crypto::VaultKey::from_bytes(IMPORT_KEY)).unwrap()
@@ -6780,5 +6855,588 @@ mod tests {
         assert_eq!(on_disk(&path), (1, 0));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ======================================================================
+    // Text limits (owner's decision, 2026-12-11), and what a vault can hold
+    // against what its own backup returns
+    // ======================================================================
+
+    const ISSUER_TOO_LONG: &str = "the issuer is longer than 255 characters";
+    const ACCOUNT_TOO_LONG: &str = "the account name is longer than 255 characters";
+    const NOTE_TOO_LONG: &str = "the note is longer than 4,096 characters";
+
+    /// A vault of ten ordinary accounts, saved.
+    fn ten_accounts(name: &str) -> (PathBuf, PathBuf, Arc<VaultHandle>) {
+        let dir = unique_temp_dir(name);
+        let path = dir.join(VAULT_FILE_NAME);
+        let handle = open_handle(&path, &IMPORT_KEY);
+        for i in 0..10 {
+            let mut draft = sample_draft();
+            draft.account = format!("user{i}@example.com");
+            handle.add_entry(draft).unwrap();
+        }
+        (dir, path, handle)
+    }
+
+    /// After an import that should have taken nothing: the vault file is no
+    /// longer, holds what it held, and the next backup is made, is small,
+    /// and restores all ten accounts.
+    fn assert_nothing_came_in_and_the_vault_still_exports(dir: &Path, path: &Path, handle: &VaultHandle, size_before: u64, before: &[vault::Entry]) {
+        assert_eq!(std::fs::metadata(path).unwrap().len(), size_before, "the vault file grew");
+        assert_eq!(entries_on_disk(path, &IMPORT_KEY), before);
+        let backup = handle.export_to_passphrase(IMPORT_PASSPHRASE.to_string()).unwrap();
+        assert!(backup.len() < 64 * 1024, "{}", backup.len());
+        let restored = open_handle(&dir.join("restored.ferrumvault"), &IMPORT_KEY);
+        assert_eq!(
+            restored.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap(),
+            FfiMergeReport { added: 10, updated: 0, skipped: 0 }
+        );
+    }
+
+    #[test]
+    fn a_backup_account_with_megabytes_of_note_is_skipped_and_the_vault_does_not_grow() {
+        // The review's case: a note is a field this version knows, so the
+        // cap on unknown fields did not apply to it. One account with a
+        // 6 MB note took the device file past what a backup may be, and
+        // every later export was refused.
+        let (dir, path, handle) = ten_accounts("import-long-note");
+        let (size_before, before) = (std::fs::metadata(&path).unwrap().len(), entries_on_disk(&path, &IMPORT_KEY));
+
+        let file = export_holding(vec![
+            entry_json("megabytes", |e| e["note"] = json!("n".repeat(6_000_000))),
+            entry_json("one over", |e| e["note"] = json!("n".repeat(4_097))),
+            entry_json(&"a".repeat(256), |_| {}),
+            entry_json("long issuer", |e| e["issuer"] = json!("i".repeat(256))),
+        ]);
+        assert!(file.len() < vault::MAX_IMPORT_BYTES);
+        let report = handle.import_ferrumvault(file, IMPORT_PASSPHRASE.to_string()).unwrap();
+        assert_eq!(report, FfiMergeReport { added: 0, updated: 0, skipped: 4 });
+        assert_nothing_came_in_and_the_vault_still_exports(&dir, &path, &handle, size_before, &before);
+
+        // At the limits — counted in characters, here of three and four
+        // bytes each — an account comes in whole.
+        let (issuer, account, note) = ("é".repeat(255), "東".repeat(255), "👍".repeat(4_096));
+        let file = export_holding(vec![entry_json(&account, |e| {
+            e["issuer"] = json!(issuer);
+            e["note"] = json!(note);
+        })]);
+        assert_eq!(
+            handle.import_ferrumvault(file, IMPORT_PASSPHRASE.to_string()).unwrap(),
+            FfiMergeReport { added: 1, updated: 0, skipped: 0 }
+        );
+        let taken = entries_on_disk(&path, &IMPORT_KEY).into_iter().find(|e| e.account == account).unwrap();
+        assert_eq!((taken.issuer.as_deref(), taken.note.as_deref()), (Some(issuer.as_str()), Some(note.as_str())));
+        // …and goes out again in a backup.
+        handle.export_to_passphrase(IMPORT_PASSPHRASE.to_string()).unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_third_party_account_with_megabytes_of_note_is_skipped_and_reported_and_the_vault_does_not_grow() {
+        // The same through a file that needs no passphrase.
+        let (dir, path, handle) = ten_accounts("import-long-note-aegis");
+        let (size_before, before) = (std::fs::metadata(&path).unwrap().len(), entries_on_disk(&path, &IMPORT_KEY));
+
+        let aegis = json!({ "version": 1, "header": { "slots": null, "params": null }, "db": { "version": 3, "entries": [
+            { "type": "totp", "name": "n", "issuer": "Aegis", "note": "n".repeat(7_000_000),
+              "info": { "secret": "JBSWY3DPEHPK3PXP", "algo": "SHA1", "digits": 6, "period": 30 } }
+        ] } });
+        let result = handle.import_aegis(aegis.to_string()).unwrap();
+        assert_eq!(result.report, FfiMergeReport { added: 0, updated: 0, skipped: 0 });
+        assert_eq!(
+            result.skipped.iter().map(|w| (w.context.as_str(), w.reason.as_str())).collect::<Vec<_>>(),
+            vec![("entry 1 (\"Aegis: n\")", NOTE_TOO_LONG)]
+        );
+        assert_nothing_came_in_and_the_vault_still_exports(&dir, &path, &handle, size_before, &before);
+
+        // A plain list, and a link.
+        let list = format!("otpauth://totp/{}?secret=JBSWY3DPEHPK3PXP\n", "a".repeat(256));
+        let result = handle.import_plain_otpauth_list(list).unwrap();
+        assert_eq!(result.report.added, 0);
+        assert_eq!(result.bad_lines.iter().map(|l| l.reason.as_str()).collect::<Vec<_>>(), vec![ACCOUNT_TOO_LONG]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_link_or_a_typed_entry_with_a_name_over_the_limit_is_refused_and_one_at_the_limit_is_a_draft() {
+        let link = |label: &str, issuer: &str| format!("otpauth://totp/{label}?secret=JBSWY3DPEHPK3PXP{issuer}");
+        let (at, over) = ("a".repeat(255), "a".repeat(256));
+        // Four bytes a character, percent-encoded: still 255 characters.
+        let emoji_at = "%F0%9F%91%8D".repeat(255);
+        let emoji_over = "%F0%9F%91%8D".repeat(256);
+
+        assert_eq!(crate::parse_otpauth(link(&at, "")).unwrap().account, at);
+        assert_eq!(crate::parse_otpauth(link(&emoji_at, "")).unwrap().account.chars().count(), 255);
+        assert_eq!(crate::parse_otpauth(link("alice", &format!("&issuer={at}"))).unwrap().issuer, Some(at.clone()));
+        for (refused, why) in [
+            (link(&over, ""), ACCOUNT_TOO_LONG),
+            (link(&emoji_over, ""), ACCOUNT_TOO_LONG),
+            (link("alice", &format!("&issuer={over}")), ISSUER_TOO_LONG),
+            (link(&format!("{over}:alice"), ""), ISSUER_TOO_LONG),
+        ] {
+            assert_eq!(crate::parse_otpauth(refused).unwrap_err(), crate::FfiParseError::Malformed(why.to_string()));
+        }
+
+        let typed = |issuer: Option<&str>, account: &str| {
+            crate::validate_manual_entry(
+                FfiOtpType::Totp,
+                issuer.map(str::to_string),
+                account.to_string(),
+                "JBSWY3DPEHPK3PXP".to_string(),
+                FfiAlgorithm::Sha1,
+                6,
+                Some(30),
+                None,
+            )
+        };
+        let draft = typed(Some(&at), &at).unwrap();
+        assert_eq!((draft.issuer.as_deref(), draft.account.as_str()), (Some(at.as_str()), at.as_str()));
+        assert_eq!(typed(None, &over).unwrap_err(), crate::FfiParseError::Malformed(ACCOUNT_TOO_LONG.to_string()));
+        assert_eq!(typed(Some(&over), "alice").unwrap_err(), crate::FfiParseError::Malformed(ISSUER_TOO_LONG.to_string()));
+        assert_eq!(typed(Some(&"👍".repeat(256)), "alice").unwrap_err(), crate::FfiParseError::Malformed(ISSUER_TOO_LONG.to_string()));
+        assert!(typed(Some(&"👍".repeat(255)), &"👍".repeat(255)).is_ok());
+    }
+
+    #[test]
+    fn adding_or_editing_cannot_make_a_text_field_longer_than_its_limit() {
+        let dir = unique_temp_dir("text-limits-add-edit");
+        let path = dir.join(VAULT_FILE_NAME);
+        let handle = open_handle(&path, &IMPORT_KEY);
+        let named = |issuer: Option<String>, account: String| {
+            let mut draft = sample_draft();
+            draft.issuer = issuer;
+            draft.account = account;
+            draft
+        };
+        let refused = |why: &str| FfiVaultError::Malformed(why.to_string());
+
+        // Added at the limits; refused one character over, with nothing
+        // written.
+        let entry = handle.add_entry(named(Some("é".repeat(255)), "東".repeat(255))).unwrap();
+        let file = std::fs::read(&path).unwrap();
+        assert_eq!(handle.add_entry(named(Some("é".repeat(256)), "a".into())).unwrap_err(), refused(ISSUER_TOO_LONG));
+        assert_eq!(handle.add_entry(named(None, "東".repeat(256))).unwrap_err(), refused(ACCOUNT_TOO_LONG));
+        assert_eq!(std::fs::read(&path).unwrap(), file);
+        assert_eq!(handle.list_entries().unwrap().len(), 1);
+
+        // Edited to the limits; refused one over, with the entry as it was.
+        let edit = |issuer: usize, account: usize, note: usize| {
+            handle.update_entry(entry.id.clone(), Some("i".repeat(issuer)), "a".repeat(account), Some("👍".repeat(note)))
+        };
+        let edited = edit(255, 255, 4_096).unwrap();
+        assert_eq!(edited.note.as_ref().map(|n| n.chars().count()), Some(4_096));
+        let file = std::fs::read(&path).unwrap();
+        assert_eq!(edit(256, 255, 4_096).unwrap_err(), refused(ISSUER_TOO_LONG));
+        assert_eq!(edit(255, 256, 4_096).unwrap_err(), refused(ACCOUNT_TOO_LONG));
+        assert_eq!(edit(255, 255, 4_097).unwrap_err(), refused(NOTE_TOO_LONG));
+        assert_eq!(std::fs::read(&path).unwrap(), file);
+        assert_eq!(handle.list_entries().unwrap()[0], edited);
+
+        // The vault it leaves is one a backup holds, and returns whole.
+        let backup = handle.export_to_passphrase(IMPORT_PASSPHRASE.to_string()).unwrap();
+        let restored = open_handle(&dir.join("restored.ferrumvault"), &IMPORT_KEY);
+        assert_eq!(
+            restored.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap(),
+            FfiMergeReport { added: 1, updated: 0, skipped: 0 }
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_vault_from_before_the_limits_stays_usable_and_says_which_account_keeps_it_from_being_exported() {
+        // A device vault written before the limits existed (or by a later
+        // version with higher ones): one account has a 5,000-character
+        // note and a 300-character issuer.
+        let dir = unique_temp_dir("text-limits-legacy");
+        let path = dir.join(VAULT_FILE_NAME);
+        let id = Uuid::new_v4();
+        let mut long = live_entry_json(id, "has a long note", "JBSWY3DPEHPK3PXP");
+        long["note"] = json!("n".repeat(5_000));
+        long["issuer"] = json!("i".repeat(300));
+        let payload = json!({ "schema": 1, "entries": [long, live_entry_json(Uuid::new_v4(), "ordinary@example.com", "KRSXG5CTMVRXEZLU")] });
+        std::fs::write(&path, foreign_file(&IMPORT_KEY, vec![], &payload, &[])).unwrap();
+
+        // It opens, shows codes and saves, with nothing cut.
+        let handle = open_handle(&path, &IMPORT_KEY);
+        handle.current_code(id.to_string()).unwrap();
+        handle.set_favorite(id.to_string(), true).unwrap();
+        let stored = entries_on_disk(&path, &IMPORT_KEY).into_iter().find(|e| e.id == id).unwrap();
+        assert_eq!((stored.note.as_ref().map(String::len), stored.issuer.as_ref().map(String::len)), (Some(5_000), Some(300)));
+
+        // It is not exported — the backup would come back one account short
+        // — and the list says which account: the shell has every field, and
+        // counts the same way (Unicode scalar values).
+        let not_exported = FfiVaultError::Malformed(vault::EXPORT_ENTRY_TEXT_TOO_LONG.to_string());
+        assert_eq!(handle.export_to_passphrase(IMPORT_PASSPHRASE.to_string()).unwrap_err(), not_exported);
+        let over: Vec<FfiEntry> = handle
+            .list_entries()
+            .unwrap()
+            .into_iter()
+            .filter(|e| {
+                e.issuer.as_ref().is_some_and(|t| t.chars().count() > 255)
+                    || e.account.chars().count() > 255
+                    || e.note.as_ref().is_some_and(|t| t.chars().count() > 4_096)
+            })
+            .collect();
+        assert_eq!(over.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), vec![id.to_string().as_str()]);
+        let (issuer, note) = (over[0].issuer.clone(), over[0].note.clone());
+
+        // Its other fields can be edited while the long ones are passed
+        // back as they are; a long one cannot be changed to another long
+        // one; it can be shortened.
+        handle.update_entry(id.to_string(), issuer.clone(), "renamed".to_string(), note.clone()).unwrap();
+        assert_eq!(
+            handle.update_entry(id.to_string(), issuer.clone(), "renamed".to_string(), Some("m".repeat(5_000))).unwrap_err(),
+            FfiVaultError::Malformed(NOTE_TOO_LONG.to_string())
+        );
+        handle.update_entry(id.to_string(), issuer, "renamed".to_string(), Some("a short note".to_string())).unwrap();
+        assert_eq!(handle.export_to_passphrase(IMPORT_PASSPHRASE.to_string()).unwrap_err(), not_exported, "the issuer is still too long");
+        handle.update_entry(id.to_string(), Some("Issuer".to_string()), "renamed".to_string(), Some("a short note".to_string())).unwrap();
+
+        // And then it exports, whole.
+        let backup = handle.export_to_passphrase(IMPORT_PASSPHRASE.to_string()).unwrap();
+        let restored = open_handle(&dir.join("restored.ferrumvault"), &IMPORT_KEY);
+        assert_eq!(
+            restored.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap(),
+            FfiMergeReport { added: 2, updated: 0, skipped: 0 }
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- What a vault can hold, against what its own backup returns ----------
+    //
+    // The rule these two tests hold the import check to: **an account this
+    // app can show a code for is one its own backup brings back.** A
+    // validation rule added to the import later that drops something a
+    // device can hold fails one of them. (The one such rule there has been:
+    // an HOTP entry with no counter — at counter 0 on the device — was
+    // skipped by the import until 2026-12-11.)
+
+    /// The live entries of the vault at `path`, by id.
+    fn entries_by_id(path: &Path) -> Vec<vault::Entry> {
+        let mut entries = entries_on_disk(path, &IMPORT_KEY);
+        entries.sort_by_key(|e| e.id);
+        entries
+    }
+
+    #[test]
+    fn everything_this_app_can_put_into_a_vault_comes_back_whole_from_its_own_backup() {
+        let dir = unique_temp_dir("round-trip-ways-in");
+        let path = dir.join(VAULT_FILE_NAME);
+        let a = open_handle(&path, &IMPORT_KEY);
+        let read = |fixture: &str| std::fs::read_to_string(fixture).unwrap();
+
+        // Every importer, on its own sample…
+        a.import_aegis(read(AEGIS_FIXTURE)).unwrap();
+        a.import_twofas(read(TWOFAS_FIXTURE)).unwrap();
+        a.import_cxf(read(CXF_FIXTURE)).unwrap();
+        a.import_proton(read(PROTON_FIXTURE)).unwrap();
+        a.import_ente(read(ENTE_FIXTURE)).unwrap();
+        a.import_plain_otpauth_list(read(PLAIN_LIST_FIXTURE)).unwrap();
+        a.import_google_migration(read(GOOGLE_MIGRATION_FIXTURE).trim().to_string()).unwrap();
+        // …and on the edges of what one accepts: names of nothing but
+        // spaces, the shortest and a long secret, every algorithm, the ends
+        // of the digit and period ranges, an HOTP record with no counter
+        // and one at the last counter there is.
+        let edges = json!({ "version": 1, "header": { "slots": null, "params": null }, "db": { "version": 3, "entries": [
+            { "type": "totp", "name": "   ", "issuer": "", "info": { "secret": "JBSWY3DPEHPK3PXP", "algo": "SHA512", "digits": 8, "period": 15 } },
+            { "type": "totp", "name": "p300", "issuer": "E", "note": "n".repeat(4_096), "info": { "secret": "GEZDGNBVGY3TQOJQ".repeat(8), "algo": "sha256", "digits": 7, "period": 300 } },
+            { "type": "hotp", "name": "no counter given", "issuer": "E", "info": { "secret": "MY", "algo": "SHA1", "digits": 6 } },
+            { "type": "hotp", "name": "last counter", "issuer": "E", "info": { "secret": "MZXW6===", "algo": "SHA1", "digits": 6, "counter": u64::MAX } },
+        ] } });
+        let result = a.import_aegis(edges.to_string()).unwrap();
+        assert_eq!((result.report.added, result.skipped.len()), (4, 0));
+
+        // A typed entry and a scanned link.
+        let typed = crate::validate_manual_entry(
+            FfiOtpType::Hotp, None, "typed hotp".into(), "jbsw y3dp ehpk 3pxp".into(), FfiAlgorithm::Sha1, 6, None, Some(0),
+        )
+        .unwrap();
+        let typed = a.add_entry(typed).unwrap();
+        let scanned = crate::parse_otpauth(
+            "otpauth://totp/Scan%20Co:scanned?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=Scan%20Co&period=15&digits=7&algorithm=SHA512".into(),
+        )
+        .unwrap();
+        let scanned = a.add_entry(scanned).unwrap();
+
+        // Drafts at the edges of what `add_entry` takes: no period, no
+        // counter, the longest names.
+        let draft = |change: &dyn Fn(&mut FfiEntryDraft)| {
+            let mut draft = sample_draft();
+            change(&mut draft);
+            draft
+        };
+        a.add_entry(draft(&|d| { d.account = "no period".into(); d.period_secs = None; })).unwrap();
+        a.add_entry(draft(&|d| { d.account = "hotp, no counter".into(); d.otp_type = FfiOtpType::Hotp; d.period_secs = None; d.counter = None; })).unwrap();
+        a.add_entry(draft(&|d| { d.issuer = Some("👍".repeat(255)); d.account = "東".repeat(255); d.digits = 8; d.algorithm = FfiAlgorithm::Sha256; })).unwrap();
+        a.add_entry(draft(&|d| { d.issuer = Some(String::new()); d.account = "empty issuer".into(); d.period_secs = Some(300); })).unwrap();
+        // The longest secret there can be: 640 bytes, 1,024 characters.
+        a.add_entry(draft(&|d| { d.account = "640 bytes of secret".into(); d.secret_base32 = "GEZDGNBVGY3TQOJQ".repeat(64); })).unwrap();
+
+        // Edits: every name blanked (an edit may), and every text at its
+        // limit. A favourite, an order, an HOTP code shown.
+        a.update_entry(scanned.id.clone(), Some("   ".into()), String::new(), Some(String::new())).unwrap();
+        a.update_entry(typed.id.clone(), Some("i".repeat(255)), "a".repeat(255), Some("é".repeat(4_096))).unwrap();
+        a.set_favorite(scanned.id.clone(), true).unwrap();
+        a.generate_hotp_code(typed.id.clone()).unwrap();
+        let mut order: Vec<String> = a.list_entries().unwrap().into_iter().map(|e| e.id).collect();
+        order.reverse();
+        a.reorder(order).unwrap();
+
+        // Its backup, into an empty vault: every account, and every field
+        // of every account.
+        let held = entries_by_id(&path);
+        assert!(held.len() >= 20, "{}", held.len());
+        let backup = a.export_to_passphrase(IMPORT_PASSPHRASE.to_string()).unwrap();
+        let b_path = dir.join("b.ferrumvault");
+        let b = open_handle(&b_path, &IMPORT_KEY);
+        let report = b.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap();
+        assert_eq!(report, FfiMergeReport { added: held.len() as u32, updated: 0, skipped: 0 });
+        assert_eq!(entries_by_id(&b_path), held);
+        // And each still shows the code it showed.
+        for entry in &held {
+            assert_eq!(b.current_code(entry.id.to_string()), a.current_code(entry.id.to_string()), "{}", entry.account);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_entry_comes_back_from_a_backup_exactly_when_the_device_can_show_a_code_for_it() {
+        // Every combination of the values at and just outside the edge of
+        // each range, as a device file can hold them (opening one is the
+        // way in that checks nothing): 1,200 entries. Lengths are the one
+        // thing kept inside their limits here — a vault holding a text or a
+        // secret over its limit is not exported at all, which other tests
+        // show.
+        let longest = "GEZDGNBVGY3TQOJQ".repeat(64);
+        let secrets = ["MY", "JBSWY3DPEHPK3PXP", "jbsw y3dp ehpk 3pxp", "MZXW6===", "JBSWY3DPEHPK3PXR", "!!!", "", longest.as_str()];
+        let mut grid: Vec<serde_json::Value> = Vec::new();
+        for secret in secrets {
+            for algorithm in ["SHA1", "SHA256", "SHA512"] {
+                for digits in [5u32, 6, 7, 8, 9] {
+                    let mut element = |more: serde_json::Value| {
+                        let mut entry = live_entry_json(Uuid::new_v4(), &format!("entry {}", grid.len()), secret);
+                        entry["algorithm"] = json!(algorithm);
+                        entry["digits"] = json!(digits);
+                        entry.as_object_mut().unwrap().remove("period");
+                        for (name, value) in more.as_object().unwrap() {
+                            entry[name] = value.clone();
+                        }
+                        grid.push(entry);
+                    };
+                    element(json!({ "type": "totp" }));
+                    for period in [14u64, 15, 30, 300, 301] {
+                        element(json!({ "type": "totp", "period": period }));
+                    }
+                    element(json!({ "type": "hotp" }));
+                    for counter in [0u64, 1, u64::MAX] {
+                        element(json!({ "type": "hotp", "counter": counter }));
+                    }
+                }
+            }
+        }
+        assert_eq!(grid.len(), 1_200);
+
+        let dir = unique_temp_dir("round-trip-grid");
+        let path = dir.join(VAULT_FILE_NAME);
+        std::fs::write(&path, foreign_file(&IMPORT_KEY, vec![], &json!({ "schema": 1, "entries": grid }), &[])).unwrap();
+        let a = open_handle(&path, &IMPORT_KEY);
+        let held = entries_by_id(&path);
+        assert_eq!(held.len(), 1_200);
+        let shows_a_code = |entry: &vault::Entry| a.current_code(entry.id.to_string()).is_ok();
+        let working: Vec<vault::Entry> = held.iter().filter(|e| shows_a_code(e)).cloned().collect();
+        // (Six of the eight secrets decode; of the fifty combinations of
+        // digits and period or counter, twenty-four are in range.)
+        assert_eq!(working.len(), 6 * 3 * 24);
+
+        let backup = a.export_to_passphrase(IMPORT_PASSPHRASE.to_string()).unwrap();
+        let b_path = dir.join("b.ferrumvault");
+        let b = open_handle(&b_path, &IMPORT_KEY);
+        let report = b.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap();
+
+        // What came back is exactly what works — nothing that shows a code
+        // was left out, and nothing was let in that cannot show one — and
+        // the rest is counted.
+        assert_eq!(entries_by_id(&b_path), working);
+        assert_eq!(report, FfiMergeReport { added: working.len() as u32, updated: 0, skipped: (held.len() - working.len()) as u32 });
+
+        // And adding by hand agrees with both: a draft is accepted exactly
+        // when the entry it would make can show a code. (Every seventh of
+        // the grid: 172 drafts.)
+        let scratch = open_handle(&dir.join("scratch.ferrumvault"), &IMPORT_KEY);
+        for entry in held.iter().step_by(7) {
+            let draft = FfiEntryDraft {
+                otp_type: FfiEntry::from(entry).otp_type,
+                issuer: entry.issuer.clone(),
+                account: entry.account.clone(),
+                secret_base32: entry.secret.expose().clone(),
+                algorithm: FfiEntry::from(entry).algorithm,
+                digits: entry.digits,
+                period_secs: entry.period,
+                counter: entry.counter,
+            };
+            assert_eq!(scratch.add_entry(draft).is_ok(), shows_a_code(entry), "{entry:?}");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- The secret's limit: 1,024 characters as stored, 640 bytes ------------
+
+    const SECRET_TOO_LONG: &str = "the secret is longer than 1,024 Base32 characters (640 bytes)";
+
+    /// A Base32 secret of `bytes` bytes, in its canonical spelling.
+    fn secret_of(bytes: usize) -> String {
+        let spelled = "GEZDGNBVGY3TQOJQ".repeat(bytes / 10 + 1);
+        spelled[..(bytes * 8).div_ceil(5)].to_string()
+    }
+
+    #[test]
+    fn a_secret_of_640_bytes_is_taken_by_every_way_in_and_one_of_641_is_refused_by_every_one() {
+        let (at, over) = (secret_of(640), secret_of(641));
+        assert_eq!((at.len(), over.len()), (1_024, 1_026));
+        assert_eq!((vault::MAX_SECRET_CHARS, vault::MAX_SECRET_BYTES), (1_024, 640));
+        let refused_draft = crate::FfiParseError::Malformed(SECRET_TOO_LONG.to_string());
+        let refused = FfiVaultError::Malformed(SECRET_TOO_LONG.to_string());
+
+        // A link.
+        let link = |secret: &str| format!("otpauth://totp/Example:alice?secret={secret}&issuer=Example");
+        assert_eq!(crate::parse_otpauth(link(&at)).unwrap().secret_base32, at);
+        assert_eq!(crate::parse_otpauth(link(&over)).unwrap_err(), refused_draft);
+
+        // A typed entry — as typed, in lower case with a space after every
+        // fourth character: 1,279 characters of field for the 1,024 that
+        // are stored. What counts is what is stored.
+        let as_typed = |secret: &str| {
+            secret.to_lowercase().as_bytes().chunks(4).map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>().join(" ")
+        };
+        let typed = |secret: String| {
+            crate::validate_manual_entry(FfiOtpType::Totp, Some("Example".into()), "alice".into(), secret, FfiAlgorithm::Sha1, 6, Some(30), None)
+        };
+        assert_eq!(as_typed(&at).len(), 1_279);
+        let draft = typed(as_typed(&at)).unwrap();
+        assert_eq!(draft.secret_base32, at);
+        assert_eq!(typed(as_typed(&over)).unwrap_err(), refused_draft);
+        assert_eq!(typed(over.clone()).unwrap_err(), refused_draft);
+
+        // Adding: the draft above; a draft made by hand with the longer
+        // secret; and one whose secret is 640 bytes spelled with a space —
+        // 1,025 characters as it would be stored.
+        let (dir, path, handle) = ten_accounts("secret-limit");
+        let added = handle.add_entry(draft).unwrap();
+        let (size_before, before) = (std::fs::metadata(&path).unwrap().len(), entries_on_disk(&path, &IMPORT_KEY));
+        let by_hand = |secret: String| {
+            let mut draft = sample_draft();
+            draft.account = "by hand".into();
+            draft.secret_base32 = secret;
+            draft
+        };
+        assert_eq!(handle.add_entry(by_hand(over.clone())).unwrap_err(), refused);
+        assert_eq!(handle.add_entry(by_hand(format!("{at} "))).unwrap_err(), refused);
+
+        // A backup file: three entries over the limit — by two bytes of
+        // secret, by a space, by megabytes — are skipped and counted; the
+        // one at the limit is taken as it is.
+        let at_the_limit = Uuid::new_v4();
+        let file = export_holding(vec![
+            live_entry_json(at_the_limit, "at the limit", &secret_of(640).to_lowercase()),
+            entry_json("over", |e| e["secret"] = json!(over)),
+            entry_json("spaced", |e| e["secret"] = json!(format!("{at} "))),
+            entry_json("megabytes", |e| e["secret"] = json!("A".repeat(6_000_000))),
+        ]);
+        let report = handle.import_ferrumvault(file, IMPORT_PASSPHRASE.to_string()).unwrap();
+        assert_eq!(report, FfiMergeReport { added: 1, updated: 0, skipped: 3 });
+        // A third-party file and a plain list.
+        let aegis = json!({ "version": 1, "header": { "slots": null, "params": null }, "db": { "version": 3, "entries": [
+            { "type": "totp", "name": "n", "issuer": "Aegis", "info": { "secret": over, "algo": "SHA1", "digits": 6, "period": 30 } }
+        ] } });
+        let result = handle.import_aegis(aegis.to_string()).unwrap();
+        assert_eq!(result.skipped.iter().map(|w| w.reason.as_str()).collect::<Vec<_>>(), vec![SECRET_TOO_LONG]);
+        let result = handle.import_plain_otpauth_list(format!("{}\n", link(&over))).unwrap();
+        assert_eq!(result.bad_lines.iter().map(|l| l.reason.as_str()).collect::<Vec<_>>(), vec![SECRET_TOO_LONG]);
+
+        // Nothing over the limit came in by any of them: the vault holds
+        // what it held, and the one entry at the limit.
+        let now = entries_on_disk(&path, &IMPORT_KEY);
+        assert_eq!(now.len(), before.len() + 1);
+        assert!(now.iter().all(|e| e.secret.expose().len() <= 1_024));
+        assert!(std::fs::metadata(&path).unwrap().len() < size_before + 4_096);
+
+        // Both 640-byte accounts show codes, and come back from a backup.
+        handle.current_code(added.id.clone()).unwrap();
+        handle.current_code(at_the_limit.to_string()).unwrap();
+        let backup = handle.export_to_passphrase(IMPORT_PASSPHRASE.to_string()).unwrap();
+        let restored = open_handle(&dir.join("restored.ferrumvault"), &IMPORT_KEY);
+        assert_eq!(
+            restored.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap(),
+            FfiMergeReport { added: 12, updated: 0, skipped: 0 }
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_vault_already_holding_a_longer_secret_works_and_is_not_exported_while_it_holds_it() {
+        // Only a vault from before the limit, or from a later version with
+        // a higher one, can: nothing in this version makes such an entry.
+        let dir = unique_temp_dir("secret-limit-legacy");
+        let path = dir.join(VAULT_FILE_NAME);
+        let id = Uuid::new_v4();
+        let payload = json!({ "schema": 1, "entries": [
+            live_entry_json(id, "long secret", &secret_of(641)),
+            live_entry_json(Uuid::new_v4(), "ordinary@example.com", "KRSXG5CTMVRXEZLU"),
+        ] });
+        std::fs::write(&path, foreign_file(&IMPORT_KEY, vec![], &payload, &[])).unwrap();
+
+        // It opens, shows its code, is edited and saved, with the secret as
+        // it was. (An edit cannot change a secret at all.)
+        let handle = open_handle(&path, &IMPORT_KEY);
+        assert_eq!(handle.current_code(id.to_string()).unwrap().code.len(), 6);
+        handle.update_entry(id.to_string(), Some("Issuer".into()), "renamed".into(), Some("a note".into())).unwrap();
+        let stored = entries_on_disk(&path, &IMPORT_KEY).into_iter().find(|e| e.id == id).unwrap();
+        assert_eq!(stored.secret.expose().len(), 1_026);
+
+        // It is not exported while that account is in it…
+        assert_eq!(
+            handle.export_to_passphrase(IMPORT_PASSPHRASE.to_string()).unwrap_err(),
+            FfiVaultError::Malformed(vault::EXPORT_ENTRY_TEXT_TOO_LONG.to_string())
+        );
+        // …and is, once it is not. (The other ways out, which hold no
+        // limit of their own, are not refused: the link for a QR code
+        // still carries the secret to wherever it is going.)
+        assert!(handle.entry_otpauth_uri(id.to_string()).unwrap().contains(&secret_of(641)));
+        handle.delete_entry(id.to_string()).unwrap();
+        handle.export_to_passphrase(IMPORT_PASSPHRASE.to_string()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_secrets_in_every_importers_sample_are_far_inside_the_limit() {
+        // `FORMAT.md` §10 says how long the secrets in this repository's
+        // sample files are; this is where that is counted for the seven
+        // third-party samples.
+        let path = unique_temp_path("sample-secrets");
+        let handle = open_handle(&path, &IMPORT_KEY);
+        let read = |fixture: &str| std::fs::read_to_string(fixture).unwrap();
+        handle.import_aegis(read(AEGIS_FIXTURE)).unwrap();
+        handle.import_twofas(read(TWOFAS_FIXTURE)).unwrap();
+        handle.import_cxf(read(CXF_FIXTURE)).unwrap();
+        handle.import_proton(read(PROTON_FIXTURE)).unwrap();
+        handle.import_ente(read(ENTE_FIXTURE)).unwrap();
+        handle.import_plain_otpauth_list(read(PLAIN_LIST_FIXTURE)).unwrap();
+        handle.import_google_migration(read(GOOGLE_MIGRATION_FIXTURE).trim().to_string()).unwrap();
+        let longest = entries_on_disk(&path, &IMPORT_KEY)
+            .iter()
+            .map(|e| uri::decode_base32_secret(e.secret.expose()).unwrap().expose().len())
+            .max()
+            .unwrap();
+        // Sixty-four bytes — an HMAC-SHA-512 key of full length, 103
+        // characters of Base32: a tenth of the limit.
+        assert_eq!(longest, 64, "bytes");
+        assert!(longest * 10 == vault::MAX_SECRET_BYTES);
+        let _ = std::fs::remove_file(&path);
     }
 }

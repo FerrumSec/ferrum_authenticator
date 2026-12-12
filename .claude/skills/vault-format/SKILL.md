@@ -17,13 +17,13 @@ summary pointing to it. Where the two differ, `FORMAT.md` is right and this file
 | --- | --- | --- |
 | `id` | UUID | Stable across devices; the merge key |
 | `type` | `totp` or `hotp` | |
-| `issuer`, `account` | Text | Shown in the list; editable |
-| `secret` | Base32 text | Never editable after creation, never logged |
+| `issuer`, `account` | Text | Shown in the list; editable. At most 255 characters each |
+| `secret` | Base32 text | Never editable after creation, never logged. At most 1,024 characters as stored (640 bytes) |
 | `algorithm` | `SHA1`, `SHA256`, or `SHA512` | Default `SHA1` |
 | `digits` | 6 to 8 | Default 6 |
 | `period` | Seconds | TOTP only; default 30 |
 | `counter` | Integer | HOTP only; persisted, survives app kill |
-| `note`, `favorite`, `sort` | Text, flag, number | Organisation only |
+| `note`, `favorite`, `sort` | Text, flag, number | Organisation only. `note` at most 4,096 characters |
 | `created_at`, `updated_at` | Unix seconds | `updated_at` decides merge precedence |
 | `ext` | Map | Unknown fields must survive a round trip unchanged |
 
@@ -60,9 +60,25 @@ whole entry with `deleted_at` set) still opens, as its `id` and `deleted_at` onl
   Across the FFI it is `FfiVaultError::UnsupportedVersion` ("made by a newer version of Ferrum") —
   never `Tampered`, which is what leads the shells to offer to erase the vault.
 - An `id` appears once in a file this version writes. The **device** reader settles a file where
-  one does not (`FORMAT.md` §3b) instead of refusing it or carrying the contradiction: live beats
-  deleted, the same account twice is one account, two different accounts under one `id` are both
-  kept (one re-identified, deterministically), two tombstones are one.
+  one does not (`FORMAT.md` §3b) instead of refusing it or carrying the contradiction, so that
+  nothing that could show a code is dropped and no entry's deletion is forgotten: two live entries
+  under one `id` are one account only if they show the same codes (same type, secret, algorithm,
+  digits, period, counter) — each compared with every earlier entry under that `id`; otherwise the
+  later one is kept under a new `id` that nothing in the file has, live or deleted; a live entry
+  beats its own tombstone; two tombstones are one.
+- **Length limits** (owner's decisions of 2026-12-11, `FORMAT.md` §3a): `issuer` and `account` at
+  most 255 characters, `note` at most 4,096, `secret` at most 1,024 — one rule for all four, where
+  a character is one **Unicode scalar value of the string as stored** (no normalising, no
+  trimming; `vault::TextField`). For the secret that is 640 bytes decoded: every secret this app
+  stores is in the canonical spelling (upper case, no whitespace, no padding), where 640 bytes are
+  exactly 1,024 characters, so code holding the decoded bytes checks `<= 640`
+  (`vault::draft_over_limit`); only a foreign `.ferrumvault` entry is stored as spelled, and there
+  the text itself is counted. A shell's secret field is inside the limit if it holds at most 1,024
+  characters that are neither whitespace nor `=`. An entry an import takes is at most 99,615 bytes. They hold at every way in —
+  links, typed entries, `add_entry`, `update_entry`, every importer — and a text is never cut: the
+  call is refused or the record skipped. They are not applied when the device vault is opened or
+  saved; an edit that passes an already-long field back unchanged is accepted. A shell field
+  limited in UTF-16 code units is always inside the limit; one limited in grapheme clusters is not.
 - At rest on-device, `slots` is empty — the vault key's only stored form is the shell's own copy,
   wrapped under a hardware-bound key in the platform key store (a platform blob, not part of this
   format).
@@ -128,19 +144,30 @@ Before the merge, the live entries of an imported **`.ferrumvault`** file are ch
 on-device vault is never checked this way.
 
 6. An entry must be one a code can come from: a Base32 `secret` of at least one byte, `digits` 6–8,
-   a TOTP `period` (if given) of 15–300 seconds, a `counter` on an HOTP entry. Names are **not**
-   checked — a vault can hold an account with a blank name, and its own backup must bring it back.
+   a TOTP `period` (if given) of 15–300 seconds, and texts within their limits (above). A missing
+   `period` is 30 and a missing HOTP `counter` is 0, as on the device — neither is a reason to
+   skip. What a name *says* is not checked — a vault can hold an account with a blank name, and its
+   own backup must bring it back. `add_entry` applies this same check
+   (`import::ferrumvault::why_not_an_account`), and a test over every combination of edge values
+   holds the rule to "taken exactly when the app can show a code for it": **don't add a rule here
+   that drops something a device can hold.**
    `created_at`/`updated_at` are clamped into 0…time-of-import and the entry is taken: a future
    `updated_at` would otherwise win every later merge against its `id`.
 7. An entry's unknown fields are kept only up to **64 KiB** (owner's decision). Size = bytes of
    the unknown members as one compact JSON object, **every number counted as 24 bytes** so that any
    implementation gets the same answer (`vault::unknown_fields_size`; exact rules in `FORMAT.md`).
-   Over the cap the entry is **skipped**, never imported with the fields dropped.
+   Measured on the entry as read (a repeated name counts once, with its last value), not on the
+   file's bytes; about 2,600 numbers fill the cap whatever their values. Over the cap the entry is
+   **skipped**, never imported with the fields dropped — so a later version's backup restored here
+   loses that whole account, not just its extra fields.
 
 An entry that fails 6 or 7 takes no part in the merge: it replaces nothing, restores nothing, is no
 one's duplicate, and is reported as skipped (position, sanitised name, fixed reason). The writer
-keeps its side: a vault with an entry over the cap — only a later version can have written one —
-is not exported, since this version's import would bring the backup back one account short.
+keeps its side: a vault with an entry over the cap or with a text over its limit — only a later
+version, or a vault from before the limits, can hold one — is not exported, since this version's
+import would bring the backup back one account short. (A long text can be found in
+`list_entries()` and shortened by an edit; then the vault exports. An over-limit secret cannot be
+edited — that account has to be removed.) Still unbounded: the vault's total size across imports.
 
 ## Mapping to other formats
 

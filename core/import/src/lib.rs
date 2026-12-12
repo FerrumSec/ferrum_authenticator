@@ -241,6 +241,17 @@ impl Reason {
 }
 
 /// Text written in this crate.
+/// `built`, unless one of the entry's text fields is longer than an entry
+/// may have (`vault::TextField`; `FORMAT.md` §3a) — then the reason the
+/// record is skipped for. Every importer's records go through this: a
+/// field is never cut to fit.
+pub(crate) fn within_text_limits(built: vault::Entry) -> Result<vault::Entry, Reason> {
+    match built.text_field_over_limit() {
+        None => Ok(built),
+        Some(field) => Err(Reason::from(field.too_long())),
+    }
+}
+
 impl From<&'static str> for Reason {
     fn from(text: &'static str) -> Self {
         Reason(text.to_string())
@@ -278,9 +289,15 @@ pub const MAX_NAME_IN_CONTEXT: usize = 80;
 ///   there and inside emoji — are kept, but only directly after a visible
 ///   character and never two in a row.
 /// - **Its own punctuation only.** The character the name is quoted with
-///   cannot appear in it: `"` and the characters that look like it (`“ ”
-///   „ ‟ ″ ‶ ❝ ❞ 〝 〞 〟 ＂`) become `'`. A name cannot close its own
-///   quotation and go on as if it were the rest of the row.
+///   cannot appear in it, and nor can anything Unicode calls a quotation
+///   mark: every character with the `Quotation_Mark` property (`" ' “ ”
+///   „ ‘ ’ « » ‹ › 「 」 ＂` …) becomes `'`, and so do the marks drawn like
+///   one — primes, free-standing accents and modifier letters, the Hebrew
+///   gershayim, the ditto mark — and a run of `'` is one `'`, so that two
+///   of them do not make a `"`. A name cannot close its own quotation and
+///   go on as if it were the rest of the row. (That second group is a
+///   list, and a list of look-alikes is never complete: what closes this
+///   for good is the shell showing the name and the reason separately.)
 /// - **Marks only on something.** A combining mark (categories `Mn`, `Mc`,
 ///   `Me` — accents, vowel signs, emoji variation selectors, the keycap) is
 ///   kept after a visible character, and at most four in a row; one at the
@@ -305,14 +322,41 @@ pub fn name_for_context(name: &str) -> Option<String> {
 
     const CATEGORIES: icu_properties::CodePointMapDataBorrowed<'static, Category> =
         icu_properties::CodePointMapData::<Category>::new();
+    const QUOTATION_MARKS: icu_properties::CodePointSetDataBorrowed<'static> =
+        icu_properties::CodePointSetData::new::<icu_properties::props::QuotationMark>();
+
+    // Becomes an apostrophe: every character Unicode itself calls a
+    // quotation mark (the `Quotation_Mark` property — `"`, `'`, the curly
+    // and low ones, the guillemets, the CJK corner brackets, the fullwidth
+    // ones), and the marks that are not quotation marks but are drawn as
+    // one or two short strokes at the top of the line: the primes, the
+    // free-standing accents and "modifier letters" (the whole block
+    // U+02B0–U+02FF, which has a double prime, a double apostrophe and a
+    // double acute among them), the Hebrew geresh and gershayim, the ditto
+    // mark. The first rule is Unicode's and complete; the second is this
+    // crate's list and is not — there is no property for "looks like a
+    // quotation mark", and no list of look-alikes ends. What ends it is
+    // the shell showing the name and the reason as two things.
+    let is_a_quotation_mark_or_drawn_like_one = |c: char| {
+        QUOTATION_MARKS.contains(c)
+            || matches!(
+                c,
+                '`' | '\u{b4}'
+                    | '\u{2b0}'..='\u{2ff}'
+                    | '\u{5f3}'
+                    | '\u{5f4}'
+                    | '\u{2032}'..='\u{2037}'
+                    | '\u{2057}'
+                    | '\u{275b}'..='\u{275e}'
+                    | '\u{3003}'
+            )
+    };
 
     let kind = |c: char| match c {
         '\u{200c}' | '\u{200d}' => Kind::Joiner,
         '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}' | '\u{2800}' => Kind::Gap,
         '\u{34f}' | '\u{17b4}' | '\u{17b5}' => Kind::Dropped,
-        '"' | '\u{201c}'..='\u{201f}' | '\u{2033}' | '\u{2036}' | '\u{275d}' | '\u{275e}' | '\u{301d}'..='\u{301f}' | '\u{ff02}' => {
-            Kind::Visible('\'')
-        }
+        c if is_a_quotation_mark_or_drawn_like_one(c) => Kind::Visible('\''),
         c if c.is_whitespace() => Kind::Gap,
         c => match CATEGORIES.get(c) {
             Category::Control | Category::SpaceSeparator | Category::LineSeparator | Category::ParagraphSeparator => {
@@ -358,6 +402,12 @@ pub fn name_for_context(name: &str) -> Option<String> {
                 }
                 _ => continue,
             },
+            // Two apostrophes side by side are a quotation mark again:
+            // of a run of them (as they now are), one is kept.
+            Kind::Visible('\'') if !gap && shown.ends_with('\'') => {
+                marks_on_last = Some(0);
+                continue;
+            }
             Kind::Visible(c) => {
                 marks_on_last = Some(0);
                 // One more character, and the space before it if there is
@@ -450,7 +500,7 @@ mod tests {
             "family 👨\u{200d}👩\u{200d}👧 👍🏽 1\u{fe0f}\u{20e3} ❤\u{fe0f} 🇩🇪",
             // The zero-width non-joiner Persian is written with.
             "می\u{200c}خواهم",
-            "« guillemets » ‹ and › ‘single’ quotes",
+            "it's (1) [two] {three} <four> — #5, 6% & 7/8 + 9 = 10; ¿qué? ¡sí!",
             "a",
         ] {
             assert_eq!(shown(name), name);
@@ -469,7 +519,20 @@ mod tests {
         assert_eq!(named("alice\") imported; entry 2 (\"bob"), " (\"alice') imported; entry 2 ('bob\")");
         assert_eq!(shown("Bob's \"work\" account"), "Bob's 'work' account");
 
-        for lookalike in ['"', '“', '”', '„', '‟', '″', '‶', '❝', '❞', '〝', '〞', '〟', '＂'] {
+        // Two apostrophes are a quotation mark again; of a run, one is kept.
+        assert_eq!(shown("GitHub'') was imported (''"), "GitHub') was imported ('");
+        assert_eq!(shown("a '' b ''' c \"\" d ’‘ e"), "a ' b ' c ' d ' e");
+        assert_eq!(shown("it's Bob's"), "it's Bob's");
+
+        // Everything Unicode calls a quotation mark (the first row), and
+        // the marks that are drawn like one without being one (the second:
+        // modifier letters and accents, primes, gershayim, the ditto mark).
+        #[rustfmt::skip]
+        let lookalikes = [
+            '"', '“', '”', '„', '‟', '«', '»', '‹', '›', '‘', '’', '‚', '「', '」', '『', '』', '〝', '〞', '〟', '＂', '＇', '⹂',
+            'ʺ', 'ˮ', '˝', 'ʹ', 'ʼ', 'ˈ', '`', '´', '′', '″', '‴', '‵', '‶', '‷', '⁗', '׳', '״', '〃', '❛', '❜', '❝', '❞',
+        ];
+        for lookalike in lookalikes {
             let name = format!("a{lookalike}) forged (\"b");
             assert_eq!(shown(&name), "a') forged ('b", "U+{:04X}", u32::from(lookalike));
         }

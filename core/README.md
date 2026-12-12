@@ -221,6 +221,15 @@ claims otherwise:
    and overwrites its own copy; the caller's array is the caller's. Beyond those: key and seed
    bytes pass through registers while they are being used, and nothing overwrites a register;
    and neither memory the OS has paged out nor a crash dump taken before the wipe is reachable.
+   **And one thing the cipher does not wipe:** XChaCha20 first derives a subkey for the one nonce
+   in hand (HChaCha20 of the key and the first 16 bytes of the nonce), and the `chacha20` crate
+   keeps it in a local variable it never overwrites. After every `crypto::seal` and `crypto::open`
+   returns, that 32-byte subkey is on the dead part of the calling thread's stack until something
+   else is written there — a lock does not reach it. It is not the key, and the key cannot be
+   recovered from it; with the nonce, which is in the file, it decrypts that one sealed payload —
+   after a save, the vault file now on disk. Found by review (2026-12-11) with a scan of the dead
+   stack; closing it needs a change in that crate, or a scrub of the stack below the call, which
+   Rust has no sound way to write.
 6. **Names, notes and unknown fields.** An entry's issuer, account and note, and anything in
    `Entry::ext` or `vault::Carried` (fields a later version stored that this one does not
    understand), are not treated as secrets and are freed as they are.

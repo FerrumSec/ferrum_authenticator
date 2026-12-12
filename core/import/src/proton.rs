@@ -89,6 +89,10 @@ pub struct ProtonBatch {
 }
 
 fn build_entry(entry_val: &JsonValue, unix_time: i64) -> Result<vault::Entry, Reason> {
+    build_entry_of_any_length(entry_val, unix_time).and_then(crate::within_text_limits)
+}
+
+fn build_entry_of_any_length(entry_val: &JsonValue, unix_time: i64) -> Result<vault::Entry, Reason> {
     let entry_obj = entry_val.as_object().ok_or("entry is not a JSON object")?;
     let content = entry_obj
         .get("content")

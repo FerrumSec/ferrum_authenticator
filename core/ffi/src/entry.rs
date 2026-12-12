@@ -319,7 +319,24 @@ pub fn parse_otpauth(uri: String) -> Result<FfiEntryDraft, FfiParseError> {
     // The link is a seed. The core's copy of it is wiped when this returns.
     let uri = crypto::SecretString::new(uri);
     let draft = uri::parse_otpauth(uri.expose())?;
+    // NOT IN THE DOC COMMENT ABOVE (frozen interface): a link whose issuer
+    // or account name is longer than an entry may have (`FORMAT.md` §3a —
+    // 255 characters each) is refused, with a fixed text. It is not cut.
+    text_within_limits(draft.issuer.as_deref(), &draft.account, draft.secret.expose())?;
     Ok(draft.into())
+}
+
+/// The length limits of `FORMAT.md` §3a on what a draft carries — its two
+/// names, and its secret (here as the bytes it decoded to: 640 of them are
+/// the 1,024 characters it may be stored as) — as the error both ways of
+/// making a draft report them with: the existing
+/// [`FfiParseError::Malformed`], holding one of three fixed texts
+/// (`vault::TextField::too_long`).
+fn text_within_limits(issuer: Option<&str>, account: &str, secret: &[u8]) -> Result<(), FfiParseError> {
+    match vault::draft_over_limit(issuer, account, secret) {
+        None => Ok(()),
+        Some(field) => Err(FfiParseError::Malformed(field.too_long().to_string())),
+    }
 }
 
 /// Validates hand-typed Add-by-hand fields (FR-AC-2) into the same kind of
@@ -364,9 +381,16 @@ pub fn validate_manual_entry(
     if account.trim().is_empty() {
         return Err(FfiParseError::MissingLabel);
     }
+    // NOT IN THE DOC COMMENT ABOVE (frozen interface): an issuer or an
+    // account name over 255 characters, or a secret of more than 640 bytes
+    // (1,024 Base32 characters), is refused — `FORMAT.md` §3a. The names
+    // first, before anything is done with the secret.
+    text_within_limits(issuer.as_deref(), &account, &[])?;
 
     let uri_text = build_manual_otpauth_uri(otp_type, secret_base32.expose(), algorithm, digits, period_secs, counter);
-    let mut draft: FfiEntryDraft = uri::parse_otpauth(uri_text.expose())?.into();
+    let parsed = uri::parse_otpauth(uri_text.expose())?;
+    text_within_limits(None, "", parsed.secret.expose())?;
+    let mut draft: FfiEntryDraft = parsed.into();
 
     // The names never went into `uri_text`; put the caller's own in place
     // of the placeholder label the parser read back.

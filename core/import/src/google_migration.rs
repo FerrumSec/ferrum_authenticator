@@ -146,6 +146,12 @@ fn decode_otp_parameters(buf: &[u8]) -> Result<RawOtpParameters, &'static str> {
 /// or an unrecognized digit count) — the caller counts `None` results as
 /// "unsupported", never a crash.
 fn try_into_entry(raw: &RawOtpParameters, unix_time: i64) -> Option<vault::Entry> {
+    // A name or an issuer longer than an entry may have (`FORMAT.md` §3a)
+    // makes the record one of those that cannot be used. It is not cut.
+    try_into_entry_of_any_length(raw, unix_time).filter(|entry| entry.text_field_over_limit().is_none())
+}
+
+fn try_into_entry_of_any_length(raw: &RawOtpParameters, unix_time: i64) -> Option<vault::Entry> {
     if raw.secret.expose().is_empty() {
         return None;
     }
@@ -496,6 +502,45 @@ mod tests {
         let (result, decoded) = parse_counting_records(&then_garbage);
         assert_eq!(result.unwrap_err(), GoogleMigrationError::InvalidProtobuf("unsupported wire type"));
         assert_eq!(decoded, 3);
+    }
+
+    #[test]
+    fn a_record_whose_name_is_over_the_limit_is_one_that_cannot_be_used() {
+        // A record like `account_record`'s, with a name of `characters`.
+        let record_named = |characters: usize| {
+            let name = "n".repeat(characters);
+            let mut record = vec![0x0a, 10];
+            record.extend_from_slice(&[0x61; 10]);
+            record.push(0x12);
+            // (A length of 128 or more is two bytes of varint.)
+            record.extend_from_slice(&[(name.len() as u8 & 0x7f) | 0x80, (name.len() >> 7) as u8]);
+            record.extend_from_slice(name.as_bytes());
+            record.extend_from_slice(&[0x20, 1, 0x28, 1, 0x30, 2]);
+            let mut field = vec![0x0a, (record.len() as u8 & 0x7f) | 0x80, (record.len() >> 7) as u8];
+            field.extend_from_slice(&record);
+            field
+        };
+        let payload: Vec<u8> = [record_named(255), record_named(256), account_record(1)].concat();
+        let (batch, _) = parse_counting_records(&payload);
+        let batch = batch.unwrap();
+        assert_eq!((batch.total, batch.entries.len(), batch.unsupported), (3, 2, 1));
+        assert_eq!(batch.entries[0].account.len(), 255, "not cut, and not refused at the limit");
+        assert_eq!(batch.entries[1].account, "a1");
+
+        // And a secret: 640 bytes come in (as 1,024 characters), 641 do
+        // not.
+        let record_with_secret_of = |bytes: usize| {
+            let mut record = vec![0x0a, (bytes as u8 & 0x7f) | 0x80, (bytes >> 7) as u8];
+            record.extend_from_slice(&vec![0x61; bytes]);
+            record.extend_from_slice(&[0x12, 1, b's', 0x20, 1, 0x28, 1, 0x30, 2]);
+            let mut field = vec![0x0a, (record.len() as u8 & 0x7f) | 0x80, (record.len() >> 7) as u8];
+            field.extend_from_slice(&record);
+            field
+        };
+        let payload: Vec<u8> = [record_with_secret_of(640), record_with_secret_of(641)].concat();
+        let batch = parse_counting_records(&payload).0.unwrap();
+        assert_eq!((batch.total, batch.entries.len(), batch.unsupported), (2, 1, 1));
+        assert_eq!(batch.entries[0].secret.expose().len(), 1_024);
     }
 
     // ---- The seeds a migration link carries are held in the wiping types

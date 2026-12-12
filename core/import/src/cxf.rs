@@ -88,6 +88,10 @@ struct CxfItem {
 }
 
 fn build_totp_entry(cred: &JsonValue, item_title: &str, unix_time: i64) -> Result<vault::Entry, Reason> {
+    build_totp_entry_of_any_length(cred, item_title, unix_time).and_then(crate::within_text_limits)
+}
+
+fn build_totp_entry_of_any_length(cred: &JsonValue, item_title: &str, unix_time: i64) -> Result<vault::Entry, Reason> {
     let obj = cred.as_object().ok_or("credential is not a JSON object")?;
 
     let secret_text = obj

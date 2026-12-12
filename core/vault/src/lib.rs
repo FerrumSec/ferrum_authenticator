@@ -139,6 +139,111 @@ pub const IMPORT_KDF_PARAMS_REFUSED: &str =
 /// longer and the vault impossible to export.
 pub const MAX_IMPORT_ENTRY_UNKNOWN_BYTES: usize = 64 * 1024;
 
+/// The most characters an entry's `issuer` may have (owner's decision,
+/// 2026-12-11; `FORMAT.md` §3a). See [`TextField`] for what a character is.
+pub const MAX_ISSUER_CHARS: usize = 255;
+
+/// The most characters an entry's `account` may have.
+pub const MAX_ACCOUNT_CHARS: usize = 255;
+
+/// The most characters an entry's `note` may have.
+pub const MAX_NOTE_CHARS: usize = 4_096;
+
+/// The most characters an entry's `secret` may have, as it is stored
+/// (owner's decision, 2026-12-11; `FORMAT.md` §3a): 1,024 — which is the
+/// canonical Base32 spelling of exactly [`MAX_SECRET_BYTES`] bytes.
+pub const MAX_SECRET_CHARS: usize = 1_024;
+
+/// The longest secret, decoded, that fits in [`MAX_SECRET_CHARS`]: 640
+/// bytes (1,024 characters of 5 bits each). The limit as it applies to a
+/// secret that is in hand as bytes and will be stored in its canonical
+/// spelling — from a link, a typed entry, a migration code.
+pub const MAX_SECRET_BYTES: usize = 640;
+
+/// One of the four fields of an entry that hold text and have a length
+/// limit (`FORMAT.md` §3a): `issuer` and `account` 255 characters, `note`
+/// 4,096, `secret` 1,024.
+///
+/// **A character is one Unicode scalar value of the text as it is
+/// stored** — what Rust's `str::chars` counts. Nothing is normalised or
+/// trimmed first, and it is not bytes, UTF-16 units or what a person would
+/// call a letter: `é` written as one code point is 1 and written as `e`
+/// with a combining accent is 2; an emoji made of several joined code
+/// points counts each of them.
+///
+/// The limits hold wherever an entry is made or changed — a link, a typed
+/// entry, an edit, every import — and nowhere is a longer text shortened to
+/// fit: it is refused, or the entry it is in is skipped. They are not
+/// applied when the on-device vault is opened or saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextField {
+    Issuer,
+    Account,
+    Note,
+    /// The secret's Base32 text, as stored — spaces, lower case and
+    /// padding included, if it was stored with any.
+    Secret,
+}
+
+impl TextField {
+    /// The most characters this field may have.
+    pub const fn limit(self) -> usize {
+        match self {
+            TextField::Issuer => MAX_ISSUER_CHARS,
+            TextField::Account => MAX_ACCOUNT_CHARS,
+            TextField::Note => MAX_NOTE_CHARS,
+            TextField::Secret => MAX_SECRET_CHARS,
+        }
+    }
+
+    /// The one message for a value of this field over its limit. Fixed
+    /// text: nothing of the value is in it.
+    pub const fn too_long(self) -> &'static str {
+        match self {
+            TextField::Issuer => "the issuer is longer than 255 characters",
+            TextField::Account => "the account name is longer than 255 characters",
+            TextField::Note => "the note is longer than 4,096 characters",
+            TextField::Secret => "the secret is longer than 1,024 Base32 characters (640 bytes)",
+        }
+    }
+
+    /// Whether `text` has more characters than this field may.
+    pub fn is_too_long(self, text: &str) -> bool {
+        // A scalar value is at least one byte, so a text of no more bytes
+        // than the limit is within it without being counted; and counting
+        // stops one past the limit, however long the text is.
+        text.len() > self.limit() && text.chars().nth(self.limit()).is_some()
+    }
+}
+
+/// Which of an entry's three text fields, if any, is over its limit — the
+/// first of issuer, account, note.
+pub fn text_field_over_limit(issuer: Option<&str>, account: &str, note: Option<&str>) -> Option<TextField> {
+    [(TextField::Issuer, issuer), (TextField::Account, Some(account)), (TextField::Note, note)]
+        .into_iter()
+        .find(|(field, text)| text.is_some_and(|text| field.is_too_long(text)))
+        .map(|(field, _)| field)
+}
+
+/// The limits as they apply to an entry that is not built yet: its names as
+/// they will be stored, and its secret as the bytes it decodes to (it will
+/// be stored in its canonical spelling, of which [`MAX_SECRET_BYTES`] bytes
+/// are exactly [`MAX_SECRET_CHARS`] characters). The first of issuer,
+/// account, secret that is over its limit.
+pub fn draft_over_limit(issuer: Option<&str>, account: &str, secret: &[u8]) -> Option<TextField> {
+    text_field_over_limit(issuer, account, None)
+        .or_else(|| (secret.len() > MAX_SECRET_BYTES).then_some(TextField::Secret))
+}
+
+/// The one message for an export refused because one of its accounts has a
+/// text field over its limit ([`TextField`]). Nothing this version does can
+/// make one; a vault written before the limits existed, or by a later
+/// version with higher ones, can hold it.
+pub const EXPORT_ENTRY_TEXT_TOO_LONG: &str =
+    "an account in the vault has an issuer or a name longer than 255 characters, a note longer than 4,096 \
+     or a secret longer than 1,024, which a backup file may not hold; shorten it (or, for a secret, remove \
+     the account) and export again";
+
 /// What every number counts as in [`unknown_fields_size`]: the longest text
 /// this implementation ever writes for one (`-2.2250738585072014e-308`).
 pub const UNKNOWN_FIELD_NUMBER_SIZE: usize = 24;
@@ -397,6 +502,31 @@ pub struct Entry {
     /// key named in [`RESERVED_ENTRY_FIELDS`], which is never written.
     #[serde(flatten)]
     pub ext: BTreeMap<String, JsonValue>,
+}
+
+impl Entry {
+    /// Whether this entry and `other` are the same code generator: the
+    /// same `type`, `secret` (as stored), `algorithm`, `digits`, `period`
+    /// and `counter`. Two entries that differ in any of these show
+    /// different codes, now or at the next step, and neither can stand in
+    /// for the other; two that differ only in what they are called, or in
+    /// anything else, cannot be told apart by the codes they show.
+    pub fn shows_the_same_codes_as(&self, other: &Entry) -> bool {
+        self.entry_type == other.entry_type
+            && self.secret == other.secret
+            && self.algorithm == other.algorithm
+            && self.digits == other.digits
+            && self.period == other.period
+            && self.counter == other.counter
+    }
+
+    /// Which of this entry's text fields, if any, is longer than an entry
+    /// may have ([`TextField`]) — the first of issuer, account, note,
+    /// secret.
+    pub fn text_field_over_limit(&self) -> Option<TextField> {
+        text_field_over_limit(self.issuer.as_deref(), &self.account, self.note.as_deref())
+            .or_else(|| TextField::Secret.is_too_long(self.secret.expose()).then_some(TextField::Secret))
+    }
 }
 
 /// How [`Entry::secret`] is written and read: as the JSON string it has
@@ -970,7 +1100,12 @@ impl VaultContents {
     ///   that account, and a backup that silently lacks an account is worse
     ///   than no backup. Nothing this version does can put that much on an
     ///   entry — an import refuses it — so this is a vault last saved by a
-    ///   later version, which is the one to export it.
+    ///   later version, which is the one to export it;
+    /// - an entry with an issuer, a name or a note over its limit
+    ///   ([`TextField`]; [`EXPORT_ENTRY_TEXT_TOO_LONG`]) — for the same
+    ///   reason: an import would skip it. Only a vault from before the
+    ///   limits, or from a later version, can hold one, and the entry can
+    ///   be found (it is in the list) and shortened.
     ///
     /// Derives nothing and allocates nothing, so that it can be asked
     /// before a key is derived.
@@ -980,6 +1115,9 @@ impl VaultContents {
         }
         if self.entries.iter().any(|entry| unknown_fields_size(&entry.ext) > MAX_IMPORT_ENTRY_UNKNOWN_BYTES) {
             return Err(VaultError::Malformed(EXPORT_ENTRY_UNKNOWN_FIELDS_TOO_LARGE.to_string()));
+        }
+        if self.entries.iter().any(|entry| entry.text_field_over_limit().is_some()) {
+            return Err(VaultError::Malformed(EXPORT_ENTRY_TEXT_TOO_LONG.to_string()));
         }
         Ok(())
     }
@@ -1000,59 +1138,74 @@ impl VaultContents {
 
     /// Makes every id in the vault mean one thing (`FORMAT.md` §3b). A
     /// file this version wrote never needs it; one that holds the same id
-    /// twice — live twice, deleted twice, or live *and* deleted — is a
+    /// more than once — on live entries, on tombstones, or on both — is a
     /// contradiction that every later operation by id would otherwise carry
-    /// on: deleting such an entry used to leave two tombstones for it, and
-    /// restoring it left one of them beside the live entry.
+    /// on.
     ///
-    /// Settled without losing an account:
+    /// Settled so that nothing that could show a code is lost, and no
+    /// other entry's deletion is forgotten:
     ///
-    /// - **the same id live twice, with the same secret**: one account,
-    ///   saved twice. The copy with the later `updated_at` is kept (the
-    ///   first, if they are equal), where the first one was.
-    /// - **the same id live twice, with different secrets**: two accounts.
-    ///   Both stay; the later one in the file gets another id — the lowest
-    ///   `k ≥ 1` for which the id with `k` XORed into its last four bytes
-    ///   is not an id already live in this vault — so that nothing is
-    ///   random and opening the same file twice gives the same vault.
-    /// - **an id both live and deleted**: it is live. The tombstone goes.
-    /// - **an id deleted twice**: one tombstone, with the later
+    /// - **two live entries under one id that show the same codes**
+    ///   ([`Entry::shows_the_same_codes_as`]) are one account, saved twice.
+    ///   The copy with the later `updated_at` is kept (the earlier in the
+    ///   file, if they are equal), where the earlier one was. Each entry
+    ///   is compared with *every* entry that came under that id before it,
+    ///   not only the first;
+    /// - **a live entry under an id that is in use, showing other codes
+    ///   than every entry before it under that id**, is another account.
+    ///   It stays, under another id: the first of `id ⊕ 1`, `id ⊕ 2`, …
+    ///   that is not the id of *any* element of the payload — live or
+    ///   deleted, before it or after it — and has not been given to
+    ///   another entry here. So it can never be taken for an entry that
+    ///   really has that id, and never meets that entry's tombstone;
+    /// - **an id both live and deleted** is live, and the tombstone goes;
+    /// - **an id deleted twice** is one tombstone, with the later
     ///   `deleted_at`, where the first one was.
     fn settle_ids(&mut self) {
-        let mut position_of: HashMap<Uuid, usize> = HashMap::with_capacity(self.entries.len());
+        // Every id the payload uses, on a live entry or a tombstone,
+        // anywhere in it: an entry that has to be given another id is never
+        // given one of these, nor one already given out here.
+        let mut taken: HashSet<Uuid> =
+            self.entries.iter().map(|e| e.id).chain(self.tombstones.iter().map(|t| t.id)).collect();
+        // For each id as the file gave it: where the entries that came
+        // under it now are (the first of them still has that id).
+        let mut came_under: HashMap<Uuid, Vec<usize>> = HashMap::with_capacity(self.entries.len());
         let mut settled: Vec<Entry> = Vec::with_capacity(self.entries.len());
         for mut entry in std::mem::take(&mut self.entries) {
-            match position_of.get(&entry.id).copied() {
-                None => {
-                    position_of.insert(entry.id, settled.len());
-                    settled.push(entry);
+            let others = came_under.entry(entry.id).or_default();
+            if let Some(&same) = others.iter().find(|&&at| settled[at].shows_the_same_codes_as(&entry)) {
+                // The same account, saved again: the later copy, where —
+                // and under the id — the earlier one was.
+                if entry.updated_at > settled[same].updated_at {
+                    entry.id = settled[same].id;
+                    settled[same] = entry;
                 }
-                Some(first) if settled[first].secret == entry.secret => {
-                    if entry.updated_at > settled[first].updated_at {
-                        settled[first] = entry;
-                    }
-                }
-                Some(_) => {
-                    let taken = entry.id.as_u128();
-                    let free = (1u32..)
-                        .map(|k| Uuid::from_u128(taken ^ u128::from(k)))
-                        .find(|candidate| !position_of.contains_key(candidate));
-                    // Four thousand million candidates and at most as many
-                    // entries as fit in memory: there is always a free one.
-                    if let Some(id) = free {
-                        entry.id = id;
-                    }
-                    position_of.insert(entry.id, settled.len());
-                    settled.push(entry);
+                continue;
+            }
+            if !others.is_empty() {
+                // Another account under an id that is in use: it stays, as
+                // itself, under an id nothing in this file has.
+                let given = entry.id.as_u128();
+                let free = (1u32..).map(|k| Uuid::from_u128(given ^ u128::from(k))).find(|id| !taken.contains(id));
+                // Four thousand million candidates and at most as many
+                // entries as fit in memory: there is always a free one.
+                if let Some(id) = free {
+                    entry.id = id;
+                    taken.insert(id);
                 }
             }
+            others.push(settled.len());
+            settled.push(entry);
         }
         self.entries = settled;
 
         let mut tombstone_of: HashMap<Uuid, usize> = HashMap::with_capacity(self.tombstones.len());
         let mut kept: Vec<Tombstone> = Vec::with_capacity(self.tombstones.len());
         for tombstone in std::mem::take(&mut self.tombstones) {
-            if position_of.contains_key(&tombstone.id) {
+            // An id that came on a live entry is live: the first entry
+            // that came under it still has it. (An id *given* to an entry
+            // above is never a tombstone's — see `taken`.)
+            if came_under.contains_key(&tombstone.id) {
                 continue;
             }
             match tombstone_of.get(&tombstone.id).copied() {
@@ -3477,8 +3630,11 @@ mod tests {
         );
     }
 
-    /// A vault whose one entry has a note of `note_len` ASCII characters:
-    /// each extra character is one more byte of payload.
+    /// A vault of one entry, carrying `note_len` ASCII characters of
+    /// padding in a payload-level field — which an export writes, and which
+    /// has no limit of its own: each extra character is one more byte of
+    /// payload. (The padding used to be the entry's note; a note now has a
+    /// limit, 4,096 characters.)
     fn vault_with_a_note_of(note_len: usize) -> VaultContents {
         let mut e = entry(
             Uuid::parse_str("44444444-4444-4444-4444-444444444444").unwrap(),
@@ -3487,8 +3643,11 @@ mod tests {
             "JBSWY3DPEHPK3PXP",
             100,
         );
-        e.note = Some("n".repeat(note_len));
-        VaultContents::with_entries(Uuid::parse_str("55555555-5555-5555-5555-555555555555").unwrap(), vec![e])
+        e.note = Some("a note".to_string());
+        let mut contents =
+            VaultContents::with_entries(Uuid::parse_str("55555555-5555-5555-5555-555555555555").unwrap(), vec![e]);
+        contents.carried.payload_fields.insert("padding".to_string(), JsonValue::String("n".repeat(note_len)));
+        contents
     }
 
     #[test]
@@ -3514,8 +3673,9 @@ mod tests {
             expected
         });
 
-        // Three more bytes of note are four more bytes of file: over.
-        let next_size_up = vault_with_a_note_of(at_the_limit.entries[0].note.as_ref().unwrap().len() + 3);
+        // Three more bytes of padding are four more bytes of file: over.
+        let padding = at_the_limit.carried.payload_fields["padding"].as_str().unwrap().len();
+        let next_size_up = vault_with_a_note_of(padding + 3);
         assert_eq!(
             seal_export(&next_size_up, PASSPHRASE, FAST),
             Err(VaultError::Malformed(EXPORT_TOO_LARGE.to_string()))
@@ -5051,5 +5211,351 @@ mod tests {
         // Doing it again changes nothing.
         contents.wipe_secrets();
         assert!(contents.entries.iter().all(|e| e.secret.expose().is_empty()));
+    }
+
+    // ======================================================================
+    // After the second pass of the third review (2026-12-11): text limits;
+    // repeated ids, again
+    // ======================================================================
+
+    #[test]
+    fn a_text_field_is_measured_in_unicode_scalar_values_and_each_field_has_its_limit() {
+        assert_eq!((MAX_ISSUER_CHARS, MAX_ACCOUNT_CHARS, MAX_NOTE_CHARS), (255, 255, 4_096));
+        for (field, limit) in [(TextField::Issuer, 255), (TextField::Account, 255), (TextField::Note, 4_096)] {
+            assert_eq!(field.limit(), limit);
+            assert!(!field.is_too_long(""));
+            // A character is a scalar value, whether it is one byte of
+            // UTF-8, two, three or four: exactly the limit of each is in,
+            // one more is out.
+            for character in ["a", "é", "東", "👍", "\u{0}", "\n"] {
+                assert!(!field.is_too_long(&character.repeat(limit)), "{limit} of {character:?}");
+                assert!(field.is_too_long(&character.repeat(limit + 1)), "{} of {character:?}", limit + 1);
+            }
+            // Not what a person calls a letter: `e` with a combining accent
+            // is two, and nothing is normalised first.
+            let decomposed = "e\u{301}";
+            assert!(!field.is_too_long(&decomposed.repeat(limit / 2)));
+            assert!(field.is_too_long(&decomposed.repeat(limit / 2 + 1)));
+            // Not trimmed either: spaces count.
+            assert!(field.is_too_long(&" ".repeat(limit + 1)));
+        }
+        assert_eq!(TextField::Issuer.too_long(), "the issuer is longer than 255 characters");
+        assert_eq!(TextField::Account.too_long(), "the account name is longer than 255 characters");
+        assert_eq!(TextField::Note.too_long(), "the note is longer than 4,096 characters");
+
+        // The first field over its limit is the one named; a note may be
+        // longer than a name may.
+        let long = "x".repeat(5_000);
+        assert_eq!(text_field_over_limit(Some(&long), &long, Some(&long)), Some(TextField::Issuer));
+        assert_eq!(text_field_over_limit(None, &long, Some(&long)), Some(TextField::Account));
+        assert_eq!(text_field_over_limit(Some("i"), "a", Some(&long)), Some(TextField::Note));
+        assert_eq!(text_field_over_limit(Some("i"), "a", Some(&long[..4_096])), None);
+        assert_eq!(text_field_over_limit(None, &long[..256], None), Some(TextField::Account));
+        assert_eq!(text_field_over_limit(None, "", None), None);
+
+        let mut entry = fully_populated_entry();
+        assert_eq!(entry.text_field_over_limit(), None);
+        entry.note = Some(long);
+        assert_eq!(entry.text_field_over_limit(), Some(TextField::Note));
+    }
+
+    #[test]
+    fn a_vault_with_a_text_field_over_its_limit_opens_and_saves_as_it_is_and_is_not_exported() {
+        type Change = (&'static str, Box<dyn Fn(&mut Entry, usize)>);
+        let fields: Vec<Change> = vec![
+            ("issuer", Box::new(|e, over| e.issuer = Some("i".repeat(255 + over)))),
+            ("account", Box::new(|e, over| e.account = "a".repeat(255 + over))),
+            ("note", Box::new(|e, over| e.note = Some("n".repeat(4_096 + over)))),
+            ("secret", Box::new(|e, over| e.secret = "A".repeat(1_024 + over).into())),
+        ];
+        let refused: Result<(), VaultError> = Err(VaultError::Malformed(EXPORT_ENTRY_TEXT_TOO_LONG.to_string()));
+        for (field, set) in fields {
+            let vault_with = |over: usize| {
+                let mut contents = VaultContents::with_entries(Uuid::new_v4(), many_entries(3));
+                set(&mut contents.entries[1], over);
+                contents
+            };
+            // One character over. The on-device vault is not second-guessed:
+            // it seals and opens exactly as it is…
+            let over = vault_with(1);
+            let key = crypto::VaultKey::generate();
+            assert_eq!(open_vault(&seal_vault(&over, &key).unwrap(), &key).unwrap(), over, "{field}");
+            // …and is not exported: this version's own import would bring
+            // the backup back without that account.
+            assert_eq!(over.check_exportable(), refused, "{field}");
+            assert_eq!(
+                ExportKey::derive_with(PASSPHRASE, FAST).unwrap().seal(&over),
+                Err(VaultError::Malformed(EXPORT_ENTRY_TEXT_TOO_LONG.to_string())),
+                "{field}"
+            );
+
+            // At the limit it is exported, and comes back whole.
+            let at = vault_with(0);
+            assert_eq!(at.check_exportable(), Ok(()), "{field}");
+            let export = seal_export(&at, PASSPHRASE, FAST).unwrap();
+            assert_eq!(open_vault_with_passphrase(&export, PASSPHRASE).unwrap().entries, at.entries, "{field}");
+        }
+    }
+
+    #[test]
+    fn two_entries_show_the_same_codes_only_if_nothing_a_code_depends_on_differs() {
+        let base = fully_populated_entry();
+        assert!(base.shows_the_same_codes_as(&base.clone()));
+
+        // What a code does not depend on.
+        let mut renamed = base.clone();
+        renamed.id = Uuid::new_v4();
+        renamed.issuer = None;
+        renamed.account = "another name".to_string();
+        renamed.note = None;
+        renamed.favorite = !renamed.favorite;
+        renamed.sort += 1;
+        renamed.created_at += 1;
+        renamed.updated_at += 1;
+        renamed.ext.insert("later".to_string(), serde_json::json!(1));
+        assert!(base.shows_the_same_codes_as(&renamed));
+
+        // What it does: each of these is another generator.
+        type Change = (&'static str, Box<dyn Fn(&mut Entry)>);
+        let changes: Vec<Change> = vec![
+            ("secret", Box::new(|e| e.secret = "KRSXG5CTMVRXEZLU".into())),
+            ("algorithm", Box::new(|e| e.algorithm = if e.algorithm == Algorithm::Sha1 { Algorithm::Sha256 } else { Algorithm::Sha1 })),
+            ("digits", Box::new(|e| e.digits = if e.digits == 6 { 8 } else { 6 })),
+            ("period", Box::new(|e| e.period = Some(e.period.unwrap_or(30) + 30))),
+            ("counter", Box::new(|e| e.counter = Some(e.counter.unwrap_or(0) + 1))),
+            ("type", Box::new(|e| e.entry_type = if e.entry_type == EntryType::Totp { EntryType::Hotp } else { EntryType::Totp })),
+        ];
+        for (what, change) in changes {
+            let mut other = base.clone();
+            change(&mut other);
+            assert!(!base.shows_the_same_codes_as(&other), "{what}");
+            assert!(!other.shows_the_same_codes_as(&base), "{what}");
+        }
+    }
+
+    #[test]
+    fn settling_repeated_ids_loses_nothing_that_shows_a_code_and_forgets_no_other_entrys_deletion() {
+        let key = crypto::VaultKey::generate();
+        let x = Uuid::parse_str("aaaaaaaa-0000-4000-8000-0000000000f0").unwrap();
+        let near = |k: u128| Uuid::from_u128(x.as_u128() ^ k);
+        let live = |id: Uuid, account: &str, secret: &str, updated_at: i64| {
+            let mut element = live_json(id, account, secret);
+            element["updated_at"] = serde_json::json!(updated_at);
+            element
+        };
+        let deleted = |id: Uuid, deleted_at: i64| serde_json::json!({ "id": id, "deleted_at": deleted_at });
+        let open = |elements: Vec<serde_json::Value>| {
+            let opened = open_vault(&seal_raw(&payload_of(elements), &key), &key).unwrap();
+            // Settled: every id is on one live entry or one tombstone.
+            let mut ids: Vec<Uuid> = opened.entries.iter().map(|e| e.id).chain(opened.tombstones.iter().map(|t| t.id)).collect();
+            let all = ids.len();
+            ids.sort();
+            ids.dedup();
+            assert_eq!(ids.len(), all, "an id still means two things");
+            // And it stays as it is: saved and opened again, the same vault.
+            assert_eq!(open_vault(&seal_vault(&opened, &key).unwrap(), &key).unwrap(), opened);
+            opened
+        };
+        let shown = |opened: &VaultContents| -> Vec<(Uuid, String)> {
+            opened.entries.iter().map(|e| (e.id, e.account.clone())).collect()
+        };
+        const S1: &str = "JBSWY3DPEHPK3PXP";
+        const S2: &str = "KRSXG5CTMVRXEZLU";
+
+        // One id three times, with secrets s1, s2, s2. The two with s2 are
+        // one account saved twice — each is compared with every entry that
+        // came under the id before it, not only the first — and the later
+        // copy is kept, under the id the earlier one was given.
+        let opened = open(vec![live(x, "A", S1, 1), live(x, "B", S2, 1), live(x, "C", S2, 2)]);
+        assert_eq!(shown(&opened), vec![(x, "A".to_string()), (near(1), "C".to_string())]);
+        // …and the earlier copy, when it is the later-changed one.
+        let opened = open(vec![live(x, "A", S1, 1), live(x, "B", S2, 5), live(x, "C", S2, 2)]);
+        assert_eq!(shown(&opened), vec![(x, "A".to_string()), (near(1), "B".to_string())]);
+
+        // The same id and the same secret, but another digit count (and,
+        // each in turn, another algorithm, period, type): two generators of
+        // different codes. Neither is dropped.
+        for (what, change) in [
+            ("digits", serde_json::json!({ "digits": 8 })),
+            ("algorithm", serde_json::json!({ "algorithm": "SHA256" })),
+            ("period", serde_json::json!({ "period": 60 })),
+            ("type", serde_json::json!({ "type": "hotp", "counter": 0 })),
+        ] {
+            let mut other = live(x, "other", S1, 5);
+            for (name, value) in change.as_object().unwrap() {
+                other[name] = value.clone();
+            }
+            let opened = open(vec![live(x, "six", S1, 1), other]);
+            assert_eq!(shown(&opened), vec![(x, "six".to_string()), (near(1), "other".to_string())], "{what}");
+        }
+        // Differing only in what they are called, they are one account: the
+        // later-changed copy.
+        let opened = open(vec![live(x, "old name", S1, 1), live(x, "new name", S1, 5)]);
+        assert_eq!(shown(&opened), vec![(x, "new name".to_string())]);
+
+        // An entry that has to be given another id is given one that
+        // nothing in the file has — including an entry that comes *after*
+        // it. `x ⊕ 1` really is another entry's id here: the two are not
+        // merged (they even have the same secret), and each keeps what is
+        // its own.
+        let opened = open(vec![live(x, "A", S1, 1), live(x, "B", S2, 1), live(near(1), "N", S2, 9)]);
+        assert_eq!(shown(&opened), vec![(x, "A".to_string()), (near(2), "B".to_string()), (near(1), "N".to_string())]);
+
+        // …and including a *deleted* entry. `x ⊕ 1` was deleted: its marker
+        // stays, and the entry that needed a new id did not take that one —
+        // which would have made a deleted entry live, and lost the record
+        // of its deletion.
+        let opened = open(vec![live(x, "A", S1, 1), live(x, "B", S2, 1), deleted(near(1), 1_800_000_000)]);
+        assert_eq!(shown(&opened), vec![(x, "A".to_string()), (near(2), "B".to_string())]);
+        assert_eq!(opened.tombstones, vec![Tombstone { id: near(1), deleted_at: 1_800_000_000 }]);
+
+        // Two entries re-identified from one id get different ids, and
+        // neither takes one given to the other.
+        let opened = open(vec![live(x, "A", S1, 1), live(x, "B", S2, 1), live(x, "C", "MZXW6YTBOI", 1)]);
+        assert_eq!(shown(&opened), vec![(x, "A".to_string()), (near(1), "B".to_string()), (near(2), "C".to_string())]);
+
+        // An id both live and deleted is live; one deleted twice is one
+        // marker with the later time.
+        let opened = open(vec![live(x, "a", S1, 1), deleted(x, 1_800_000_000)]);
+        assert_eq!((shown(&opened), opened.tombstones.len()), (vec![(x, "a".to_string())], 0));
+        let opened = open(vec![live(near(1), "other", S1, 1), deleted(x, 1_800_000_000), deleted(x, 1_800_000_500)]);
+        assert_eq!(opened.tombstones, vec![Tombstone { id: x, deleted_at: 1_800_000_500 }]);
+    }
+
+    #[test]
+    fn the_size_of_unknown_fields_is_of_the_entry_as_read_and_a_number_costs_twenty_four_bytes_of_it() {
+        // The two statements `FORMAT.md` §6 rule 7 makes about the size.
+        //
+        // A number is 24 bytes however it is written — 25 with its comma:
+        // 2,621 of them under a one-letter name are within the cap, and
+        // 2,622 zeros, five kilobytes as written, are over it.
+        let numbers = |count: usize| -> BTreeMap<String, JsonValue> {
+            [("n".to_string(), JsonValue::Array(vec![serde_json::json!(0); count]))].into()
+        };
+        assert_eq!(unknown_fields_size(&numbers(2_621)), 65_532);
+        assert_eq!(unknown_fields_size(&numbers(2_622)), 65_557);
+        assert_eq!(serde_json::to_string(&numbers(2_622)).unwrap().len(), 5_251);
+        assert!(unknown_fields_size(&numbers(2_622)) > MAX_IMPORT_ENTRY_UNKNOWN_BYTES);
+
+        // A name given more than once counts once, with the last value —
+        // which is all that is kept. And `deleted_at: null` on a live entry
+        // is not an unknown field.
+        let key = crypto::VaultKey::generate();
+        let entry = format!(
+            r#"{{"id":"3c0f0f6e-2f0b-4a4e-9a55-0d6f3c1f8a10","type":"totp","account":"a","secret":"JBSWY3DPEHPK3PXP","created_at":1,"updated_at":1,"deleted_at":null,"pad":"{first}","pad":"{second}","pad":"{last}"}}"#,
+            first = "x".repeat(60_000),
+            second = "y".repeat(60_000),
+            last = "z".repeat(1_000),
+        );
+        let payload = format!(r#"{{"schema":1,"entries":[{entry}]}}"#);
+        let opened = open_vault(&seal_raw_bytes(payload.as_bytes(), &key, Vec::new(), &[]), &key).unwrap();
+        let unknown = &opened.entries[0].ext;
+        assert_eq!(unknown.keys().collect::<Vec<_>>(), vec!["pad"]);
+        assert_eq!(unknown["pad"], JsonValue::String("z".repeat(1_000)));
+        assert_eq!(unknown_fields_size(unknown), 1_010);
+    }
+
+    #[test]
+    fn a_secret_is_at_most_1024_characters_as_it_is_stored_which_is_640_bytes() {
+        assert_eq!((MAX_SECRET_CHARS, MAX_SECRET_BYTES), (1_024, 640));
+        // Five bits a character: the two numbers are one limit.
+        assert_eq!(MAX_SECRET_CHARS * 5, MAX_SECRET_BYTES * 8);
+        assert_eq!(TextField::Secret.limit(), 1_024);
+        assert_eq!(TextField::Secret.too_long(), "the secret is longer than 1,024 Base32 characters (640 bytes)");
+
+        let mut entry = fully_populated_entry();
+        let mut with_secret = |secret: String| {
+            entry.secret = secret.into();
+            entry.text_field_over_limit()
+        };
+        assert_eq!(with_secret("A".repeat(1_024)), None);
+        assert_eq!(with_secret("A".repeat(1_025)), Some(TextField::Secret));
+        assert_eq!(with_secret("A".repeat(6_000_000)), Some(TextField::Secret));
+        // As it is stored: what is counted is the text, whatever is in it —
+        // a space, lower case and padding are characters like any other.
+        assert_eq!(with_secret(format!("{} {}", "a".repeat(512), "a".repeat(511))), None);
+        assert_eq!(with_secret(format!("{} ", "A".repeat(1_024))), Some(TextField::Secret));
+        assert_eq!(with_secret(format!("{}======", "A".repeat(1_019))), Some(TextField::Secret));
+        // The secret is looked at after the three texts.
+        entry.note = Some("n".repeat(5_000));
+        assert_eq!(entry.text_field_over_limit(), Some(TextField::Note));
+
+        // For an entry not built yet, whose secret is in hand as bytes and
+        // will be stored in its canonical spelling: 640 bytes are 1,024
+        // characters, and 641 are 1,026.
+        assert_eq!(draft_over_limit(None, "a", &[0u8; 640]), None);
+        assert_eq!(draft_over_limit(None, "a", &[0u8; 641]), Some(TextField::Secret));
+        assert_eq!(draft_over_limit(None, "a", &[]), None);
+        assert_eq!(draft_over_limit(Some(&"i".repeat(256)), "a", &[0u8; 641]), Some(TextField::Issuer));
+        assert_eq!(draft_over_limit(None, &"a".repeat(256), &[0u8; 641]), Some(TextField::Account));
+    }
+
+    #[test]
+    fn the_largest_entry_an_import_takes_is_under_a_hundred_thousand_bytes() {
+        // Every bounded thing at its bound, each character one that costs
+        // the most bytes in a file: a control character is written
+        // `\u000b`, six bytes. (For the secret that is a whitespace
+        // character, which Base32 text may have between its letters.)
+        let costly = "\u{b}";
+        let mut entry = fully_populated_entry();
+        entry.entry_type = EntryType::Hotp;
+        entry.algorithm = Algorithm::Sha512;
+        entry.issuer = Some(costly.repeat(MAX_ISSUER_CHARS));
+        entry.account = costly.repeat(MAX_ACCOUNT_CHARS);
+        entry.note = Some(costly.repeat(MAX_NOTE_CHARS));
+        entry.secret = format!("{}MY", costly.repeat(MAX_SECRET_CHARS - 2)).into();
+        entry.digits = 8;
+        entry.period = Some(u64::MAX);
+        entry.counter = Some(u64::MAX);
+        entry.favorite = false;
+        entry.sort = i64::MIN;
+        entry.created_at = i64::MAX;
+        entry.updated_at = i64::MAX;
+        entry.ext = [("pad".to_string(), JsonValue::String("x".repeat(MAX_IMPORT_ENTRY_UNKNOWN_BYTES - 10)))].into();
+        assert_eq!(entry.text_field_over_limit(), None);
+        assert_eq!(unknown_fields_size(&entry.ext), MAX_IMPORT_ENTRY_UNKNOWN_BYTES);
+
+        // The four texts: 5,628 six-byte characters and the two letters a
+        // secret cannot do without, 33,770 bytes. The unknown fields:
+        // 65,536 less the two braces they are not written with. The rest —
+        // the names of the members, the id, every number at its longest —
+        // is 311 bytes.
+        let written = serde_json::to_string(&entry).unwrap().len();
+        assert_eq!(written, 99_615);
+        assert_eq!(written, ((255 + 255 + 4_096 + 1_022) * 6 + 2) + (65_536 - 2) + 311);
+        assert!(written < 100_000);
+    }
+
+    #[test]
+    fn the_secrets_in_every_vault_fixture_are_far_inside_the_limit() {
+        // `FORMAT.md` §10 says how long the secrets in this repository's
+        // files are; this is where that is counted for the three vault
+        // files (every element that has a secret, an old-shape deleted
+        // entry included).
+        let longest_in = |bytes: &[u8], key: &crypto::VaultKey| {
+            payload_json(bytes, key)["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|element| element.get("secret").and_then(JsonValue::as_str))
+                .map(|secret| secret.chars().count())
+                .max()
+                .unwrap()
+        };
+        let key_from_the_slot = |bytes: &[u8], passphrase: &str| {
+            let file: VaultFile = serde_json::from_slice(bytes).unwrap();
+            crypto::unwrap_key_from_passphrase(&file.slots.iter().find_map(Slot::as_passphrase).unwrap(), passphrase).unwrap()
+        };
+        let golden = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/s5_export_sample.ferrumvault")).unwrap();
+        let export = fixture("prerelease_export_with_full_entry_tombstone.ferrumvault");
+        let device = fixture("prerelease_device_vault_with_full_entry_tombstone.ferrumvault");
+        let longest = [
+            longest_in(&golden, &key_from_the_slot(&golden, "s5-fixture-passphrase-do-not-reuse")),
+            longest_in(&export, &key_from_the_slot(&export, PRERELEASE_PASSPHRASE)),
+            longest_in(&device, &crypto::VaultKey::from_bytes([0x42; crypto::KEY_LEN])),
+        ];
+        // Sixteen and thirty-two characters: ten and twenty bytes.
+        assert_eq!(longest, [16, 32, 32]);
+        assert!(longest.iter().all(|characters| characters * 8 < MAX_SECRET_CHARS));
     }
 }

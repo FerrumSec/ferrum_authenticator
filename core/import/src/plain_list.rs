@@ -72,7 +72,16 @@ pub fn parse_plain_otpauth_list(text: &str, unix_time: i64) -> Result<PlainListB
             continue;
         }
 
-        match uri::parse_otpauth(line) {
+        // A link that parses, but whose issuer, name or secret is longer
+        // than an entry may have (`FORMAT.md` §3a), is a bad line like any
+        // other.
+        let parsed = uri::parse_otpauth(line).map_err(|e| e.to_string()).and_then(|draft| {
+            match vault::draft_over_limit(draft.issuer.as_deref(), &draft.account, draft.secret.expose()) {
+                None => Ok(draft),
+                Some(field) => Err(field.too_long().to_string()),
+            }
+        });
+        match parsed {
             Ok(draft) => {
                 ImportLimit::room_for_account(entries.len())?;
                 let algorithm = match draft.algorithm {
@@ -104,10 +113,7 @@ pub fn parse_plain_otpauth_list(text: &str, unix_time: i64) -> Result<PlainListB
             }
             Err(e) => {
                 ImportLimit::room_for_unusable(bad_lines.len())?;
-                bad_lines.push(BadLine {
-                    line_number,
-                    reason: e.to_string(),
-                });
+                bad_lines.push(BadLine { line_number, reason: e });
             }
         }
     }

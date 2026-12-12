@@ -116,7 +116,11 @@ fn common_fields(
     (issuer, account, note, favorite)
 }
 
-fn build_entry(
+fn build_entry(entry_val: &JsonValue, unix_time: i64) -> Result<vault::Entry, Reason> {
+    build_entry_of_any_length(entry_val, unix_time).and_then(crate::within_text_limits)
+}
+
+fn build_entry_of_any_length(
     entry_val: &JsonValue,
     unix_time: i64,
 ) -> Result<vault::Entry, Reason> {

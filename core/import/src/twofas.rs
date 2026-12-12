@@ -229,6 +229,10 @@ fn build_manual(
 }
 
 fn build_entry(service_val: &JsonValue, unix_time: i64) -> Result<vault::Entry, Reason> {
+    build_entry_of_any_length(service_val, unix_time).and_then(crate::within_text_limits)
+}
+
+fn build_entry_of_any_length(service_val: &JsonValue, unix_time: i64) -> Result<vault::Entry, Reason> {
     let service_obj = service_val.as_object().ok_or("service is not a JSON object")?;
     let service_name = service_obj.get("name").and_then(JsonValue::as_str).unwrap_or("");
     let otp = service_obj
