@@ -384,27 +384,39 @@ the interrupted-setup change adds no route to an erase.
   may still be inside the vault; a set-up user with zero accounts whose wrapped key the platform
   failed to read sees onboarding again (the key is still there and is unwrapped next time).
 
-Core, the limits batch (third pass) — **in the working tree, not committed**: issuer and account
+Core, the limits batch (third pass) — committed 2026-12-12 with the sentences below corrected:
+issuer and account
 ≤ 255 characters, note ≤ 4,096, secret ≤ 1,024 (640 bytes), a character being one Unicode scalar
 value of the string as stored; enforced at every way in, never on open or save; an HOTP entry
 with no counter imports at 0; `FORMAT.md` §3b and rule 7 agree with the code; 473 tests, bindings
 unchanged. The reviewer found every way in covered, nothing real refused, and:
 
-- [ ] **(decision, asked 2026-12-12)** Accounts kept with "Keep both" are lost when the vault's
-      own backup is restored: an import matches each incoming entry against the ones it has just
-      added, on secret, issuer and account only. A six-account vault with three such pairs came
-      back "3 added, 3 skipped" — losing an 8-digit twin, an HOTP twin and a note. Predates the
-      evening; it is in both phone builds. Proposed: entries of one imported file are never
-      duplicates of each other, and a duplicate must also have the same code settings (type,
-      algorithm, digits, period). The batch's sentence "a backup this version writes is one its
-      own import returns whole" must not be committed until this is settled.
+- [ ] **(decided by the owner, 2026-12-12 — to build)** Accounts kept with "Keep both" are lost
+      when the vault's own backup is restored: an import matches each incoming entry against the
+      ones it has just added, on secret, issuer and account only. A six-account vault with three
+      such pairs came back "3 added, 3 skipped" — losing an 8-digit twin, an HOTP twin and a
+      note. Predates the evening; it is in both phone builds. **The owner's decision: the import
+      asks which one to keep.**
+      1. *Only against the phone.* The app asks when an account in the file matches one already
+         in the vault (same secret, issuer and account). Accounts of one imported file are never
+         duplicates of each other: they all come in, so a backup with "Keep both" pairs restores
+         as it was saved.
+      2. *One list screen.* After the file is read, one screen lists the matching accounts with
+         what differs; each has Keep the phone's / Use the file's / Keep both, and one control
+         sets them all. Nothing changes until the user confirms.
+      3. *Exact twins are skipped without asking.* When the two are identical in every setting
+         (type, algorithm, digits, period, counter, note) the incoming one is skipped and counted,
+         as today.
+      Needs: `FORMAT.md` §6 rule 2 and a dated §10 entry, a two-step import in the core's
+      interface (regenerated bindings), the screen in both shells and in the design file. The
+      committed batch says truthfully what rule 2 does until then.
 - [ ] An over-limit secret already on a device blocks every encrypted export and nothing names
-      the account (`FfiEntry` carries no secret). Not creatable by this build. Correct the
-      sentence in `FORMAT.md`; a call that returns the ids blocking an export belongs with the
-      next interface change.
-- Notes: `FORMAT.md` says "an absent member and a present one are different", true for `period`
-  and `counter` and false for `algorithm` and `digits`; one mangled sentence; `add_entry` stores
-  a hand-built draft's secret as passed.
+      the account (`FfiEntry` carries no secret). Not creatable by this build. The sentence in
+      `FORMAT.md` now says so; a call that returns the ids blocking an export belongs with the
+      next interface change (the import step above is one).
+- [x] Notes, corrected in `FORMAT.md` before the commit: "an absent member and a present one are
+      different" is true for `period` and `counter` only; one doubled sentence; `add_entry`
+      stores a hand-built draft's secret as passed.
 - [ ] Both shells need field limits that keep the core's refusal unreachable while typing
       (UTF-16 units ≤ the limit is always inside; Swift's `String.count` is not; a secret field
       allows at most 1,024 characters that are neither whitespace nor `=`), and a truthful
