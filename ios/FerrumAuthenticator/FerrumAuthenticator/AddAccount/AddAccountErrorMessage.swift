@@ -33,14 +33,35 @@
 //  `WrongScheme`, `UnsupportedType`, `InvalidAlgorithm` and the three
 //  `Invalid…Value` cases are always empty now; they were never shown.
 //
+//  2026-12-12: the core refuses an issuer or account name over 255
+//  characters and a secret over 1,024 (`FORMAT.md` §3a), as `Malformed`
+//  carrying one of its four fixed length texts. Each of those has its own
+//  sentence here — "that doesn't look like a valid link" is not true of a
+//  link that is perfectly valid and merely too long. Which field it was is
+//  read from the text by whole-text comparison (`EntryFieldLimit
+//  .named(inCoreRefusal:)`); the text itself is still never shown, and any
+//  other `Malformed` keeps the sentence it had.
+//
 
 import Foundation
 
 enum AddAccountErrorMessage {
     static func message(for error: FfiParseError) -> String {
         switch error {
-        case .Malformed:
-            return "That doesn't look like a valid link."
+        case .Malformed(let refusal):
+            // Compared, never shown: see the note at the top.
+            switch EntryFieldLimit.named(inCoreRefusal: refusal) {
+            case .issuer?:
+                return "This code's issuer name is too long for Ferrum (255 characters at most)."
+            case .account?:
+                return "This code's account name is too long for Ferrum (255 characters at most)."
+            case .note?:
+                return "This code's note is too long for Ferrum (4,096 characters at most)."
+            case .secretKey?:
+                return "This code's secret key is too long for Ferrum (1,024 characters at most)."
+            case nil:
+                return "That doesn't look like a valid link."
+            }
         case .WrongScheme:
             return "This link isn't a code Ferrum can read — only otpauth:// links are supported."
         case .UnsupportedType:

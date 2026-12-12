@@ -640,6 +640,15 @@ struct EntryDetailView: View {
 /// `VaultSession.updateEntry` on submit; a failure keeps the sheet open
 /// with an inline error rather than dismissing on top of a save that
 /// didn't happen.
+///
+/// 2026-12-12: each of the three fields has a length limit in the core
+/// (`FORMAT.md` §3a), and an edit is refused only for a field it changes.
+/// So a field the edit would make too long says so directly under it and
+/// Save stays off, while a field that is still exactly as it is stored is
+/// left alone however long it is — an account from before the limits can
+/// have its other fields changed, and that one shortened. Nothing is cut
+/// to fit. `EntryFieldLimit.fieldsRefused` decides, on the same values
+/// `save()` hands to the core.
 private struct EntryEditSheet: View {
     let entry: FfiEntry
 
@@ -664,16 +673,35 @@ private struct EntryEditSheet: View {
     }
 
     var body: some View {
+        // The fields this edit would make too long — never one that is
+        // still as it is stored.
+        let refused = EntryFieldLimit.fieldsRefused(
+            issuer: issuer,
+            account: account,
+            note: note,
+            storedIssuer: entry.issuer,
+            storedAccount: entry.account,
+            storedNote: entry.note
+        )
         NavigationStack {
             Form {
                 Section("Issuer") {
                     TextField("Issuer", text: $issuer)
+                    if refused.contains(.issuer) {
+                        tooLongRow(.issuer)
+                    }
                 }
                 Section("Account") {
                     TextField("Account", text: $account)
+                    if refused.contains(.account) {
+                        tooLongRow(.account)
+                    }
                 }
                 Section("Note") {
                     TextField("Note", text: $note, axis: .vertical)
+                    if refused.contains(.note) {
+                        tooLongRow(.note)
+                    }
                 }
                 if let errorMessage {
                     Section {
@@ -696,10 +724,24 @@ private struct EntryEditSheet: View {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("Save") { save() }
                         .font(.body.weight(.semibold))
-                        .disabled(isSaving || trimmedAccount.isEmpty)
+                        .disabled(isSaving || trimmedAccount.isEmpty || !refused.isEmpty)
+                }
+            }
+            // A row that appears under a field is silent to someone who
+            // is not looking at it: VoiceOver is told when one does.
+            .onChange(of: refused) { before, now in
+                if let field = now.first(where: { !before.contains($0) }) {
+                    UIAccessibility.post(notification: .announcement, argument: field.tooLongMessage)
                 }
             }
         }
+    }
+
+    /// The sentence under a field the edit would make too long, in the
+    /// colour this form's own error row uses.
+    private func tooLongRow(_ field: EntryFieldLimit) -> some View {
+        Text(field.tooLongMessage)
+            .foregroundStyle(FerrumTheme.warningText)
     }
 
     private func save() {
@@ -708,9 +750,9 @@ private struct EntryEditSheet: View {
         do {
             try session.updateEntry(
                 id: entry.id,
-                issuer: issuer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : issuer,
+                issuer: EntryFieldLimit.optionalText(issuer),
                 account: account,
-                note: note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : note
+                note: EntryFieldLimit.optionalText(note)
             )
             isSaving = false
             dismiss()

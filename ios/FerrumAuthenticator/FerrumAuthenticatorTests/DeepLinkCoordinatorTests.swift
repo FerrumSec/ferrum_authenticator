@@ -61,6 +61,36 @@ final class DeepLinkCoordinatorTests: XCTestCase {
         )
     }
 
+    func testALinkWhoseNameIsTooLongSaysSoAndIsNotCalledInvalid() throws {
+        // The real core refuses it (`FORMAT.md` §3a); the link itself is a
+        // perfectly valid one, and the message must not say otherwise.
+        let coordinator = DeepLinkCoordinator()
+        let account = String(repeating: "a", count: 256)
+        let issuer = String(repeating: "i", count: 256)
+
+        coordinator.handle(url: try XCTUnwrap(URL(string: "otpauth://totp/\(account)?secret=JBSWY3DPEHPK3PXP")))
+        XCTAssertNil(coordinator.pendingDraft)
+        XCTAssertEqual(
+            coordinator.pendingErrorMessage,
+            "This code's account name is too long for Ferrum (255 characters at most)."
+        )
+
+        coordinator.handle(url: try XCTUnwrap(URL(string: "otpauth://totp/alex?secret=JBSWY3DPEHPK3PXP&issuer=\(issuer)")))
+        XCTAssertNil(coordinator.pendingDraft)
+        XCTAssertEqual(
+            coordinator.pendingErrorMessage,
+            "This code's issuer name is too long for Ferrum (255 characters at most)."
+        )
+        // Nothing of the link is in what is shown.
+        XCTAssertEqual(coordinator.pendingErrorMessage?.contains("iii"), false)
+
+        // One character fewer and it is an account waiting to be confirmed.
+        let atTheLimit = String(repeating: "a", count: 255)
+        coordinator.handle(url: try XCTUnwrap(URL(string: "otpauth://totp/\(atTheLimit)?secret=JBSWY3DPEHPK3PXP")))
+        XCTAssertNil(coordinator.pendingErrorMessage)
+        XCTAssertEqual(coordinator.pendingDraft?.account, atTheLimit)
+    }
+
     func testConsumingClearsThePendingDraftSoTheSameLinkIsNeverDeliveredTwice() throws {
         let coordinator = DeepLinkCoordinator()
         coordinator.handle(url: URL(string: "otpauth://totp/GitHub:alex?secret=JBSWY3DPEHPK3PXP")!)

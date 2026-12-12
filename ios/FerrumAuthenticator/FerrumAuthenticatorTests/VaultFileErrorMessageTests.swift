@@ -121,6 +121,78 @@ final class VaultFileErrorMessageTests: XCTestCase {
         XCTAssertTrue(message.localizedCaseInsensitiveContains("Aegis"))
     }
 
+    // MARK: A field that is too long is said to be too long
+
+    private static let lengthRefusals: [(text: String, sentence: String)] = [
+        ("the issuer is longer than 255 characters",
+         "The issuer is too long for Ferrum (255 characters at most)."),
+        ("the account name is longer than 255 characters",
+         "The account name is too long for Ferrum (255 characters at most)."),
+        ("the note is longer than 4,096 characters",
+         "The note is too long for Ferrum (4,096 characters at most)."),
+        ("the secret is longer than 1,024 Base32 characters (640 bytes)",
+         "The secret key is too long for Ferrum (1,024 characters at most)."),
+    ]
+
+    func testEachOfTheCoresFourLengthTextsHasItsOwnSentence() throws {
+        // (That `addEntry` and `updateEntry` really send these texts is
+        // `EntryFieldLimitCoreTests`' to prove; this is the mapping.)
+        let generic = try XCTUnwrap(VaultFileErrorMessage.message(for: .Malformed("malformed detail")))
+        XCTAssertEqual(generic, "This file's contents don't look right.")
+        var sentences: Set<String> = []
+        for (text, sentence) in Self.lengthRefusals {
+            let message = try XCTUnwrap(VaultFileErrorMessage.message(for: .Malformed(text)))
+            XCTAssertEqual(message, sentence)
+            XCTAssertFalse(message.contains(text), "the core's own text is compared, never shown")
+            XCTAssertFalse(message.localizedCaseInsensitiveContains("file"), "nothing is wrong with a file")
+            sentences.insert(message)
+        }
+        XCTAssertEqual(sentences.count, 4)
+        XCTAssertFalse(sentences.contains(generic))
+    }
+
+    func testOnlyTheWholeTextCountsAndNothingOfAnyOtherTextIsShown() throws {
+        let generic = "This file's contents don't look right."
+        let marker = "ATTACKER_CONTROLLED_MARKER"
+        for (text, _) in Self.lengthRefusals {
+            for other in ["\(text) \(marker)", "\(marker): \(text)", text + ".", text.uppercased(), " " + text] {
+                let message = try XCTUnwrap(VaultFileErrorMessage.message(for: .Malformed(other)))
+                XCTAssertEqual(message, generic, other)
+                XCTAssertFalse(message.contains(marker))
+            }
+        }
+    }
+
+    func testOnlyMalformedCarriesALengthRefusal() {
+        // The importers' own `…Malformed` cases keep their sentences even
+        // if their payload were one of the four texts.
+        let text = "the note is longer than 4,096 characters"
+        XCTAssertEqual(
+            VaultFileErrorMessage.message(for: .AegisMalformed(text)),
+            VaultFileErrorMessage.message(for: .AegisMalformed(""))
+        )
+        XCTAssertEqual(
+            VaultFileErrorMessage.message(for: .CxfMalformed(text)),
+            VaultFileErrorMessage.message(for: .CxfMalformed(""))
+        )
+        XCTAssertEqual(
+            VaultFileErrorMessage.message(for: .MigrationMalformed(text)),
+            VaultFileErrorMessage.message(for: .MigrationMalformed(""))
+        )
+    }
+
+    func testTheScreensThatSaveSayTheSameThroughTheirOwnMappers() {
+        // Confirm entry's Save and Edit account's Save both go through
+        // `VaultFailureMessage`; neither falls back to its "try again".
+        let refusal = FfiVaultError.Malformed("the account name is longer than 255 characters")
+        for fallback in [VaultFailureMessage.couldNotSaveAccount, VaultFailureMessage.couldNotSaveChange] {
+            XCTAssertEqual(
+                VaultFailureMessage.message(for: refusal, otherwise: fallback),
+                "The account name is too long for Ferrum (255 characters at most)."
+            )
+        }
+    }
+
     // MARK: Locked is the one case with no sentence
 
     func testLockedHasNoMessageAtAll() {

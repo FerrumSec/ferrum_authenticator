@@ -22,4 +22,13 @@ enum OnboardingCopy {
     static let restoreNote =
         "Codes are not part of an iCloud or computer backup of this iPhone, so they don't come back "
         + "with a restore or move to a new phone. To bring them back, import a backup file you exported."
+
+    /// What the app-lock step says about the passcode it is about to rely
+    /// on (owner's wording, approved 2026-12-12). The key this step
+    /// creates is kept by the iPhone's secure hardware for as long as the
+    /// iPhone has a passcode; removing the passcode destroys the key, and
+    /// no vault opens without it. Said here, before anything is stored,
+    /// and again on the Export screen (`ExportCopy.backupNote`).
+    static let passcodeNote =
+        "If you remove this iPhone's passcode, Ferrum can no longer open your vault. Keep a backup."
 }

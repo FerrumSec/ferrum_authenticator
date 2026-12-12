@@ -46,6 +46,29 @@
 //  overwritten. A cancelled save sheet keeps them, so the export can be
 //  tried again without retyping.
 //
+//  2026-12-12 (owner's wording): `s8_backup_note` — what a backup is for,
+//  under the Format/Encryption rows, left-aligned in the secondary text
+//  colour as the artboard has it (`ExportCopy.backupNote`; the design file
+//  carries the Android wording, this is the iOS form).
+//
+//  So that the added sentence cannot push the export button off the
+//  bottom of a small screen, the two export buttons no longer sit at the
+//  end of what scrolls: they stay at the bottom of the screen, where `s8`
+//  draws them, and the form scrolls above them. A message about the
+//  export stays directly above the button it is about. At the
+//  accessibility text sizes the buttons are too tall to keep on screen
+//  over a keyboard, and they go back to the end of the form, reached by
+//  scrolling, as before.
+//
+//  And so that the sentence is not itself left under those buttons on an
+//  iPhone 13-size screen, the Format and Encryption rows are now drawn as
+//  `s8` has them — two plain rows 28 pt apart — and no longer in a card
+//  with a divider, which was this screen's own addition and about 57 pt
+//  taller. (The heights are worked out from the type sizes, not measured
+//  on a device: whether the sentence clears the buttons on an iPhone 13
+//  Pro, and how the form and the keyboard share an iPhone SE-size screen,
+//  are device checks.)
+//
 
 import SwiftUI
 import UniformTypeIdentifiers
@@ -63,8 +86,16 @@ struct ExportView: View {
     @State private var saveConfirmationMessage: String?
     @State private var showPlainTextExport = false
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     @FocusState private var focusedField: Field?
     private enum Field { case passphrase, repeatPassphrase }
+
+    /// Whether the export buttons stay at the bottom of the screen (see
+    /// the note at the top). Not at the accessibility text sizes.
+    private var keepsActionsOnScreen: Bool {
+        !dynamicTypeSize.isAccessibilitySize
+    }
 
     var body: some View {
         formContent
@@ -109,53 +140,81 @@ struct ExportView: View {
                 repeatPassphraseSection
                 warningCard
 
-                VStack(spacing: 0) {
+                // `s8`: two plain rows the full width of the form, 28 pt
+                // apart, with nothing drawn behind them.
+                VStack(spacing: 8) {
                     ExportInfoRow(label: "Format", value: ".ferrumvault")
-                    Divider().overlay(FerrumTheme.cardStroke)
                     ExportInfoRow(label: "Encryption", value: "Argon2id, XChaCha20-Poly1305")
                 }
-                .background(FerrumTheme.card, in: RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(FerrumTheme.cardStroke, lineWidth: 1))
 
-                if let exportErrorMessage {
-                    Text(exportErrorMessage)
-                        .font(.footnote)
-                        .foregroundStyle(FerrumTheme.warningText)
-                        .padding(10)
-                        .frame(maxWidth: .infinity)
-                        .background(FerrumTheme.warningBackground, in: RoundedRectangle(cornerRadius: 12))
-                        .accessibilityLabel("Export error: \(exportErrorMessage)")
-                }
+                // `s8_backup_note`: left-aligned, the full width of the
+                // form, secondary text.
+                Text(ExportCopy.backupNote)
+                    .font(.footnote)
+                    .foregroundStyle(FerrumTheme.secondaryText)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                if let saveConfirmationMessage {
-                    Text(saveConfirmationMessage)
-                        .font(.footnote)
-                        .foregroundStyle(FerrumTheme.accent)
-                        .frame(maxWidth: .infinity)
+                if !keepsActionsOnScreen {
+                    exportActions
                 }
-
-                Button {
-                    exportTapped()
-                } label: {
-                    if isExporting {
-                        ProgressView().tint(FerrumTheme.onAccent)
-                    } else {
-                        Text("Export encrypted file")
-                    }
-                }
-                .buttonStyle(FerrumPrimaryButtonStyle())
-                .disabled(isExporting || session.entries.isEmpty)
-
-                Button {
-                    showPlainTextExport = true
-                } label: {
-                    Text("Plain-text export")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(FerrumTheme.secondaryText)
-                }
-                .disabled(session.entries.isEmpty)
             }
             .padding()
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if keepsActionsOnScreen {
+                exportActions
+                    .padding(.horizontal)
+                    .padding(.top, 12)
+                    .padding(.bottom, 8)
+                    // Opaque, down to the bottom edge: the form scrolls
+                    // under the buttons, not through them.
+                    .background(FerrumTheme.background)
+            }
+        }
+    }
+
+    /// The export button, the plain-text link under it, and — directly
+    /// above the button — whatever there is to say about the last export.
+    private var exportActions: some View {
+        VStack(spacing: 14) {
+            if let exportErrorMessage {
+                Text(exportErrorMessage)
+                    .font(.footnote)
+                    .foregroundStyle(FerrumTheme.warningText)
+                    .padding(10)
+                    .frame(maxWidth: .infinity)
+                    .background(FerrumTheme.warningBackground, in: RoundedRectangle(cornerRadius: 12))
+                    .accessibilityLabel("Export error: \(exportErrorMessage)")
+            }
+
+            if let saveConfirmationMessage {
+                Text(saveConfirmationMessage)
+                    .font(.footnote)
+                    .foregroundStyle(FerrumTheme.accent)
+                    .frame(maxWidth: .infinity)
+            }
+
+            Button {
+                exportTapped()
+            } label: {
+                if isExporting {
+                    ProgressView().tint(FerrumTheme.onAccent)
+                } else {
+                    Text("Export encrypted file")
+                }
+            }
+            .buttonStyle(FerrumPrimaryButtonStyle())
+            .disabled(isExporting || session.entries.isEmpty)
+
+            Button {
+                showPlainTextExport = true
+            } label: {
+                Text("Plain-text export")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(FerrumTheme.secondaryText)
+            }
+            .disabled(session.entries.isEmpty)
         }
     }
 
@@ -344,7 +403,6 @@ private struct ExportInfoRow: View {
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(FerrumTheme.secondaryText)
         }
-        .padding(16)
         .accessibilityElement(children: .combine)
     }
 }

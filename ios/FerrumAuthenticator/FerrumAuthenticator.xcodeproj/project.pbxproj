@@ -125,7 +125,13 @@
 		3DD15B90AE47A1E8040B9C01 /* VaultSessionRealCoreLockTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE0B10F00AC655155E9C61FE /* VaultSessionRealCoreLockTests.swift */; };
 		A86B11F0658EEC27E9FADCAB /* VaultFailureMessageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6366ED28CAC576FBAE96761C /* VaultFailureMessageTests.swift */; };
 		74415012E9D03E4396DC848E /* NoPasscodeKeychainProbeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF609E4BE5940653612CCFDB /* NoPasscodeKeychainProbeTests.swift */; };
+		9129DE45985D7FBC2952B32A /* EntryFieldLimitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB000EF1B0BFAF0E963F8F94 /* EntryFieldLimitTests.swift */; };
+		B4D0455C23BB95C01E5E4E2E /* EntryFieldLimitCoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FEE9D4EC68F7730BD671CBA /* EntryFieldLimitCoreTests.swift */; };
+		2B7D83DC37B7168D58EF6313 /* OverLimitVaultFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9526DAB088D6F79C8E2CD63C /* OverLimitVaultFixture.swift */; };
+		524D8D360E94DC652757A9A6 /* ScreenLockNoticeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9799A41075E97E52D6B3860 /* ScreenLockNoticeTests.swift */; };
 		E566DF1A74AAD889A131406E /* AddAccount/PendingEntryDrafts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43C172D2D7BE90D7CB0398B0 /* AddAccount/PendingEntryDrafts.swift */; };
+		B41FC9B227FC5C2C8E56E044 /* Vault/EntryFieldLimit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61AA041E52EF760D33EDB727 /* Vault/EntryFieldLimit.swift */; };
+		EC2E9926D02A01D1C8088440 /* Export/ExportCopy.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C899165045066B3F752673 /* Export/ExportCopy.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -264,7 +270,13 @@
 		BE0B10F00AC655155E9C61FE /* VaultSessionRealCoreLockTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultSessionRealCoreLockTests.swift; sourceTree = "<group>"; };
 		6366ED28CAC576FBAE96761C /* VaultFailureMessageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultFailureMessageTests.swift; sourceTree = "<group>"; };
 		CF609E4BE5940653612CCFDB /* NoPasscodeKeychainProbeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoPasscodeKeychainProbeTests.swift; sourceTree = "<group>"; };
+		FB000EF1B0BFAF0E963F8F94 /* EntryFieldLimitTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntryFieldLimitTests.swift; sourceTree = "<group>"; };
+		9FEE9D4EC68F7730BD671CBA /* EntryFieldLimitCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntryFieldLimitCoreTests.swift; sourceTree = "<group>"; };
+		9526DAB088D6F79C8E2CD63C /* OverLimitVaultFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverLimitVaultFixture.swift; sourceTree = "<group>"; };
+		C9799A41075E97E52D6B3860 /* ScreenLockNoticeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenLockNoticeTests.swift; sourceTree = "<group>"; };
 		43C172D2D7BE90D7CB0398B0 /* AddAccount/PendingEntryDrafts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddAccount/PendingEntryDrafts.swift; sourceTree = "<group>"; };
+		61AA041E52EF760D33EDB727 /* Vault/EntryFieldLimit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Vault/EntryFieldLimit.swift; sourceTree = "<group>"; };
+		E9C899165045066B3F752673 /* Export/ExportCopy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Export/ExportCopy.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -373,6 +385,10 @@
 				BE0B10F00AC655155E9C61FE /* VaultSessionRealCoreLockTests.swift */,
 				6366ED28CAC576FBAE96761C /* VaultFailureMessageTests.swift */,
 				CF609E4BE5940653612CCFDB /* NoPasscodeKeychainProbeTests.swift */,
+				FB000EF1B0BFAF0E963F8F94 /* EntryFieldLimitTests.swift */,
+				9FEE9D4EC68F7730BD671CBA /* EntryFieldLimitCoreTests.swift */,
+				9526DAB088D6F79C8E2CD63C /* OverLimitVaultFixture.swift */,
+				C9799A41075E97E52D6B3860 /* ScreenLockNoticeTests.swift */,
 			);
 			path = FerrumAuthenticatorTests;
 			sourceTree = "<group>";
@@ -445,6 +461,8 @@
 				2792967711C4461D88FE5EC0 /* Onboarding/OnboardingCopy.swift */,
 				D22F0C1DC0AD094B806CEA85 /* Vault/SecretHolders.swift */,
 				43C172D2D7BE90D7CB0398B0 /* AddAccount/PendingEntryDrafts.swift */,
+				61AA041E52EF760D33EDB727 /* Vault/EntryFieldLimit.swift */,
+				E9C899165045066B3F752673 /* Export/ExportCopy.swift */,
 			);
 			path = FerrumAuthenticator;
 			sourceTree = "<group>";
@@ -619,6 +637,8 @@
 				63F57ABE45FE27BE8D0AC27E /* Onboarding/OnboardingCopy.swift in Sources */,
 				A2745C1603105DEFEFC73184 /* Vault/SecretHolders.swift in Sources */,
 				E566DF1A74AAD889A131406E /* AddAccount/PendingEntryDrafts.swift in Sources */,
+				B41FC9B227FC5C2C8E56E044 /* Vault/EntryFieldLimit.swift in Sources */,
+				EC2E9926D02A01D1C8088440 /* Export/ExportCopy.swift in Sources */,
 				122483633F7EE0FD43093931 /* Export/PlainTextExportView.swift in Sources */,
 				C4C03CDC2F516D8C5843957F /* DeepLink/DeepLinkCoordinator.swift in Sources */,
 				2FE7F8CBB82FF3757D6343BE /* EntryDetail/EntryDetailView.swift in Sources */,
@@ -693,6 +713,10 @@
 				3DD15B90AE47A1E8040B9C01 /* VaultSessionRealCoreLockTests.swift in Sources */,
 				A86B11F0658EEC27E9FADCAB /* VaultFailureMessageTests.swift in Sources */,
 				74415012E9D03E4396DC848E /* NoPasscodeKeychainProbeTests.swift in Sources */,
+				9129DE45985D7FBC2952B32A /* EntryFieldLimitTests.swift in Sources */,
+				B4D0455C23BB95C01E5E4E2E /* EntryFieldLimitCoreTests.swift in Sources */,
+				2B7D83DC37B7168D58EF6313 /* OverLimitVaultFixture.swift in Sources */,
+				524D8D360E94DC652757A9A6 /* ScreenLockNoticeTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

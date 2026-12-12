@@ -42,6 +42,14 @@
 //  where it fits, the layout is the same centred one as before (FR-AX-2:
 //  nothing clips at the largest accessibility size).
 //
+//  2026-12-12 (owner's wording): step 2, the step that sets the lock up,
+//  now also says what removing the iPhone's passcode does
+//  (`OnboardingCopy.passcodeNote`). It is a second paragraph directly
+//  under the step's existing one, in that paragraph's own style (body,
+//  secondary text, centred), above the "App lock is set up" line. Not in
+//  the Quar file — `s1` is step 1 only. The step scrolls when it no longer
+//  fits, like step 3; the button is outside what scrolls and never moves.
+//
 
 import SwiftUI
 
@@ -154,6 +162,11 @@ struct OnboardingView: View {
                 .multilineTextAlignment(.center)
 
             Text("Ferrum uses Face ID, Touch ID, or your device passcode to unlock your vault. Nothing is stored until this is set up.")
+                .font(.body)
+                .foregroundStyle(FerrumTheme.secondaryText)
+                .multilineTextAlignment(.center)
+
+            Text(OnboardingCopy.passcodeNote)
                 .font(.body)
                 .foregroundStyle(FerrumTheme.secondaryText)
                 .multilineTextAlignment(.center)

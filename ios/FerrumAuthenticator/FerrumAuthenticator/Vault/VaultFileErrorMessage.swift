@@ -53,6 +53,14 @@
 //  input into an error's text, and several payloads are now always empty;
 //  nothing here ever showed them, so nothing here changes for that.)
 //
+//  2026-12-12: `addEntry` and `updateEntry` refuse a text field over its
+//  length limit (`FORMAT.md` §3a) as `Malformed` carrying one of the
+//  core's four fixed length texts. Those four have sentences of their own
+//  here — nothing about a file is wrong when a name is too long. Which
+//  field it was is read by whole-text comparison (`EntryFieldLimit
+//  .named(inCoreRefusal:)`); the text is still never shown, and every
+//  other `Malformed` keeps the sentence it had.
+//
 
 import Foundation
 
@@ -74,8 +82,20 @@ enum VaultFileErrorMessage {
             return "This file uses an encryption method this version of Ferrum doesn't support."
         case .NoPassphraseSlot:
             return "This file wasn't protected with a passphrase, so Ferrum can't open it here."
-        case .Malformed:
-            return "This file's contents don't look right."
+        case .Malformed(let refusal):
+            // Compared, never shown: see the note at the top.
+            switch EntryFieldLimit.named(inCoreRefusal: refusal) {
+            case .issuer?:
+                return "The issuer is too long for Ferrum (255 characters at most)."
+            case .account?:
+                return "The account name is too long for Ferrum (255 characters at most)."
+            case .note?:
+                return "The note is too long for Ferrum (4,096 characters at most)."
+            case .secretKey?:
+                return "The secret key is too long for Ferrum (1,024 characters at most)."
+            case nil:
+                return "This file's contents don't look right."
+            }
         case .Kdf:
             return "Ferrum couldn't derive a key from that passphrase."
         case .InvalidKeyLength:
