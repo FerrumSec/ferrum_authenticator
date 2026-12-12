@@ -64,6 +64,8 @@ private fun OnboardingScaffold(
     primaryEnabled: Boolean = true,
     isLoading: Boolean = false,
     errorText: String? = null,
+    /** A second paragraph directly under [body], in the body's own style. */
+    note: String? = null,
     belowBodyContent: (@Composable () -> Unit)? = null,
     secondaryContent: (@Composable () -> Unit)? = null,
 ) {
@@ -107,6 +109,18 @@ private fun OnboardingScaffold(
                     fontSize = 15.sp,
                     textAlign = TextAlign.Center,
                 )
+                if (note != null) {
+                    // In the scrolling part of the screen, like the body it follows: however
+                    // large the system font, it is the text that scrolls and the step dots and
+                    // the button below stay where they are.
+                    androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = note,
+                        color = FerrumColors.TextSecondary,
+                        fontSize = 15.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                }
                 if (errorText != null) {
                     androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(16.dp))
                     Text(
@@ -258,11 +272,26 @@ fun OnboardingStep2(
             "Unlock with your fingerprint, face, or device passcode. This step can't be skipped " +
                 "— it's what keeps your codes locked to this phone."
         },
+        // Said in both states of this step: it is as true, and matters most, for someone who is
+        // about to set a screen lock only because Ferrum asked for one.
+        note = OnboardingCopy.SCREEN_LOCK_NOTICE,
         primaryLabel = if (noCredential) "Check again" else "Set up app lock",
         onPrimary = { attempt() },
         isLoading = isLoading,
         errorText = errorText,
     )
+}
+
+/** Onboarding copy a test pins. */
+internal object OnboardingCopy {
+    /**
+     * Under the body of the step that sets up the app lock (wording approved by the owner; not
+     * in the design file yet). The vault key is bound to the phone's screen lock: remove the
+     * lock and the platform destroys the key, for good. The Export screen says the same from
+     * the other side (`ExportWarnings.BACKUP_IS_THE_ONLY_WAY_BACK`).
+     */
+    const val SCREEN_LOCK_NOTICE =
+        "If you remove this phone's screen lock, Ferrum can no longer open your vault. Keep a backup."
 }
 
 @Composable

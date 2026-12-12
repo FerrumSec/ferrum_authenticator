@@ -23,12 +23,30 @@ import uniffi.ferrum_ffi.FfiVaultException
  * Nothing here ever read them, so nothing here reads as `'' isn't supported`. The only numbers
  * shown are [FfiVaultException.PassphraseTooShort]'s: the fixed minimum, and a length that is
  * by definition below it.
+ *
+ * ## The one payload that is read: a length refusal
+ *
+ * Since the limits of `FORMAT.md` §3a (2026-12-11) the core refuses an issuer or account name
+ * over 255 characters, a note over 4,096 and a secret over 1,024 at every way in, and it has no
+ * variant of its own for that: the refusal arrives as `Malformed` — [FfiParseException.Malformed]
+ * from `parseOtpauth` and `validateManualEntry`, [FfiVaultException.Malformed] from `addEntry`
+ * and `updateEntry` — carrying one of four fixed texts. "This isn't a valid otpauth:// link"
+ * would be untrue for a perfectly good link whose name is too long, so the payload of those two
+ * variants is **compared**, by exact match, with the four texts ([FieldLimits.Field.coreRefusal])
+ * and the user gets a sentence of this app's own that says which field it was. Any other
+ * payload gets the same general sentence as before. The payload is still never shown, logged or
+ * built into anything: a comparison is all that is done with it.
  */
 object FfiErrorMessages {
 
     fun forParseError(error: FfiParseException): String = when (error) {
-        is FfiParseException.Malformed ->
-            "This QR code isn't a valid otpauth:// link."
+        is FfiParseException.Malformed -> when (FieldLimits.fieldRefusedByCore(error.v1)) {
+            FieldLimits.Field.ISSUER -> "This code's issuer is too long for Ferrum (255 characters at most)."
+            FieldLimits.Field.ACCOUNT -> "This code's account name is too long for Ferrum (255 characters at most)."
+            FieldLimits.Field.NOTE -> "This code's note is too long for Ferrum (4,096 characters at most)."
+            FieldLimits.Field.SECRET -> "This code's secret key is too long for Ferrum (1,024 characters at most)."
+            null -> "This QR code isn't a valid otpauth:// link."
+        }
         is FfiParseException.WrongScheme ->
             "This QR code uses a different link type Ferrum doesn't support."
         is FfiParseException.UnsupportedType ->
@@ -81,8 +99,15 @@ object FfiErrorMessages {
             "That passphrase doesn't open this file. Check it and try again."
         is FfiVaultException.Tampered ->
             "This file has been modified or corrupted and can't be opened."
-        is FfiVaultException.Malformed ->
-            "This isn't a valid Ferrum vault file."
+        is FfiVaultException.Malformed -> when (FieldLimits.fieldRefusedByCore(error.v1)) {
+            // `addEntry` and `updateEntry` refusing a text over its limit — see the class
+            // comment. Said about the account, not about a file: no file is involved.
+            FieldLimits.Field.ISSUER -> "The issuer is too long for Ferrum (255 characters at most)."
+            FieldLimits.Field.ACCOUNT -> "The account name is too long for Ferrum (255 characters at most)."
+            FieldLimits.Field.NOTE -> "The note is too long for Ferrum (4,096 characters at most)."
+            FieldLimits.Field.SECRET -> "The secret key is too long for Ferrum (1,024 characters at most)."
+            null -> "This isn't a valid Ferrum vault file."
+        }
         is FfiVaultException.UnsupportedFormat ->
             "This isn't a Ferrum vault file."
         is FfiVaultException.UnsupportedVersion ->

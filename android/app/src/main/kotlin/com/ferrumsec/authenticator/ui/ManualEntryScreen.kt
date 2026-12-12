@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ferrumsec.authenticator.FfiErrorMessages
+import com.ferrumsec.authenticator.FieldLimits
 import com.ferrumsec.authenticator.PendingDraft
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
 import uniffi.ferrum_ffi.FfiAlgorithm
@@ -49,6 +50,10 @@ import uniffi.ferrum_ffi.validateManualEntry
  * [validateManualEntry] on Save — never hand-parsed/validated in Kotlin (I3). An invalid secret
  * (or any other field) is rejected inline, right here, before anything reaches Confirm entry or
  * the vault.
+ *
+ * The one thing this screen works out for itself is how *long* the issuer, the account name and
+ * the key are ([FieldLimits]) — counting, not parsing — so that a text over the core's limit is
+ * explained under its own field, as it is typed or pasted, and never shortened to fit.
  */
 @Composable
 fun ManualEntryScreen(
@@ -65,8 +70,20 @@ fun ManualEntryScreen(
     var counter by remember { mutableStateOf("0") }
     var errorText by remember { mutableStateOf<String?>(null) }
 
+    // The length limits, counted as the core counts them and on exactly what `save` passes it
+    // (a blank issuer goes as "no issuer"). Nothing is ever cut to fit: an over-long text stays
+    // in its field as typed or pasted, says so underneath, and keeps Continue off until the
+    // user has shortened it. The key is only counted here, in place — no copy of it is made.
+    val issuerProblem = remember(issuer) { FieldLimits.problem(FieldLimits.Field.ISSUER, issuer.ifBlank { null }) }
+    val accountProblem = remember(account) { FieldLimits.problem(FieldLimits.Field.ACCOUNT, account) }
+    val secretProblem = remember(secret) { FieldLimits.problem(FieldLimits.Field.SECRET, secret) }
+    val fieldsCanBeSaved = issuerProblem == null && accountProblem == null && secretProblem == null
+
     fun save() {
         errorText = null
+        // Continue is off while this is false; checked again here so that nothing but a field
+        // the core can take is ever handed to it.
+        if (!fieldsCanBeSaved) return
         val digitsValue = digits.toUIntOrNull()
         if (digitsValue == null) {
             errorText = "The number of digits isn't valid."
@@ -111,9 +128,19 @@ fun ManualEntryScreen(
                     .padding(horizontal = 20.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
-                FerrumTextField(label = "Issuer (optional)", value = issuer, onValueChange = { issuer = it })
+                FerrumTextField(
+                    label = "Issuer (optional)",
+                    value = issuer,
+                    onValueChange = { issuer = it },
+                    problem = issuerProblem,
+                )
                 Spacer(modifier = Modifier.height(12.dp))
-                FerrumTextField(label = "Account", value = account, onValueChange = { account = it })
+                FerrumTextField(
+                    label = "Account",
+                    value = account,
+                    onValueChange = { account = it },
+                    problem = accountProblem,
+                )
                 Spacer(modifier = Modifier.height(12.dp))
                 // The setup key: shown as typed (it has to be checked against its source), but
                 // on a keyboard that does not learn from it — see [SecretFieldKeyboard].
@@ -122,6 +149,7 @@ fun ManualEntryScreen(
                     value = secret,
                     onValueChange = { secret = it },
                     keyboardOptions = SecretFieldKeyboard.options,
+                    problem = secretProblem,
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 FerrumTextField(
@@ -151,6 +179,8 @@ fun ManualEntryScreen(
                 Spacer(modifier = Modifier.height(24.dp))
                 Button(
                     onClick = { save() },
+                    // Off only for what the fields above already explain underneath themselves.
+                    enabled = fieldsCanBeSaved,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -172,14 +202,17 @@ private fun FerrumTextField(
     value: String,
     onValueChange: (String) -> Unit,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    /** Why what is in the field can't be saved (`FieldLimits`), or `null`. Shown underneath. */
+    problem: String? = null,
 ) {
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
         label = { Text(label) },
         singleLine = true,
+        isError = problem != null,
         keyboardOptions = keyboardOptions,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().fieldProblem(problem),
         colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = FerrumColors.Accent,
             unfocusedBorderColor = FerrumColors.Border,
@@ -187,8 +220,17 @@ private fun FerrumTextField(
             unfocusedTextColor = FerrumColors.TextPrimary,
             focusedLabelColor = FerrumColors.Accent,
             unfocusedLabelColor = FerrumColors.TextSecondary,
+            // The field's own text stays readable while it is over its limit; the outline and
+            // label take the colour of the message underneath.
+            errorBorderColor = FerrumColors.Warning,
+            errorLabelColor = FerrumColors.Warning,
+            errorTextColor = FerrumColors.TextPrimary,
+            errorCursorColor = FerrumColors.Warning,
         ),
     )
+    if (problem != null) {
+        FieldProblemText(problem)
+    }
 }
 
 @Composable

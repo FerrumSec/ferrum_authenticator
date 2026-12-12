@@ -13,6 +13,18 @@ object ExportWarnings {
     const val ENCRYPTED_EXPORT_WARNING =
         "Ferrum cannot recover this passphrase.\nKeep it in your password manager."
 
+    /**
+     * `s8`'s "Backup is the only way back" note (Quar node `s8_backup_note`; wording approved by
+     * the owner): why to export at all. The vault key lives in this phone's secure hardware and
+     * is lost with the phone, with a reset — and with the screen lock, which is the case nobody
+     * expects: removing it makes the platform destroy the key, and the vault can then never be
+     * opened again. The onboarding step that sets up the lock says the same from the other
+     * side (`ui.OnboardingCopy.SCREEN_LOCK_NOTICE`).
+     */
+    const val BACKUP_IS_THE_ONLY_WAY_BACK =
+        "A backup is the only way to get your accounts back if this phone is lost, reset, or its " +
+            "screen lock is removed."
+
     /** FR-EX-3 (plaintext export): about the file itself being readable, with no passphrase at all. */
     const val PLAINTEXT_EXPORT_WARNING_TITLE = "This file is NOT encrypted."
     const val PLAINTEXT_EXPORT_WARNING_BODY =

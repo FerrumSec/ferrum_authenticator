@@ -64,6 +64,12 @@ there until JNA is raised.)
   The wipe catches everything it can be thrown (a core panic arrives as UniFFI's
   `InternalException`, which is not a `RuntimeException`) and always reports that it ended, so a
   failed wipe can neither crash the app nor leave an unlock waiting.
+- **The prompt is only ever asked for from an Activity that is in front.** `BiometricPrompt`
+  asked of a stopped Activity does nothing at all — no prompt, no callback — and the Lock screen
+  waiting for its answer stays disabled. So `AppViewModel.unlockVault` waits for a real
+  `ON_RESUME` (`Lifecycle.awaitResumed`, `ResumedHost.kt`) as the last thing before it asks for
+  the key, after the wait above, which is long enough for the user to have left the app. On
+  their return the prompt comes up, as it does when the Lock screen first appears.
 - **Using the vault** goes through `VaultRepository`: `read(whenLocked) { }` for something being
   drawn, `inSession { }` for anything that suspends. `inSession` hands a result back only if the
   session it started in is still the open one; otherwise the result is discarded (bytes are
@@ -75,6 +81,34 @@ there until JNA is raised.)
   short list names `FfiEntryDraft`, `FfiCodeParams`, `FfiCxfExportResult` or `secretBase32` —
   generated records whose `toString()` prints the secret — or if app code calls a logging or
   saved-instance-state API. A draft travels inside `PendingDraft`, whose text form says nothing.
+
+### Length limits on what is typed
+
+The core limits an account's issuer and name to 255 characters, its note to 4,096 and its
+secret to 1,024 (`FORMAT.md` §3a), at every way in. `FieldLimits` is the shell's side of that,
+in one object, and the fields that take those texts — Manual entry's three, and the Edit form's
+three on Entry detail — all go through it:
+
+- **Nothing is ever cut to fit**, typed or pasted. A text over its limit stays in its field,
+  says so underneath ("Issuer can be at most 255 characters."), and keeps Continue or Save off.
+- **It counts what the core counts**: Unicode scalar values, not `String.length` (an emoji is
+  one character and two UTF-16 units); for the setup key, the characters that are neither
+  whitespace nor `=`, where "whitespace" is the core's list and not `Char.isWhitespace()`'s. The
+  key is counted in place — no trimmed or filtered copy of a seed is made — and never decoded.
+- **It checks what will be sent**, so a blank issuer or note, which goes to the core as "none",
+  is never too long; and in the Edit form a field left exactly as the vault holds it is not held
+  to its limit, because the core does not look at it — an account saved before the limits, with
+  a longer name or note, can still be edited and that field shortened.
+- A text with half an emoji in it (an unpaired surrogate, which a paste can deliver) cannot be
+  handed to the core at all: the generated binding throws its own `CharacterCodingException`.
+  `FieldLimits` reports that under the field too. The passphrase fields and the pasted-list
+  field are not covered by it.
+
+Where the core refuses anyway — a scanned code, a link from another app — the refusal is a
+`Malformed` carrying one of four fixed texts, and `FfiErrorMessages` matches those exactly to say
+which field was too long instead of "isn't a valid otpauth:// link". The payload is compared,
+never shown. `LengthRefusalMessagesInstrumentedTest` drives the real core for each, so a change
+of wording there fails a test here.
 
 ### Edge-to-edge and back
 

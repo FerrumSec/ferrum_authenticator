@@ -92,6 +92,26 @@ class ThemeContrastInstrumentedTest {
     }
 
     @Test
+    fun theFieldLimitMessagesAndTheScreenLockNotices_areLegible_inBothThemes() {
+        assertAtLeast(
+            4.5,
+            listOf(
+                Pairing("a field's 'can be at most…' message on Manual entry (Warning on Background)", { it.warning }, { it.background }),
+                Pairing("the same message in the Edit dialog (Warning on Surface)", { it.warning }, { it.surface }),
+                Pairing("the backup note on Export and the notice on the lock step (TextSecondary on Background)", { it.textSecondary }, { it.background }),
+            ),
+        )
+        // The outline of a field that is over its limit is a graphic, not text.
+        assertAtLeast(
+            3.0,
+            listOf(
+                Pairing("an over-limit field's outline on Manual entry (Warning on Background)", { it.warning }, { it.background }),
+                Pairing("an over-limit field's outline in the Edit dialog (Warning on Surface)", { it.warning }, { it.surface }),
+            ),
+        )
+    }
+
+    @Test
     fun glyphs_areVisible_onTheFillTheySitOn_inBothThemes() {
         assertAtLeast(
             3.0,

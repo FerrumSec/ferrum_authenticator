@@ -1,6 +1,7 @@
 package com.ferrumsec.authenticator
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -35,6 +36,27 @@ class ExportWarningsInstrumentedTest {
     fun encryptedWarning_isAboutLosingThePassphrase_notFileReadability() {
         assertTrue(ExportWarnings.ENCRYPTED_EXPORT_WARNING.contains("passphrase"))
         assertFalse(ExportWarnings.ENCRYPTED_EXPORT_WARNING.contains("NOT encrypted"))
+    }
+
+    // --- The screen-lock notices (wording approved by the owner, 2026-12-11) --------------------------
+
+    @Test
+    fun theExportScreensBackupNote_isTheApprovedSentence_asInTheDesignFile() {
+        // Quar `s8_backup_note`. It names the three ways the key is lost — the third is the one
+        // nobody expects, and the reason the note exists.
+        assertEquals(
+            "A backup is the only way to get your accounts back if this phone is lost, reset, or its screen lock is removed.",
+            ExportWarnings.BACKUP_IS_THE_ONLY_WAY_BACK,
+        )
+        assertNotEquals(ExportWarnings.ENCRYPTED_EXPORT_WARNING, ExportWarnings.BACKUP_IS_THE_ONLY_WAY_BACK)
+    }
+
+    @Test
+    fun theLockSetupStepsNotice_isTheApprovedSentence() {
+        assertEquals(
+            "If you remove this phone's screen lock, Ferrum can no longer open your vault. Keep a backup.",
+            com.ferrumsec.authenticator.ui.OnboardingCopy.SCREEN_LOCK_NOTICE,
+        )
     }
 
     @Test

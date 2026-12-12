@@ -42,7 +42,9 @@ import uniffi.ferrum_ffi.validateManualEntry
  * 3. a result that arrives after its session has ended is discarded — after a lock, and after a
  *    lock and an unlock, which is a different session;
  * 4. an import in flight across a lock writes nothing and publishes nothing;
- * 5. an open vault on a phone that has lost its secure screen lock locks on return.
+ * 5. an open vault on a phone that has lost its secure screen lock locks on return;
+ * 6. an unlock waits for the last session's save, and then for the Activity to be in front,
+ *    before it asks for the key — a prompt asked for from anywhere else is never answered.
  */
 @RunWith(AndroidJUnit4::class)
 class VaultSessionInstrumentedTest {
@@ -412,7 +414,16 @@ class VaultSessionInstrumentedTest {
         lateinit var activity: androidx.fragment.app.FragmentActivity
         onMain { activity = androidx.fragment.app.FragmentActivity() }
 
-        val unlocking = async(Dispatchers.Main) { runCatching { viewModel.unlockVault(activity) } }
+        // The Activity counts as in front throughout (this test is about the other wait; the
+        // tests below are about that one). The key is asked for exactly as the app asks.
+        val unlocking = async(Dispatchers.Main) {
+            runCatching {
+                viewModel.unlockVault(
+                    awaitHostResumed = {},
+                    obtainKey = { viewModel.vaultKeyManager.getOrCreateVaultKey(activity) },
+                )
+            }
+        }
         delay(600)
 
         assertFalse("still waiting: it has not gone on to the key", unlocking.isCompleted)
@@ -425,6 +436,207 @@ class VaultSessionInstrumentedTest {
         val outcome = kotlinx.coroutines.withTimeout(10_000) { unlocking.await() }
         assertTrue("got ${outcome.exceptionOrNull()}", outcome.exceptionOrNull() is VaultUnopenableException)
         assertEquals(1, held.handlesOpened.get())
+    }
+
+    // --- ...and then for the Activity to be in front, before it asks for the key ----------------------
+
+    /**
+     * The lifecycle of the Activity an unlock's prompt would be shown from, moved by the test
+     * the way the system moves a real one. A real `LifecycleRegistry`, so that the app's own
+     * [awaitResumed] is what waits on it.
+     */
+    private inner class HostActivity : androidx.lifecycle.LifecycleOwner {
+        private lateinit var registry: androidx.lifecycle.LifecycleRegistry
+        override val lifecycle: androidx.lifecycle.Lifecycle get() = registry
+
+        init {
+            onMain { registry = androidx.lifecycle.LifecycleRegistry(this) }
+        }
+
+        val state: androidx.lifecycle.Lifecycle.State get() = registry.currentState
+
+        /** How many observers are registered; asked on the main thread, as the registry insists. */
+        val observers: Int
+            get() {
+                var count = -1
+                onMain { count = registry.observerCount }
+                return count
+            }
+
+        /** In front: created, started, resumed. */
+        fun comesToTheFront() = onMain { registry.currentState = androidx.lifecycle.Lifecycle.State.RESUMED }
+
+        /** On screen but not in front — started, not resumed: where a returning Activity is just before ON_RESUME. */
+        fun isOnlyVisible() = onMain { registry.currentState = androidx.lifecycle.Lifecycle.State.STARTED }
+
+        /** The user leaves the app: paused, then stopped. */
+        fun isLeft() = onMain { registry.currentState = androidx.lifecycle.Lifecycle.State.CREATED }
+    }
+
+    /** A vault that was just locked with a save still inside it: the next unlock has to wait. */
+    private fun lockedWithASaveStillInFlight(): Pair<HeldWipe, AppViewModel> {
+        scratch.writeVaultFile()
+        val held = HeldWipe(scratch)
+        val viewModel = scratch.newViewModel(repository = held.repository)
+        onMain { viewModel.openVault(scratch.vaultKey.copyOf()) }
+        onMain { viewModel.lockVault() }
+        assertTrue(viewModel.isLocked)
+        assertTrue(viewModel.vaultRepository.isPreviousSessionStillEnding)
+        return held to viewModel
+    }
+
+    @Test
+    fun anUnlockThatWaitedForASave_asksForTheKey_onlyOnceTheActivityIsInFrontAgain() = runBlocking {
+        // The third review's finding. The Lock screen says "Finishing a save from before Ferrum
+        // locked…"; the user leaves the app; the save lands while they are away. The prompt
+        // used to be asked for right then — of a stopped Activity, which drops the request
+        // without a word — and the Lock screen, still waiting for an answer, stayed disabled
+        // until the Activity was re-created.
+        val (held, viewModel) = lockedWithASaveStillInFlight()
+        val host = HostActivity()
+        host.comesToTheFront() // the Lock screen is up and Unlock is tapped
+        val hostStateWhenTheKeyWasAskedFor = java.util.concurrent.CopyOnWriteArrayList<androidx.lifecycle.Lifecycle.State>()
+
+        val unlocking = async(Dispatchers.Main) {
+            viewModel.unlockVault(
+                awaitHostResumed = { host.lifecycle.awaitResumed() },
+                obtainKey = {
+                    // Where the app shows the prompt. A prompt can only be answered if this is
+                    // RESUMED at this very moment.
+                    hostStateWhenTheKeyWasAskedFor += host.state
+                    scratch.vaultKey.copyOf()
+                },
+            )
+        }
+        delay(300)
+        assertFalse("waiting for the save", unlocking.isCompleted)
+
+        host.isLeft()
+        held.release.countDown() // the save lands while the app is in the background
+        kotlinx.coroutines.withTimeout(10_000) { held.repository.awaitPreviousSessionEnded() }
+        delay(700) // long enough for an unlock that nothing holds back to have gone on
+
+        assertEquals(
+            "no prompt may be asked for while the Activity is not in front",
+            emptyList<androidx.lifecycle.Lifecycle.State>(),
+            hostStateWhenTheKeyWasAskedFor.toList(),
+        )
+        assertFalse(unlocking.isCompleted)
+        assertTrue(viewModel.isLocked)
+
+        host.comesToTheFront() // the user is back
+        kotlinx.coroutines.withTimeout(10_000) { unlocking.await() }
+
+        assertEquals(listOf(androidx.lifecycle.Lifecycle.State.RESUMED), hostStateWhenTheKeyWasAskedFor.toList())
+        assertFalse("and the unlock goes through", viewModel.isLocked)
+        assertEquals(1, viewModel.vaultRepository.requireHandle().listEntries().size)
+        assertEquals("nothing is left watching the Activity", 0, host.observers)
+    }
+
+    @Test
+    fun anUnlockFromAnActivityThatStaysInFront_asksForTheKeyStraightAway() = runBlocking {
+        // The control, and the ordinary case: the wait for "in front" costs nothing there.
+        val (held, viewModel) = lockedWithASaveStillInFlight()
+        held.release.countDown()
+        kotlinx.coroutines.withTimeout(10_000) { held.repository.awaitPreviousSessionEnded() }
+        val host = HostActivity()
+        host.comesToTheFront()
+        val asked = java.util.concurrent.atomic.AtomicInteger(0)
+
+        kotlinx.coroutines.withTimeout(10_000) {
+            withContext(Dispatchers.Main) {
+                viewModel.unlockVault(
+                    awaitHostResumed = { host.lifecycle.awaitResumed() },
+                    obtainKey = {
+                        asked.incrementAndGet()
+                        assertEquals(androidx.lifecycle.Lifecycle.State.RESUMED, host.state)
+                        scratch.vaultKey.copyOf()
+                    },
+                )
+            }
+        }
+
+        assertEquals(1, asked.get())
+        assertFalse(viewModel.isLocked)
+        assertEquals(0, host.observers)
+    }
+
+    @Test
+    fun anUnlockStartedBeforeTheActivityIsInFront_waitsForIt_evenWithNoSaveToWaitFor() = runBlocking {
+        // The older form of the same bug: the Lock screen's first, automatic attempt, started
+        // on the way back from the background before ON_RESUME. The rule is now part of the
+        // unlock itself rather than of that one caller.
+        scratch.writeVaultFile()
+        val viewModel = scratch.newViewModel()
+        val host = HostActivity()
+        host.isOnlyVisible()
+        val asked = java.util.concurrent.atomic.AtomicInteger(0)
+
+        val unlocking = async(Dispatchers.Main) {
+            viewModel.unlockVault(
+                awaitHostResumed = { host.lifecycle.awaitResumed() },
+                obtainKey = {
+                    asked.incrementAndGet()
+                    scratch.vaultKey.copyOf()
+                },
+            )
+        }
+        delay(500)
+        assertEquals("visible is not in front: started, not resumed", 0, asked.get())
+        assertFalse(unlocking.isCompleted)
+
+        host.comesToTheFront()
+        kotlinx.coroutines.withTimeout(10_000) { unlocking.await() }
+        assertEquals(1, asked.get())
+        assertTrue(viewModel.vaultRepository.isOpen())
+    }
+
+    @Test
+    fun anUnlockAbandonedWhileItWaitsForTheActivity_endsAtOnce_asksForNothing_andLeavesNothingBehind() = runBlocking {
+        // Every way out of an attempt has to end it — that is what gives the Lock screen its
+        // controls back. This is the way out through the screen itself going away (the Activity
+        // is re-created while the app is in the background) during the new wait.
+        val (held, viewModel) = lockedWithASaveStillInFlight()
+        held.release.countDown()
+        kotlinx.coroutines.withTimeout(10_000) { held.repository.awaitPreviousSessionEnded() }
+        val host = HostActivity()
+        host.comesToTheFront()
+        host.isLeft()
+        val asked = java.util.concurrent.atomic.AtomicInteger(0)
+        val ended = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        val unlocking = async(Dispatchers.Main) {
+            try {
+                viewModel.unlockVault(
+                    awaitHostResumed = { host.lifecycle.awaitResumed() },
+                    obtainKey = {
+                        asked.incrementAndGet()
+                        scratch.vaultKey.copyOf()
+                    },
+                )
+            } finally {
+                ended.set(true) // the Lock screen's `isLoading = false`
+            }
+        }
+        delay(400)
+        assertFalse(unlocking.isCompleted)
+        assertEquals("the unlock is watching for the Activity to come back", 1, host.observers)
+
+        unlocking.cancel()
+        kotlinx.coroutines.withTimeout(5_000) { unlocking.join() }
+
+        assertTrue(ended.get())
+        assertEquals(0, asked.get())
+        assertEquals(0, host.observers)
+        assertTrue(viewModel.isLocked)
+        // ...and the next attempt, from the new screen, is an ordinary one.
+        host.comesToTheFront()
+        kotlinx.coroutines.withTimeout(10_000) {
+            withContext(Dispatchers.Main) {
+                viewModel.unlockVault(awaitHostResumed = { host.lifecycle.awaitResumed() }, obtainKey = { scratch.vaultKey.copyOf() })
+            }
+        }
+        assertFalse(viewModel.isLocked)
     }
 
     @Test

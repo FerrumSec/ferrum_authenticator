@@ -49,11 +49,10 @@ import com.ferrumsec.authenticator.R
 import com.ferrumsec.authenticator.VaultKeyStore
 import com.ferrumsec.authenticator.VaultUnopenable
 import com.ferrumsec.authenticator.VaultUnopenableException
+import com.ferrumsec.authenticator.awaitResumed
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
 import com.ferrumsec.authenticator.ui.theme.FerrumIconTint
-import kotlin.coroutines.resume
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import uniffi.ferrum_ffi.FfiVaultException
 
 /**
@@ -136,6 +135,12 @@ fun LockScreen(
         scope.launch {
             try {
                 if (finishingLastSave) {
+                    // Seconds, for a large import — long enough for the user to leave the app.
+                    // If they have, no prompt is asked for until they are back: `unlockVault`
+                    // waits for a real ON_RESUME as the last thing before it asks (third
+                    // review, 2026-12-11: the prompt used to be requested here from a stopped
+                    // Activity, was silently dropped, and this screen stayed disabled — see
+                    // `Lifecycle.awaitResumed`). The text below then simply waits with it.
                     viewModel.vaultRepository.awaitPreviousSessionEnded()
                     statusText = LockScreenCopy.UNLOCKING
                 }
@@ -157,6 +162,11 @@ fun LockScreen(
             } catch (e: Exception) {
                 statusText = "Unlock failed. Try again."
             } finally {
+                // Every way out of an attempt comes through here — unlocked, refused, failed,
+                // or cancelled because this screen went away — so the controls are never left
+                // off. What that relies on is that an attempt always *ends*: the only thing in
+                // it that waits on the system is the prompt, and the prompt is only asked for
+                // where it will be shown and answered (see above).
                 isLoading = false
             }
         }
@@ -172,8 +182,13 @@ fun LockScreen(
     // `true` forever, and every button on this screen stays permanently disabled — the user is
     // locked out with no way back in except force-stopping the app. Waiting for a real ON_RESUME
     // here, not just first composition, closes that race.
+    //
+    // `unlockVault` now waits for the same thing itself, as the last step before the prompt, so
+    // this wait is no longer what keeps the prompt safe. It stays because `attempt` reads the
+    // device first (is the vault openable, is there a screen lock) and sets what this screen
+    // says: that reading belongs to the moment the screen is actually in front.
     LaunchedEffect(Unit) {
-        awaitResumed(activity)
+        activity.lifecycle.awaitResumed()
         attempt()
     }
 
@@ -487,27 +502,4 @@ internal object LockScreenCopy {
 
     const val ERASE_NOT_CONFIRMED =
         "Ferrum checked again and this vault may still open, so nothing was erased. Try unlocking."
-}
-
-/**
- * Suspends until [activity]'s own lifecycle actually reaches `RESUMED` — a plain
- * `LifecycleEventObserver`, not `androidx.lifecycle:lifecycle-runtime-ktx`'s `withResumed` (not a
- * dependency of this module), so as not to add one just for this.  A no-op if already resumed
- * (the common case: the very first time the Lock screen appears, well after `onCreate`), and only
- * actually waits on the return-from-background race this fixes.
- */
-private suspend fun awaitResumed(activity: FragmentActivity) {
-    if (activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
-    suspendCancellableCoroutine { continuation ->
-        val observer = object : LifecycleEventObserver {
-            override fun onStateChanged(source: androidx.lifecycle.LifecycleOwner, event: Lifecycle.Event) {
-                if (event == Lifecycle.Event.ON_RESUME) {
-                    activity.lifecycle.removeObserver(this)
-                    continuation.resume(Unit)
-                }
-            }
-        }
-        activity.lifecycle.addObserver(observer)
-        continuation.invokeOnCancellation { activity.lifecycle.removeObserver(observer) }
-    }
 }

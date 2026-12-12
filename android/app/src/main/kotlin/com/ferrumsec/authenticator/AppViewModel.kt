@@ -347,8 +347,34 @@ class AppViewModel internal constructor(
      * [VaultKeyStore.lastUnlockForcedPasscode]), opens the vault with the resulting 32 raw bytes,
      * then immediately overwrites this process's only copy of those bytes — nothing secret
      * outlives this call (I2/I5).
+     *
+     * The prompt is only ever asked for from an Activity that is in front: see the other
+     * [unlockVault], which this is.
      */
-    suspend fun unlockVault(activity: FragmentActivity, userRequestedPasscodeOnly: Boolean = false) {
+    suspend fun unlockVault(activity: FragmentActivity, userRequestedPasscodeOnly: Boolean = false) =
+        unlockVault(
+            awaitHostResumed = { activity.lifecycle.awaitResumed() },
+            obtainKey = { vaultKeyManager.getOrCreateVaultKey(activity, userRequestedPasscodeOnly) },
+        )
+
+    /**
+     * The unlock, with its two dealings with the Activity as parameters: [awaitHostResumed]
+     * (suspend until it is in front) and [obtainKey] (show the prompt, hand back the vault
+     * key). The order is the point, and is why this exists as something a test can run without
+     * a live `BiometricPrompt`:
+     *
+     * 1. wait for the last session's save, if one is still in the vault;
+     * 2. **then** wait until the Activity is resumed;
+     * 3. only then ask for the key — with nothing that suspends in between.
+     *
+     * Step 1 can take seconds, and the user can leave the app during it. A prompt asked for
+     * from an Activity that is no longer in front is silently dropped, and the Lock screen that
+     * is waiting for its answer stays disabled ([awaitResumed] has the history). So the wait
+     * for "resumed" comes last, after every other wait, and here rather than in the screens:
+     * whoever calls this, and whatever it had to wait for first, the prompt is requested in the
+     * same run of the main thread in which the Activity was seen to be in front.
+     */
+    internal suspend fun unlockVault(awaitHostResumed: suspend () -> Unit, obtainKey: suspend () -> ByteArray) {
         try {
             // If the last session still has a save in the vault, it finishes first — before
             // the prompt, so that no key is held while waiting, and off the main thread. A new
@@ -356,7 +382,12 @@ class AppViewModel internal constructor(
             // ([VaultRepository.awaitPreviousSessionEnded]). Almost always there is nothing
             // to wait for.
             vaultRepository.awaitPreviousSessionEnded()
-            val keyBytes = vaultKeyManager.getOrCreateVaultKey(activity, userRequestedPasscodeOnly)
+            // Returns at once in the ordinary case: an unlock starts with a tap, or with the
+            // Lock screen appearing in front. It waits only if the user went away meanwhile —
+            // and then the prompt comes up when they are back, as it does when the Lock screen
+            // first appears.
+            awaitHostResumed()
+            val keyBytes = obtainKey()
             try {
                 openAfterAuthentication(keyBytes)
             } finally {

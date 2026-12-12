@@ -293,6 +293,22 @@ fun ExportScreen(
                 MetadataRow(label = "Format", value = ".ferrumvault")
                 MetadataRow(label = "Encryption", value = "Argon2id, XChaCha20-Poly1305")
 
+                // Design file (`s8_backup_note`, "Backup is the only way back"): "Exo 2 13.5
+                // 400", `#93a0b0`, left-aligned in the full 342-wide column at 1.4 line height,
+                // 21.6 below the Encryption row's text — of which that row's own bottom padding
+                // is 8 — and above the export button. Plain text, so TalkBack reads it in order
+                // and it grows with the system font size; it sits in this screen's one
+                // scrolling column with everything else, so at any size the button below it is
+                // reached by scrolling and never ends up under the system bars.
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = com.ferrumsec.authenticator.ExportWarnings.BACKUP_IS_THE_ONLY_WAY_BACK,
+                    color = FerrumColors.TextSecondary,
+                    fontSize = 13.5.sp,
+                    lineHeight = 18.9.sp,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
                 Spacer(modifier = Modifier.height(24.dp))
                 Button(
                     onClick = { startExport() },

@@ -55,6 +55,7 @@ import androidx.fragment.app.FragmentActivity
 import com.ferrumsec.authenticator.CodeAccessibility
 import com.ferrumsec.authenticator.EntryDetailActions
 import com.ferrumsec.authenticator.FfiErrorMessages
+import com.ferrumsec.authenticator.FieldLimits
 import com.ferrumsec.authenticator.HotpGenerateGate
 import com.ferrumsec.authenticator.QrCodeGenerator
 import com.ferrumsec.authenticator.SensitiveActionAuth
@@ -622,38 +623,67 @@ private fun EditEntryDialog(
     var account by remember { mutableStateOf(entry.account) }
     var note by remember { mutableStateOf(entry.note ?: "") }
 
+    // What Save will pass on: a blank issuer or note goes as "none".
+    val issuerToSave = issuer.takeIf { it.isNotBlank() }
+    val noteToSave = note.takeIf { it.isNotBlank() }
+
+    // The length limits ([FieldLimits]), on exactly what Save passes on, and never by cutting
+    // anything. A field left exactly as the vault holds it is not held to its limit — the core
+    // does not look at it — so an account saved before the limits existed, with a longer name
+    // or note, can still have its other fields edited, and that one shortened. Compared with
+    // the entry as the vault reports it now, which is what the core will compare with.
+    val issuerProblem = remember(issuerToSave, entry.issuer) {
+        FieldLimits.problemWithEdit(FieldLimits.Field.ISSUER, issuerToSave, entry.issuer)
+    }
+    val accountProblem = remember(account, entry.account) {
+        FieldLimits.problemWithEdit(FieldLimits.Field.ACCOUNT, account, entry.account)
+    }
+    val noteProblem = remember(noteToSave, entry.note) {
+        FieldLimits.problemWithEdit(FieldLimits.Field.NOTE, noteToSave, entry.note)
+    }
+    val fieldsCanBeSaved = issuerProblem == null && accountProblem == null && noteProblem == null
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = FerrumColors.Surface,
         title = { Text(text = "Edit account", color = FerrumColors.TextPrimary) },
         text = {
-            Column {
+            // Scrolls: three fields, a note of any length and a message under each of them do
+            // not fit a small screen at a large font size, and the dialog does not scroll its
+            // content by itself — it clips it. Save and Cancel stay where they are.
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
                     value = issuer,
                     onValueChange = { issuer = it },
                     label = { Text("Issuer") },
                     singleLine = true,
+                    isError = issuerProblem != null,
                     colors = editFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().fieldProblem(issuerProblem),
                 )
+                if (issuerProblem != null) FieldProblemText(issuerProblem)
                 Spacer(modifier = Modifier.height(10.dp))
                 OutlinedTextField(
                     value = account,
                     onValueChange = { account = it },
                     label = { Text("Account") },
                     singleLine = true,
+                    isError = accountProblem != null,
                     colors = editFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().fieldProblem(accountProblem),
                 )
+                if (accountProblem != null) FieldProblemText(accountProblem)
                 Spacer(modifier = Modifier.height(10.dp))
                 OutlinedTextField(
                     value = note,
                     onValueChange = { note = it },
                     label = { Text("Note") },
+                    isError = noteProblem != null,
                     colors = editFieldColors(),
                     keyboardOptions = KeyboardOptions.Default,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().fieldProblem(noteProblem),
                 )
+                if (noteProblem != null) FieldProblemText(noteProblem)
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = "The secret key and generated code are never changed here.",
@@ -665,9 +695,9 @@ private fun EditEntryDialog(
         confirmButton = {
             TextButton(
                 onClick = {
-                    onSave(issuer.takeIf { it.isNotBlank() }, account, note.takeIf { it.isNotBlank() })
+                    onSave(issuerToSave, account, noteToSave)
                 },
-                enabled = account.isNotBlank(),
+                enabled = account.isNotBlank() && fieldsCanBeSaved,
             ) {
                 Text(text = "Save", color = FerrumColors.Accent, fontWeight = FontWeight.SemiBold)
             }
@@ -686,6 +716,11 @@ private fun editFieldColors() = OutlinedTextFieldDefaults.colors(
     unfocusedBorderColor = FerrumColors.Border,
     focusedTextColor = FerrumColors.TextPrimary,
     unfocusedTextColor = FerrumColors.TextPrimary,
+    // Over its limit: the text stays readable, the outline and label take the message's colour.
+    errorBorderColor = FerrumColors.Warning,
+    errorLabelColor = FerrumColors.Warning,
+    errorTextColor = FerrumColors.TextPrimary,
+    errorCursorColor = FerrumColors.Warning,
 )
 
 /**

@@ -13,8 +13,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
@@ -97,7 +99,17 @@ fun ConfirmEntryScreen(
                 Text(text = "Confirm account", color = FerrumColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
             }
 
-            Column(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
+            // Scrolls. An issuer and an account name may each be 255 characters, and both are
+            // shown here in full, twice over at the largest font: without this the card took the
+            // whole screen and Save and Cancel were pushed off the bottom of it — an account the
+            // core accepts, and no way to confirm it. Nothing changes while everything fits.
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
