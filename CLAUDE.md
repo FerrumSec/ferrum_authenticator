@@ -19,8 +19,15 @@ owner's decisions of 2026-12-12 — **an import that asks which to keep** when a
 file is already on the phone and the two differ (`FORMAT.md` §6 and two §10 entries; one new
 screen, design `s10`, on both platforms; the core, each shell and the fixes were each reviewed).
 **Both phones carry that code since 2026-12-13** (`39f0360`; the owner confirmed both work,
-the device checklists in the fix plan are not done), and the fuzz gate must run on this
-code. The iPhone's round-1 checks are confirmed; the Samsung's are not all, the later changes
+the device checklists in the fix plan are not done). Later on 2026-12-13 the owner took
+fourteen more decisions ("Decisions taken by the owner on 2026-12-13" in the fix plan) and
+they were built and committed, **not pushed and not on a phone** (`3459713` core, `dd948fb`
+iOS, `18a04cc` Android): a core crash outside an import is said in one sentence and the app
+stays open (the core now makes every change to a copy, saved before it replaces the vault in
+memory); a backup file holding one `id` twice brings both accounts in when their secrets
+differ; the reminder remembers imports; links wait through an import on both platforms. The
+phones' libraries must be rebuilt from that core before any install (eleven checksums moved),
+and the fuzz gate must run on the final code. The iPhone's round-1 checks are confirmed; the Samsung's are not all, the later changes
 have device checks of their own, and **Android 11, the minimum supported version, has never
 been run** (emulator testing is on Android 16 only, by the owner's decision). A long list of
 deferred items is still open, and so are a few decisions that are the owner's (marked
@@ -190,7 +197,9 @@ the vault already has except by the user's answer; and when the file's copy of s
 found by its `id`, or by secret + issuer + account — offers something the vault's has not got, the
 import stops and the app asks which to keep (keep the phone's / use the file's / keep both) before
 anything is written. Timestamps decide nothing between a vault and a file. Entries from another
-app's file always get new `id`s.
+app's file always get new `id`s. A file that holds one `id` twice: with different secrets both
+come in, the one after under a new `id`; with the same secret the newer copy stands (owner,
+2026-12-13).
 
 ## Scope discipline
 

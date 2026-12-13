@@ -596,7 +596,7 @@ unchanged. The reviewer found every way in covered, nothing real refused, and:
               the design (`s10`), not with a decision.
             - **The backup reminder stays quiet after an import from a Ferrum backup adds
               accounts** — see the open item below.
-      - [ ] *(decided 2026-12-13: the shells remember the import — decision 2 of that day, below; open until both are built)* *(2026-12-12 — second review, finding 3; partly older than this change)*
+      - [x] *(decided 2026-12-13: the shells remember the import — decision 2 of that day, below; built in both, `dd948fb` and `18a04cc`)* *(2026-12-12 — second review, finding 3; partly older than this change)*
             `has_changed_since` goes by the entries' own dates, and an account an import adds
             from a `.ferrumvault` file keeps the file's dates (also under a new `id`, "Keep
             both"). The phone's last backup then lacks the account and the reminder says
@@ -721,9 +721,12 @@ Seen in that rehearsal and not looked into:
 - [x] An import that adds, changes and restores nothing still rewrites the vault file.
       *(Fixed in `3459713`: it writes nothing now. What opening the vault changed in memory
       then waits for the next real save — see "Found while building and reviewing" below.)*
-- [ ] Android: cancelling the system unlock prompt left "Unlock failed. Try again." on the Lock
+- [x] Android: cancelling the system unlock prompt left "Unlock failed. Try again." on the Lock
       screen. Not compared with the build before, so it may be old behaviour; a cancel is not a
-      failure and should not read as one.
+      failure and should not read as one. *(It was old: the build before did the same. Fixed in
+      `18a04cc`: a dismissal — the system's "user cancelled" or
+      "negative button" — reads "Locked"; every other ending keeps the failure sentence. On the
+      emulator, Back and leaving the app with the prompt up both read "Locked".)*
 
 **In the tree:** the field limits (`a258989`, `3ca7946`, `c3a6028`) and the import that asks
 (core, bindings, both shells; see the items above). Suites on the final tree, run by the
@@ -762,9 +765,14 @@ and the sheet lock) was read by the orchestrating session but not by an independ
 ### Decisions taken by the owner on 2026-12-13
 
 The open decisions were put to the owner one at a time, each with its options. The answer is in
-bold; the options not taken are named so that nobody re-argues them by accident. **The core's
-part is committed (`3459713`, 2026-12-13); the shells' parts are built and being verified on the
-final core; nothing of it is pushed or on a phone.** Ticked items name the commit.
+bold; the options not taken are named so that nobody re-argues them by accident. **Committed on
+2026-12-13, not pushed and not on a phone:** the core `3459713`, iOS `dd948fb`, Android
+`18a04cc`. Suites on that tree, run by the orchestrating session after the last change: core
+554 (clippy clean); iOS Mac-side 758 (9 skipped, they need the Simulator) and
+`build-for-testing`; Android 602 on the Android 16 emulator with the library rebuilt from
+`3459713`. **The iOS Simulator suite has not been run on it** (the owner runs it). An
+independent review of the core's copy-then-save change and the lock guard was still running at
+the commit. Ticked items name the commit.
 
 1. **A crash inside the core, outside the imports: say so, and stay open.** Every call into the
    vault, in both apps, catches the binding's own error, shows one fixed sentence where it
@@ -772,18 +780,21 @@ final core; nothing of it is pushed or on a phone.** Ticked items name the commi
    close.) The core already recovers a poisoned mutex, so the handle answers the next call.
    Not asked, and kept as on the import paths: a shell never reads, shows or logs the panic's
    text. One sentence, the same words in both apps.
-   - [ ] Android
-   - [ ] iOS (not surveyed outside the imports before this)
+   - [x] Android *(`18a04cc`; every handle method by reflection, the
+         empty list and Entry detail say the sentence instead of an empty state)*
+   - [x] iOS *(`dd948fb`; `lock()` and the passphrase meter cannot be caught from Swift, see
+         below; the core's guarantee for a broken-off change is in `3459713`)*
 2. **The backup reminder after an import: the apps remember the import.** Each shell records
    "an import changed the vault at T" beside "last export at T", and the reminder speaks when
    either the core's `has_changed_since` or that says so. (Not taken: the core stamps added
    accounts with the time of the import; leave the reminder quiet.) No change to the core or
    the format: an added account keeps the file's dates.
-   - [ ] Android
-   - [ ] iOS
+   - [x] Android *(`18a04cc`)*
+   - [x] iOS *(`dd948fb`; erase now forgets the last-export time and the dismissal too)*
 3. **A link that arrives while the questions are up is held until they are done, in both apps.**
    iOS changes; Android already does. (Not taken: both drop the import; leave the difference.)
-   - [ ] iOS
+   - [x] iOS *(`dd948fb`, by Android's rule: also while an import call is in the core and while
+         its result is on screen, and while anything covers the code list)*
 4. **A long note on the choices screen: left as built** — three lines, and "Keep both" is the
    safe answer for a note that cannot be read in full. (Not taken: a row that opens on a tap;
    always in full.) Closed.
@@ -806,7 +817,8 @@ final core; nothing of it is pushed or on a phone.** Ticked items name the commi
          holding an `id` twice is read — so the owner can narrow it)*
 9. **A pasted list is emptied as soon as the import starts, in both apps.** Android changes;
    iOS already does. (Not taken: keep the text until the import is done; leave the difference.)
-   - [ ] Android
+   - [x] Android *(`18a04cc`; the field is also a new one after each
+         wipe, so undo cannot bring the list back)*
 10. **A backed-out Google code can be scanned again after two seconds out of view: kept.**
     Closed.
 11. **The PRD's merge rules are brought up to date.**
@@ -829,6 +841,36 @@ final core; nothing of it is pushed or on a phone.** Ticked items name the commi
 
 From the independent reviews of the core change and of the Android change (2026-12-13). What
 the reviews found and the round fixed is not listed here; this is what stays open.
+
+- [ ] **Both apps: "No accounts yet" can still show over a vault that has accounts** — after a
+      read has answered "none" (a new or restored phone), the user adds or imports the first
+      accounts, the save goes through, and the read after it is broken off: the list keeps the
+      empty answer and draws the empty state under "N added". The empty state must need the
+      *latest* read to have answered empty. (iOS second review, finding 1; Android stated the
+      same behaviour as a consequence of its rule.)
+- [ ] **iOS: while the list is unread, Export is switched off and counts "0 accounts"**
+      (`Export/ExportView.swift`, `Export/PlainTextExportView.swift` read `session.entries`).
+      With the list failing to read, export is the one way to get the accounts out.
+- [ ] iOS comments and type documentation that still say "nothing was imported / added" for an
+      ending that also covers a broken-off call, or describe the core's old rollback
+      (`Import/ImportChoices.swift` `.failed`, `ConfirmEntry/ConfirmEntrySave.swift`
+      `.notAdded`, `Import/MigrationScan.swift`, `Vault/VaultSession.swift` near the import
+      funnel, `Vault/VaultFailureMessage.swift`); Android's import comments the same
+      (`ImportChoices.kt`, `ui/ImportGoogleAuthScreen.kt`). Not user-facing.
+- [ ] **(device)** iPhone: a link waiting while a file picker is up for a CXF, Aegis/2FAS/Proton
+      or Ente import — whether SwiftUI lowers the picker before or in the same turn as it hands
+      over the file. In the bad order Confirm entry opens over the import and its result is
+      never read (nothing is lost or ended).
+- [ ] **(device)** iPhone: a link arriving while "Delete this account?" is up (auto-lock not
+      "Immediately"): Confirm entry is pushed above Entry detail, and answering Delete may pop
+      Confirm entry instead of Entry detail (`EntryDetailView` pops by count). Older code.
+- [ ] iOS: the source-reading test that keeps every core call behind the one rule misses some
+      spellings (a rebinding of the handle inside the session, an error interpolated under a
+      name bound by `as?`/`as NSError`, a declared error's text payload, writes to standard
+      error). A guard against a mistake, as on Android.
+- [ ] Before any install: the device libraries (`core/target/aarch64-apple-ios/…`, and
+      Android's arm64 library) must be rebuilt from `3459713` or later; the bindings moved
+      eleven checksums.
 
 - [ ] **(to tell the owner)** "With the same secret the newer one stands" still passes over
       something a file holds: two entries under one `id` with one secret and *other names*
