@@ -277,7 +277,7 @@ final class VaultLockWipeTests: XCTestCase {
         // the app's own registry, which is what `lock()` wipes.
         let secrets = SecretHolderRegistry.shared
         let (session, _) = try await unlockedSession(secrets: secrets)
-        let deepLink = DeepLinkCoordinator()
+        let deepLink = DeepLinkCoordinator(activity: ImportActivity())
         deepLink.handle(url: Self.link)
         let held = try XCTUnwrap(deepLink.pendingDraft)
 
@@ -302,7 +302,7 @@ final class VaultLockWipeTests: XCTestCase {
             unlockResult: .failure(VaultKeyStoreError.authenticationFailed(-128))
         )
         let session = makeSession(keys, secrets: secrets)
-        let deepLink = DeepLinkCoordinator()
+        let deepLink = DeepLinkCoordinator(activity: ImportActivity())
         let drafts = PendingEntryDrafts(registry: secrets)
 
         deepLink.handle(url: Self.link)
@@ -322,7 +322,7 @@ final class VaultLockWipeTests: XCTestCase {
 
         // What the code list does with it once it is on screen.
         let draft = try XCTUnwrap(deepLink.pendingDraft)
-        deepLink.consumePendingDraft()
+        _ = deepLink.takePendingDraft()
         let token = drafts.hold(draft)
 
         XCTAssertNil(deepLink.pendingDraft, "consumed: handed over exactly once")
@@ -335,11 +335,11 @@ final class VaultLockWipeTests: XCTestCase {
         // After that it is a Confirm-entry draft, which a lock drops.
         let secrets = SecretHolderRegistry()
         let (session, _) = try await unlockedSession(secrets: secrets)
-        let deepLink = DeepLinkCoordinator()
+        let deepLink = DeepLinkCoordinator(activity: ImportActivity())
         let drafts = PendingEntryDrafts(registry: secrets)
         deepLink.handle(url: Self.link)
         let token = drafts.hold(try XCTUnwrap(deepLink.pendingDraft))
-        deepLink.consumePendingDraft()
+        _ = deepLink.takePendingDraft()
 
         session.lock()
 
@@ -352,7 +352,7 @@ final class VaultLockWipeTests: XCTestCase {
         // Pinned as a fact about the type, so that the exception cannot be
         // undone by registering it "for consistency".
         let registry = SecretHolderRegistry()
-        let deepLink = DeepLinkCoordinator()
+        let deepLink = DeepLinkCoordinator(activity: ImportActivity())
         deepLink.handle(url: Self.link)
 
         XCTAssertFalse((deepLink as AnyObject) is any SecretHolder)
@@ -363,10 +363,10 @@ final class VaultLockWipeTests: XCTestCase {
 
     @MainActor
     func testAHeldLinkIsDroppedByBeingConsumedOrReplacedByAMalformedOne() {
-        let deepLink = DeepLinkCoordinator()
+        let deepLink = DeepLinkCoordinator(activity: ImportActivity())
 
         deepLink.handle(url: Self.link)
-        deepLink.consumePendingDraft()
+        _ = deepLink.takePendingDraft()
         XCTAssertNil(deepLink.pendingDraft, "handed to Confirm entry")
 
         deepLink.handle(url: Self.link)

@@ -229,7 +229,7 @@ final class VaultSessionRealCoreLockTests: XCTestCase {
         }
         await assertEndsQuietly("exportOtpauthList") { _ = try await session.exportOtpauthList() }
         await assertEndsQuietly("exportCxf") { _ = try await session.exportCxf() }
-        XCTAssertNil(session.findDuplicate(draft: draft))
+        XCTAssertThrowsError(try session.findDuplicate(draft: draft)) { XCTAssertEqual($0 as? VaultSessionError, .notUnlocked) }
         XCTAssertFalse(session.hasChangedSince(unixTime: 0))
         session.refreshEntries()
 

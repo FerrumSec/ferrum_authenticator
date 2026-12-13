@@ -27,7 +27,7 @@ enum ImportSizeLimit {
     /// The one message for anything over the limit, file or pasted text.
     /// "8 MB" is how Files shows it; the limit itself is a little above
     /// that, so nothing Files calls 8 MB or less is refused.
-    static let tooLargeMessage = "That is too large to import. Ferrum imports at most 8 MB at a time."
+    static let tooLargeMessage = "That is more than Ferrum will import at once (the limit is 8 MB), so nothing was imported."
 
     struct TooLarge: Error, Equatable {}
 

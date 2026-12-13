@@ -178,7 +178,12 @@ final class ImportSizeLimitTests: XCTestCase {
     // MARK: The message
 
     func testThereIsOneFixedMessageAndItNamesTheLimit() {
-        XCTAssertTrue(ImportSizeLimit.tooLargeMessage.contains("too large"))
-        XCTAssertTrue(ImportSizeLimit.tooLargeMessage.contains("8 MB"))
+        // The same words as Android (2026-12-13). It read "That is too
+        // large to import. Ferrum imports at most 8 MB at a time."
+        XCTAssertEqual(
+            ImportSizeLimit.tooLargeMessage,
+            "That is more than Ferrum will import at once (the limit is 8 MB), so nothing was imported."
+        )
+        XCTAssertEqual(ImportLimitRefusal.tooLarge.message, ImportSizeLimit.tooLargeMessage)
     }
 }

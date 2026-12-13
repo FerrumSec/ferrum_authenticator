@@ -42,21 +42,35 @@ final class VaultFailureMessageTests: XCTestCase {
             }),
             ("delete", {
                 VaultFailureMessage.message(
-                    for: $0,
+                    forChange: $0,
                     notAuthenticated: VaultFailureMessage.deleteNotAuthenticated,
                     otherwise: VaultFailureMessage.couldNotDeleteAccount
                 )
             }),
         ]
-        let fallbacks = [
-            VaultFailureMessage.couldNotSaveAccount, VaultFailureMessage.couldNotSaveChange,
-            VaultFailureMessage.couldNotGenerateCode,
+        // A change — add, edit, star, new order, next counter-based code.
+        for fallback in changeFallbacks {
+            mappers.append((fallback, { VaultFailureMessage.message(forChange: $0, otherwise: fallback) }))
+        }
+        // Reading a code, a link, or details typed by hand.
+        let readingFallbacks = [
+            VaultFailureMessage.couldNotCheckDetails, VaultFailureMessage.couldNotReadCode,
+            VaultFailureMessage.couldNotReadLink,
         ]
-        for fallback in fallbacks {
+        for fallback in readingFallbacks {
             mappers.append((fallback, { VaultFailureMessage.message(for: $0, otherwise: fallback) }))
         }
         return mappers
     }()
+
+    private static let changeFallbacks = [
+        VaultFailureMessage.couldNotSaveAccount, VaultFailureMessage.couldNotSaveChange,
+        VaultFailureMessage.couldNotGenerateCode,
+    ]
+
+    /// The mappers of the seven places a change can fail (delete, and the
+    /// three fallbacks the other six are called with).
+    private static let changeMappers = everyMapper.filter { $0.0 == "delete" || changeFallbacks.contains($0.0) }
 
     private static let everyFixedSentence: [String] = [
         VaultFailureMessage.couldNotSaveAccount, VaultFailureMessage.couldNotSaveChange,
@@ -69,6 +83,9 @@ final class VaultFailureMessageTests: XCTestCase {
         ImportFailureMessage.notReadableText, ImportFailureMessage.couldNotImportList,
         ImportFailureMessage.couldNotReadScannedCode, ImportSizeLimit.tooLargeMessage,
         ImportChoicesText.couldNotSaveVault, ImportChoicesText.interrupted,
+        VaultFailureMessage.brokeOff, VaultFailureMessage.couldNotSaveVault,
+        VaultFailureMessage.couldNotMakeChange, ImportFailureMessage.couldNotFinishImport,
+        ImportLimitRefusal.tooManyAccounts.message, ImportLimitRefusal.tooManyUnusable.message,
     ]
 
     private static let marker = "RAW_ERROR_TEXT_MARKER"
@@ -184,9 +201,15 @@ final class VaultFailureMessageTests: XCTestCase {
             let expected = VaultFileErrorMessage.message(for: error)
             XCTAssertNotNil(expected, "\(error)")
             for (name, mapper) in Self.everyMapper {
-                if case .Io = error, name.hasPrefix("import") {
-                    // The one exception, and the import screens' own: see
-                    // the test below.
+                if case .Io = error {
+                    // The one exception: a write that failed is said in
+                    // the words of the flow it happened in — pinned, for
+                    // every mapper, in the test below.
+                    continue
+                }
+                if case .Malformed = error, Self.changeMappers.contains(where: { $0.0 == name }) {
+                    // And one more, in a change only: no file is involved
+                    // there. See `testAChangeTheCoreRefuses…`.
                     continue
                 }
                 XCTAssertEqual(mapper(error), expected, "\(name): \(error)")
@@ -197,6 +220,68 @@ final class VaultFailureMessageTests: XCTestCase {
             VaultFailureMessage.message(for: parseError, otherwise: "x"),
             AddAccountErrorMessage.message(for: parseError)
         )
+    }
+
+    func testAWriteThatFailedIsSaidInTheWordsOfTheFlowItHappenedIn() {
+        // `Io` has no sentence that is right everywhere, and the test
+        // above skips it — so it is pinned here, flow by flow, for every
+        // mapper a screen calls. The core answers with it only where it
+        // saves the vault: a change, and an import. If it ever comes from
+        // somewhere else, this is where it is seen what that screen would
+        // say — and none but those two may say the vault could not be
+        // saved.
+        let notChanged = "Ferrum couldn't save your vault. Nothing was changed."
+        let notImported = "Ferrum couldn't save your vault. Nothing was imported."
+        let said: [String: String] = [
+            // A change: add, edit, star, new order, next counter-based
+            // code — and delete.
+            VaultFailureMessage.couldNotSaveAccount: notChanged,
+            VaultFailureMessage.couldNotSaveChange: notChanged,
+            VaultFailureMessage.couldNotGenerateCode: notChanged,
+            "delete": notChanged,
+            // An import, whatever is being imported.
+            "import": notImported,
+            "import a list": notImported,
+            "import a scanned code": notImported,
+            // Nothing else saves the vault. Each says its own sentence for
+            // something that did not work.
+            "export": "Ferrum couldn't create the export. Try again.",
+            "show QR": "Ferrum couldn't show the QR code. Try again.",
+            VaultFailureMessage.couldNotCheckDetails: "Ferrum couldn't check those details. Try again.",
+            VaultFailureMessage.couldNotReadCode: "Ferrum couldn't read that code. Try again.",
+            VaultFailureMessage.couldNotReadLink: "Ferrum couldn't read that link.",
+        ]
+        XCTAssertEqual(Set(said.keys), Set(Self.everyMapper.map(\.0)), "every mapper a screen calls is pinned")
+        for (name, mapper) in Self.everyMapper {
+            for error in [FfiVaultError.Io(Self.marker), .Io("")] {
+                XCTAssertEqual(mapper(error), said[name], name)
+            }
+        }
+        // The two ways into an export, and the answer to an import's
+        // questions.
+        XCTAssertEqual(
+            ExportFailureMessage.failure(for: FfiVaultError.Io(""), blockers: { [] }, entries: []),
+            .message("Ferrum couldn't create the export. Try again.")
+        )
+        XCTAssertEqual(
+            ImportChoicesText.failure(for: FfiVaultError.Io("")), .leave(message: notImported, stillWaits: false)
+        )
+        // Opening the vault is a read, and says so.
+        XCTAssertEqual(VaultFileErrorMessage.message(for: .Io("")), "Ferrum couldn't read that file.")
+
+        // The other failed save — what was sealed did not read back — is
+        // a change's and an import's in the same way, and nobody else's.
+        let notReadBack = FfiVaultError.Malformed(FailedSave.readBackCoreText)
+        for (name, mapper) in Self.everyMapper {
+            switch said[name] {
+            case notChanged?:
+                XCTAssertEqual(mapper(notReadBack), notChanged, name)
+            case notImported?:
+                XCTAssertEqual(mapper(notReadBack), notImported, name)
+            default:
+                XCTAssertFalse((mapper(notReadBack) ?? "").contains("couldn't save your vault"), name)
+            }
+        }
     }
 
     func testAnImportTheVaultCouldNotBeSavedAfterSaysSoOnEveryImportScreen() {
@@ -220,14 +305,225 @@ final class VaultFailureMessageTests: XCTestCase {
         XCTAssertEqual(
             ImportFailureMessage.message(for: CocoaError(.fileReadNoPermission)), ImportFailureMessage.couldNotReadFile
         )
-        // Only the import screens: every other flow says `Io` as it did —
-        // the general sentence, whatever that is.
-        let general = VaultFileErrorMessage.message(for: .Io(""))
-        XCTAssertNotEqual(general, "Ferrum couldn't save your vault. Nothing was imported.")
-        XCTAssertEqual(ExportFailureMessage.message(for: FfiVaultError.Io("")), general)
+    }
+
+    func testASaveThatFailsOutsideAnImportSaysThatNothingWasChanged() {
+        // 2026-12-13, the same words as Android. Adding an account,
+        // editing or deleting one, a star, a new order, the next
+        // counter-based code: the core writes nothing and leaves its
+        // memory as it was. These flows used to read "Ferrum couldn't
+        // read that file." for it.
+        let sentence = "Ferrum couldn't save your vault. Nothing was changed."
+        XCTAssertEqual(VaultFailureMessage.couldNotSaveVault, sentence)
+        let failedSaves: [FfiVaultError] = [
+            .Io(Self.marker), .Io(""),
+            // What was sealed did not read back: the core's one fixed text.
+            .Malformed("the newly sealed vault did not read back correctly; nothing was written and the existing vault file is unchanged"),
+        ]
+        let fallbacks = [
+            VaultFailureMessage.couldNotSaveAccount, VaultFailureMessage.couldNotSaveChange,
+            VaultFailureMessage.couldNotGenerateCode, VaultFailureMessage.couldNotDeleteAccount,
+        ]
+        XCTAssertEqual(Self.changeMappers.count, 4, "delete, and the three fallbacks the other changes use")
+        for error in failedSaves {
+            XCTAssertTrue(FailedSave.isOne(error), "\(error)")
+            for fallback in fallbacks {
+                XCTAssertEqual(VaultFailureMessage.message(forChange: error, otherwise: fallback), sentence, "\(error)")
+            }
+            for (name, mapper) in Self.changeMappers {
+                XCTAssertEqual(mapper(error), sentence, "\(name): \(error)")
+            }
+            // An import says its own: nothing was *imported*.
+            XCTAssertEqual(
+                ImportFailureMessage.message(for: error), "Ferrum couldn't save your vault. Nothing was imported.", "\(error)"
+            )
+            XCTAssertEqual(
+                ImportFailureMessage.message(for: error, otherwise: ImportFailureMessage.couldNotImportList),
+                "Ferrum couldn't save your vault. Nothing was imported."
+            )
+        }
+        // Opening the vault is a read, and still says so.
+        XCTAssertEqual(VaultFileErrorMessage.message(for: .Io("")), "Ferrum couldn't read that file.")
+    }
+
+    func testTheCoreRefusingWhatItWasGivenIsNotAFailedSave() {
+        // Review, 2026-12-13: only a write that failed and the core's
+        // fixed read-back failure are failed saves. A draft the core will
+        // not take, a field over its length, a file that is not one of its
+        // own — none of them may read "couldn't save".
+        let refusals: [FfiVaultError] = [
+            .Malformed(Self.marker), .Malformed(""), .Malformed("digits must be between 6 and 8, got 9"),
+            // Almost the read-back text.
+            .Malformed("the newly sealed vault did not read back correctly"),
+            .Malformed("the newly sealed vault did not read back correctly; nothing was written and the existing vault file is unchanged."),
+            .AegisMalformed("the newly sealed vault did not read back correctly; nothing was written and the existing vault file is unchanged"),
+            .EntryNotFound, .Tampered, .WrongPassphrase, .CxfMalformed(Self.marker),
+        ]
+        for error in refusals {
+            XCTAssertFalse(FailedSave.isOne(error), "\(error)")
+            for (name, mapper) in Self.everyMapper {
+                let said = mapper(error) ?? ""
+                XCTAssertFalse(said.contains("couldn't save your vault"), "\(name), \(error): \(said)")
+            }
+        }
+        // A file's contents the core found wrong keep their own sentence.
         XCTAssertEqual(
-            VaultFailureMessage.message(for: FfiVaultError.Io(""), otherwise: VaultFailureMessage.couldNotSaveChange),
-            general
+            VaultFailureMessage.message(for: FfiVaultError.Malformed(Self.marker), otherwise: "x"),
+            "This file's contents don't look right."
+        )
+    }
+
+    func testAChangeTheCoreRefusesForAReasonWithNoSentenceOfItsOwnSaysThatNothingWasChanged() {
+        // 2026-12-13, the same words as Android. Adding an account,
+        // editing or deleting one, a star, a new order, the next
+        // counter-based code: a `Malformed` there that is not a failed
+        // save and not a field over its length used to read "This file's
+        // contents don't look right." — and no file is involved.
+        let sentence = "Ferrum couldn't make that change. Nothing was changed."
+        XCTAssertEqual(VaultFailureMessage.couldNotMakeChange, sentence)
+        let refusals: [FfiVaultError] = [
+            .Malformed(Self.marker), .Malformed(""), .Malformed("digits must be between 6 and 8, got 9"),
+            // Almost a failed save, and almost a field over its length.
+            .Malformed(FailedSave.readBackCoreText + "."), .Malformed("the issuer is longer than 255 characters."),
+            .Malformed("The issuer is longer than 255 characters"),
+        ]
+        for refusal in refusals {
+            for (name, mapper) in Self.changeMappers {
+                XCTAssertEqual(mapper(refusal), sentence, "\(name): \(refusal)")
+            }
+        }
+
+        // What keeps a sentence of its own in a change:
+        for (name, mapper) in Self.changeMappers {
+            // a save that failed;
+            XCTAssertEqual(
+                mapper(FfiVaultError.Malformed(FailedSave.readBackCoreText)),
+                "Ferrum couldn't save your vault. Nothing was changed.", name
+            )
+            XCTAssertEqual(mapper(FfiVaultError.Io("")), "Ferrum couldn't save your vault. Nothing was changed.", name)
+            // a field over its length, which is named;
+            XCTAssertEqual(
+                mapper(FfiVaultError.Malformed("the issuer is longer than 255 characters")),
+                "The issuer is too long for Ferrum (255 characters at most).", name
+            )
+            XCTAssertEqual(
+                mapper(FfiVaultError.Malformed("the account name is longer than 255 characters")),
+                "The account name is too long for Ferrum (255 characters at most).", name
+            )
+            XCTAssertEqual(
+                mapper(FfiVaultError.Malformed("the note is longer than 4,096 characters")),
+                "The note is too long for Ferrum (4,096 characters at most).", name
+            )
+            XCTAssertEqual(
+                mapper(FfiVaultError.Malformed("the secret is longer than 1,024 Base32 characters (640 bytes)")),
+                "The secret key is too long for Ferrum (1,024 characters at most).", name
+            )
+            // an account that is gone, a call the core broke off, a vault
+            // that locked;
+            XCTAssertEqual(mapper(FfiVaultError.EntryNotFound), "That account couldn't be found.", name)
+            XCTAssertEqual(mapper(CoreBrokeOff()), "Something went wrong. Try again.", name)
+            XCTAssertNil(mapper(FfiVaultError.Locked), name)
+            XCTAssertNil(mapper(VaultSessionError.notUnlocked), name)
+            // and only the plain `Malformed` is a refused change: the
+            // importers' own kinds are not raised by a change at all.
+            XCTAssertEqual(
+                mapper(FfiVaultError.AegisMalformed(Self.marker)),
+                VaultFileErrorMessage.message(for: .AegisMalformed(Self.marker)), name
+            )
+        }
+        XCTAssertEqual(
+            VaultFailureMessage.message(
+                forChange: VaultSessionError.authenticationFailed,
+                notAuthenticated: VaultFailureMessage.deleteNotAuthenticated,
+                otherwise: VaultFailureMessage.couldNotDeleteAccount
+            ),
+            VaultFailureMessage.deleteNotAuthenticated
+        )
+        XCTAssertEqual(
+            VaultFailureMessage.message(forChange: CancellationError(), otherwise: VaultFailureMessage.couldNotSaveChange),
+            VaultFailureMessage.couldNotSaveChange, "an error nobody recognises is still the caller's own sentence"
+        )
+
+        // Where it is not said: anywhere that is not a change. A file is
+        // involved in an import; an export, a QR code and a code or link
+        // being read change nothing.
+        for (name, mapper) in Self.everyMapper where !Self.changeMappers.contains(where: { $0.0 == name }) {
+            for refusal in refusals {
+                XCTAssertNotEqual(mapper(refusal), sentence, "\(name): \(refusal)")
+            }
+        }
+    }
+
+    // MARK: A call the core broke off
+
+    func testACallTheCoreBrokeOffHasOneSentenceOnEveryScreenAndImportsHaveTheirOwn() {
+        // Owner's decision, 2026-12-13: "say so, and stay open". The same
+        // words as Android.
+        let brokeOff = CoreBrokeOff()
+        XCTAssertFalse(VaultFailureMessage.isLocked(brokeOff), "the vault is not locked by it")
+        for (name, mapper) in Self.everyMapper {
+            let expected = name.hasPrefix("import")
+                ? "Ferrum couldn't finish this import. Nothing was imported."
+                : "Something went wrong. Try again."
+            XCTAssertEqual(mapper(brokeOff), expected, name)
+        }
+        XCTAssertEqual(VaultFailureMessage.brokeOff, "Something went wrong. Try again.")
+        XCTAssertEqual(
+            ImportFailureMessage.couldNotFinishImport, "Ferrum couldn't finish this import. Nothing was imported."
+        )
+        // An answer that is broken off: the import's other sentence.
+        XCTAssertEqual(
+            ImportChoicesText.failure(for: brokeOff),
+            .leave(message: "This import was interrupted. Import the file again.", stillWaits: true)
+        )
+        // It carries nothing, and says nothing of itself.
+        for text in [String(describing: brokeOff), String(reflecting: brokeOff), brokeOff.localizedDescription] {
+            XCTAssertFalse(text.contains(PlantedPanic.text), text)
+            XCTAssertFalse(text.contains("JBSWY"), text)
+        }
+        XCTAssertEqual(CoreBrokeOff(), CoreBrokeOff())
+    }
+
+    // MARK: The three limits an import is held to
+
+    func testAnImportOverALimitSaysWhichWhateverWasBeingImported() {
+        // Each arrives as the importer's "this is not one of my files"
+        // error, carrying one of the core's three fixed texts.
+        let sentences: [(ImportLimitRefusal, String, String)] = [
+            (.tooLarge, "the import is larger than the 8 MiB limit",
+             "That is more than Ferrum will import at once (the limit is 8 MB), so nothing was imported."),
+            (.tooManyAccounts, "the import holds more than the limit of 5,000 accounts",
+             "That is more than Ferrum will import at once (the limit is 5,000 accounts), so nothing was imported."),
+            (.tooManyUnusable, "the import holds more than 5,000 lines or records that could not be used",
+             "That has more than 5,000 lines or records Ferrum can't use, so nothing was imported."),
+        ]
+        XCTAssertEqual(sentences.map(\.0), ImportLimitRefusal.allCases)
+        for (limit, coreText, sentence) in sentences {
+            XCTAssertEqual(limit.coreText, coreText)
+            XCTAssertEqual(limit.message, sentence)
+            let carriers: [FfiVaultError] = [
+                .Malformed(coreText), .AegisMalformed(coreText), .TwoFasMalformed(coreText),
+                .ProtonMalformed(coreText), .CxfMalformed(coreText), .MigrationMalformed(coreText),
+            ]
+            for error in carriers {
+                XCTAssertEqual(ImportLimitRefusal(error), limit, "\(error)")
+                XCTAssertEqual(ImportFailureMessage.message(for: error), sentence, "\(error)")
+                XCTAssertEqual(
+                    ImportFailureMessage.message(for: error, otherwise: ImportFailureMessage.couldNotReadScannedCode),
+                    sentence
+                )
+            }
+            // The text is compared whole, and only where a limit can be.
+            XCTAssertNil(ImportLimitRefusal(.Malformed(coreText + ".")))
+            XCTAssertNil(ImportLimitRefusal(.Malformed(String(coreText.dropLast()))))
+            XCTAssertNil(ImportLimitRefusal(.Kdf(coreText)))
+            XCTAssertNil(ImportLimitRefusal(.Io(coreText)))
+        }
+        // Anything else keeps the sentence it had.
+        XCTAssertNil(ImportLimitRefusal(.AegisMalformed(Self.marker)))
+        XCTAssertEqual(
+            ImportFailureMessage.message(for: FfiVaultError.AegisMalformed(Self.marker)),
+            VaultFileErrorMessage.message(for: .AegisMalformed(""))
         )
     }
 
@@ -277,7 +573,11 @@ final class VaultFailureMessageTests: XCTestCase {
         for sentence in Self.everyFixedSentence {
             XCTAssertFalse(sentence.isEmpty)
             XCTAssertTrue(sentence.hasSuffix("."), sentence)
-            for oddity in ["(", ")", "''", "\"\"", "  ", "Optional"] {
+            // (A bracket is allowed where a sentence names a limit: "(the
+            // limit is 8 MB)".)
+            let oddities = sentence.contains("(the limit is")
+                ? ["''", "\"\"", "  ", "Optional"] : ["(", ")", "''", "\"\"", "  ", "Optional"]
+            for oddity in oddities {
                 XCTAssertFalse(sentence.contains(oddity), sentence)
             }
         }

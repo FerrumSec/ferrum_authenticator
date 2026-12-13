@@ -309,7 +309,7 @@ final class ExportBlockersTests: XCTestCase {
             XCTFail("expected the export to be refused")
         } catch {
             let failure = ExportFailureMessage.failure(
-                for: error, blockers: { session.entriesBlockingExport() }, entries: session.entries
+                for: error, blockers: { try session.entriesBlockingExport() }, entries: session.entries
             )
             guard case .blockedByAccounts(let notice) = failure else { return XCTFail("\(failure)") }
             XCTAssertEqual(notice.accounts.count, 1)
@@ -320,7 +320,7 @@ final class ExportBlockersTests: XCTestCase {
         _ = try session.updateEntry(
             id: OverLimitVaultFixture.overLimitEntryID, issuer: "Issuer", account: "renamed", note: "a short note"
         )
-        XCTAssertEqual(session.entriesBlockingExport(), [])
+        XCTAssertEqual(try session.entriesBlockingExport(), [])
         let file = try await session.exportToPassphrase(passphrase: "correct horse battery staple")
         XCTAssertFalse(file.isEmpty)
     }

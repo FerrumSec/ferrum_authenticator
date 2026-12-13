@@ -88,7 +88,8 @@ final class EntryDetailLivelockRegressionTests: XCTestCase {
     /// save, and since the 2026-12-11 fix a save is durable by design: the
     /// core writes a temporary file, flushes it to stable storage, renames
     /// it over the vault and flushes the directory (`write_file_atomically`
-    /// in `core/ffi/src/vault_handle.rs`). Measured on this project's Mac
+    /// and, for the directory, `Committed::save`, in
+    /// `core/ffi/src/vault_handle.rs`). Measured on this project's Mac
     /// that day, 50 saves took 2.1 s — 42 ms each, of which 40 ms is the two
     /// flushes and under 1 ms is sealing and reading back; a debug and a
     /// release core measure the same, so this is disk time, not code. The

@@ -30,6 +30,10 @@ enum ImportFailureMessage {
     static let notReadableText = "That file isn't readable text."
     static let couldNotImportList = "Ferrum couldn't import that list. Try again."
     static let couldNotReadScannedCode = "Ferrum couldn't read that QR code. Try scanning it again."
+    /// The core broke an import's first call off. The same words as
+    /// Android. (An answer that is broken off says "interrupted" —
+    /// `ImportChoicesText.failure`.)
+    static let couldNotFinishImport = "Ferrum couldn't finish this import. Nothing was imported."
 
     /// The sentence to show, or `nil` to show nothing (the vault locked).
     ///
@@ -39,10 +43,93 @@ enum ImportFailureMessage {
     /// failures are other errors, said above — it is the *vault* that
     /// could not be saved. It used to read "Ferrum couldn't read that
     /// file.", the general sentence for `Io`.
+    ///
+    /// Two more are its own since 2026-12-13. A call the core broke off
+    /// says the import's sentence for it (`couldNotFinishImport`), not the
+    /// one every other screen says. And an import the core refuses for one
+    /// of its three limits says which (`ImportLimitRefusal`) — it used to
+    /// be told that the file "doesn't look like" an export of its app.
     static func message(for error: Error, otherwise unexpected: String = couldNotReadFile) -> String? {
-        if case .Io? = error as? FfiVaultError {
-            return ImportChoicesText.couldNotSaveVault
+        if error is CoreBrokeOff {
+            return couldNotFinishImport
+        }
+        if let vaultError = error as? FfiVaultError {
+            // A write that failed, or a save that did not read back —
+            // which arrives as `Malformed`, and used to be answered with
+            // "This file's contents don't look right." whatever was being
+            // imported (`FailedSave`).
+            if FailedSave.isOne(vaultError) {
+                return ImportChoicesText.couldNotSaveVault
+            }
+            if let limit = ImportLimitRefusal(vaultError) {
+                return limit.message
+            }
         }
         return VaultFailureMessage.message(for: error, otherwise: unexpected)
+    }
+}
+
+/// The three limits every import is held to, as the core reports them, and
+/// what the user is told for each (the same words as Android).
+///
+/// The core refuses an import of more than 8 MiB, one holding more than
+/// 5,000 accounts, and one holding more than 5,000 lines or records it
+/// could not use. None has an error of its own: each arrives as the
+/// importer's "this is not one of my files" error — `Malformed` for a
+/// pasted list, Ente's export and a `.ferrumvault` file; `AegisMalformed`,
+/// `TwoFasMalformed`, `ProtonMalformed`, `CxfMalformed`;
+/// `MigrationMalformed` for a Google Authenticator code — carrying one of
+/// three fixed texts. So a perfectly good Aegis export of 5,001 accounts
+/// was answered with "This doesn't look like an Aegis export."
+///
+/// As for a field over its length (`EntryFieldLimit.named(inCoreRefusal:)`):
+/// the error's text is **compared**, whole, with the three, and nothing
+/// else is done with it (I2, I3). A text that is not one of them gets the
+/// error's own sentence as before. `ImportLimitRefusalCoreTests` puts
+/// imports over the limits through the real core, so that a core that
+/// changes a text fails the suite instead of quietly bringing the old
+/// sentence back.
+enum ImportLimitRefusal: CaseIterable, Equatable {
+    /// The shell stops these first (`ImportSizeLimit`); this is the same
+    /// sentence if the core ever does.
+    case tooLarge
+    case tooManyAccounts
+    case tooManyUnusable
+
+    /// The core's text for it.
+    var coreText: String {
+        switch self {
+        case .tooLarge:
+            return "the import is larger than the 8 MiB limit"
+        case .tooManyAccounts:
+            return "the import holds more than the limit of 5,000 accounts"
+        case .tooManyUnusable:
+            return "the import holds more than 5,000 lines or records that could not be used"
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .tooLarge:
+            return ImportSizeLimit.tooLargeMessage
+        case .tooManyAccounts:
+            return "That is more than Ferrum will import at once (the limit is 5,000 accounts), so nothing was imported."
+        case .tooManyUnusable:
+            return "That has more than 5,000 lines or records Ferrum can't use, so nothing was imported."
+        }
+    }
+
+    /// The limit `error` reports, or `nil` if it is not one of the three.
+    init?(_ error: FfiVaultError) {
+        let text: String
+        switch error {
+        case .Malformed(let detail), .AegisMalformed(let detail), .TwoFasMalformed(let detail),
+             .ProtonMalformed(let detail), .CxfMalformed(let detail), .MigrationMalformed(let detail):
+            text = detail
+        default:
+            return nil
+        }
+        guard let limit = Self.allCases.first(where: { $0.coreText == text }) else { return nil }
+        self = limit
     }
 }

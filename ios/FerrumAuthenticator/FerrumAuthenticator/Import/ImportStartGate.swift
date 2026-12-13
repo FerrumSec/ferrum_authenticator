@@ -40,6 +40,11 @@ struct ImportStartGate: Equatable {
     private(set) var isImporting = false
     /// An import this screen started is waiting for the user's choices.
     private(set) var isAwaitingChoices = false
+    /// What came of the last import this screen started is on it: its
+    /// result, or the core's reason for there being none. Decides nothing
+    /// about what may be started; it is what a link from another app
+    /// waits for, with the two above (`ImportDesk`, `ImportActivity`).
+    private(set) var showsOutcome = false
 
     /// Nothing can be started from this screen now.
     var isBusy: Bool { isImporting || isAwaitingChoices }
@@ -79,32 +84,99 @@ struct ImportStartGate: Equatable {
     }
 
     /// Starts an import on `source` if one may be started: `true`, and an
-    /// import is then in flight until `finished()` or `asked()`. `false` —
-    /// and nothing changed — while one is in flight or waiting, and when
-    /// `source` holds nothing to import. **The one way in**: a screen's
-    /// action calls this and nothing else before it calls the core.
+    /// import is then in flight until `imported()`, `failed(_:)`,
+    /// `stopped()` or `asked()`. `false` — and nothing changed — while one
+    /// is in flight or waiting, and when `source` holds nothing to import.
+    /// **The one way in**: a screen's action calls this and nothing else
+    /// before it calls the core.
     mutating func begin(with source: Source) -> Bool {
         guard canBegin(with: source) else { return false }
         isImporting = true
+        // What an earlier import left on this screen is replaced by what
+        // comes of this one.
+        showsOutcome = false
         return true
     }
 
-    /// The import call came back with a report, or failed: nothing is in
-    /// flight and nothing waits.
-    mutating func finished() {
+    /// The import call came back with a report, which the screen now
+    /// shows: nothing is in flight and nothing waits.
+    mutating func imported() {
+        guard isImporting else { return }
+        isImporting = false
+        showsOutcome = true
+    }
+
+    /// The import did not happen, for `error`: nothing is in flight and
+    /// nothing waits. What the screen then says came of the import only
+    /// if `error` is the core's answer to its call
+    /// (`isTheCoresAnswer`).
+    mutating func failed(_ error: Error) {
+        guard isImporting else { return }
+        isImporting = false
+        showsOutcome = Self.isTheCoresAnswer(error)
+    }
+
+    /// The attempt ended with nothing of the core's to show: what was
+    /// picked could not be read as text, or the screen had been left
+    /// when the call came back. Nothing is in flight and nothing waits.
+    mutating func stopped() {
         isImporting = false
     }
 
     /// The import call came back with questions: nothing is in flight, and
-    /// the import waits until `choicesEnded()`.
+    /// the import waits until `choicesEnded(_:)`.
     mutating func asked() {
         isImporting = false
         isAwaitingChoices = true
+        showsOutcome = false
     }
 
-    /// The choices screen has ended, whichever way.
-    mutating func choicesEnded() {
+    /// The choices screen has ended, in `end`. An import that was carried
+    /// out, and one that failed, leave something on the screen that
+    /// started it; one the user backed out of leaves nothing. (Each of
+    /// these four does nothing unless there is something for it to end: a
+    /// call in flight for the three above, a wait for this one.)
+    mutating func choicesEnded(_ end: ImportChoicesEnd) {
+        guard isAwaitingChoices else { return }
         isAwaitingChoices = false
+        switch end {
+        case .imported, .failed:
+            showsOutcome = true
+        case .cancelled:
+            showsOutcome = false
+        }
+    }
+
+    /// Whether `error` is what the core answered an import call with, and
+    /// there is something to say about it: one of the core's own errors,
+    /// or the call having been broken off. Not the shell's own steps
+    /// before the core is called — a file it could not read, a text over
+    /// the size limit — and not a vault that locked under the call, which
+    /// is said as nothing at all.
+    static func isTheCoresAnswer(_ error: Error) -> Bool {
+        if VaultFailureMessage.isLocked(error) {
+            return false
+        }
+        return error is FfiVaultError || error is CoreBrokeOff
+    }
+}
+
+extension ImportStartGate: ImportScreenState {
+    /// The screen has been left. What came of its last import is not on
+    /// a screen any more.
+    mutating func left() {
+        showsOutcome = false
+    }
+
+    /// The vault has locked. An import that was waiting went with it —
+    /// the holder is told nothing, so neither is this screen
+    /// (`WaitingImports.wipe`) — and nothing of an import is on a screen.
+    /// (A call that is still in the core stays "in flight" until it comes
+    /// back, as before: its answer is dropped, and nothing else may be
+    /// started meanwhile.)
+    mutating func vaultLocked() {
+        isAwaitingChoices = false
+        showsOutcome = false
     }
 }
 

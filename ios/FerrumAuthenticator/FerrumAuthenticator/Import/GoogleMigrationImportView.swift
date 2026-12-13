@@ -70,7 +70,10 @@ struct GoogleMigrationImportView: View {
     /// one is being imported or is waiting for the user's choices, and
     /// what the codes imported so far add up to. Everything this screen
     /// decides about a scanned code is decided in there.
-    @State private var scan = MigrationScan()
+    @StateObject private var desk = ImportDesk(MigrationScan())
+    /// The scan as it is now. Changed only through `desk.update`, which
+    /// keeps `ImportActivity` told in the same step.
+    private var scan: MigrationScan { desk.state }
 
     private var progress: MigrationImportProgress { scan.progress }
     private var scannedAnyCode: Bool { progress.scannedAnyCode }
@@ -113,6 +116,9 @@ struct GoogleMigrationImportView: View {
         // Whatever this screen's import is left as, it is settled from here
         // too (`settlingImports`).
         .settlingImports(waitingImports, in: $path)
+        // And a link from another app waits for what this screen is in the
+        // middle of (`ImportDesk`).
+        .attended(by: desk)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear(perform: checkCameraAuthorization)
     }
@@ -227,7 +233,7 @@ struct GoogleMigrationImportView: View {
         // for the user's choices (the next import would end it) — is asked
         // *before* calling into the core (see file header).
         let code = raw.hashValue
-        guard scan.begin(code, at: Date()) else { return }
+        guard desk.update({ $0.begin(code, at: Date()) }) else { return }
 
         do {
             // I3: the raw scanned string goes straight to the core; this
@@ -240,18 +246,18 @@ struct GoogleMigrationImportView: View {
 
             switch result.outcome {
             case .imported(let report):
-                scan.imported(found, report: report)
+                desk.update { $0.imported(found, report: report) }
             case .needsChoices(let importId, let conflicts, let rest):
                 // Nothing has been imported. The code is counted only if
                 // the choices end in an import; otherwise it is put aside,
                 // to be scanned again.
-                scan.asked(code, found)
-                let scanState = $scan
+                desk.update { $0.asked(code, found) }
+                let desk = self.desk
                 let errorMessage = $errorMessage
                 waitingImports.ask(
                     importId: importId, conflicts: conflicts, rest: rest, in: session, path: $path
                 ) { end in
-                    if let message = scanState.wrappedValue.choicesEnded(end, at: Date()) {
+                    if let message = desk.update({ $0.choicesEnded(end, at: Date()) }) {
                         errorMessage.wrappedValue = message
                     }
                 }
@@ -259,7 +265,7 @@ struct GoogleMigrationImportView: View {
         } catch {
             // Not imported, so not dealt with: "try scanning it again" has
             // to be something that can be done.
-            scan.failed(code, at: Date())
+            desk.update { $0.failed(code, at: Date(), with: error) }
             // One fixed sentence per kind of failure, and none at all if
             // the vault locked under the scan (`ImportFailureMessage`).
             errorMessage = ImportFailureMessage.message(

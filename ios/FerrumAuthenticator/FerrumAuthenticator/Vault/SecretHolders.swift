@@ -95,12 +95,22 @@ final class SecretHolderRegistry {
 final class SecretText: ObservableObject, SecretHolder {
     @Published var text = ""
 
+    /// How often text has been wiped out of this holder. A field that is
+    /// drawn from the holder and stays on screen after a wipe takes this
+    /// as its identity (`.id(holder.wipes)`), so that the wipe replaces
+    /// the field itself: a text view keeps its own undo history, and the
+    /// text that was wiped must not be something "undo" can bring back
+    /// (the pasted list — `PlainListImportView`). Not published by
+    /// itself: it only ever changes together with `text`, which is.
+    private(set) var wipes = 0
+
     init(registry: SecretHolderRegistry = .shared) {
         registry.register(self)
     }
 
     func wipe() {
         if !text.isEmpty {
+            wipes &+= 1
             text = ""
         }
     }

@@ -613,21 +613,40 @@ final class ImportChoicesTests: XCTestCase {
     }
 
     func testAFailedSaveSaysThatTheVaultCouldNotBeSavedAndNothingAboutAFile() {
-        // `Io`, and from a resolve `Malformed` too (what was sealed did not
-        // read back), mean the vault could not be saved. They used to read
+        // A write that failed (`Io`), and a save whose sealed bytes did
+        // not read back (`Malformed` with the core's one fixed text for
+        // it), mean the vault could not be saved. They used to read
         // "Ferrum couldn't read that file." and "This file's contents
         // don't look right." — sentences about a file nothing is wrong
         // with.
         for failure in [
-            FfiVaultError.Io("ATTACKER_CONTROLLED_MARKER"), .Malformed("ATTACKER_CONTROLLED_MARKER"),
-            // A length refusal's text has sentences of its own elsewhere;
-            // from a resolve it is a failed save like any other.
-            .Malformed("issuer is too long"), .Io(""),
+            FfiVaultError.Io("ATTACKER_CONTROLLED_MARKER"), .Io(""), .Malformed(FailedSave.readBackCoreText),
         ] {
             XCTAssertEqual(
                 ImportChoicesText.failure(for: failure),
                 .leave(message: "Ferrum couldn't save your vault. Nothing was imported.", stillWaits: false),
                 "\(failure)"
+            )
+        }
+        XCTAssertEqual(
+            FailedSave.readBackCoreText,
+            "the newly sealed vault did not read back correctly; nothing was written and the existing vault file is unchanged"
+        )
+    }
+
+    func testOnlyAFailedSaveIsSaidAsOneWhenAnAnswerIsRefused() {
+        // Review, 2026-12-13: the core refusing something is not a failed
+        // save and must not read "couldn't save". Whatever else comes back
+        // from an answer ends the import as interrupted — and the core is
+        // asked to drop it, in case it is still holding it.
+        for refusal in [
+            FfiVaultError.Malformed("ATTACKER_CONTROLLED_MARKER"), .Malformed(""), .Malformed("issuer is too long"),
+            .Malformed(FailedSave.readBackCoreText + "."), .AegisMalformed(FailedSave.readBackCoreText),
+        ] {
+            XCTAssertEqual(
+                ImportChoicesText.failure(for: refusal),
+                .leave(message: "This import was interrupted. Import the file again.", stillWaits: true),
+                "\(refusal)"
             )
         }
     }
@@ -1005,7 +1024,12 @@ final class ImportChoicesTests: XCTestCase {
         let cases: [(Error, ImportChoicesEnd, Int)] = [
             // The save failed: the import went with it.
             (FfiVaultError.Io("x"), .failed("Ferrum couldn't save your vault. Nothing was imported."), 0),
-            (FfiVaultError.Malformed("x"), .failed("Ferrum couldn't save your vault. Nothing was imported."), 0),
+            (
+                FfiVaultError.Malformed(FailedSave.readBackCoreText),
+                .failed("Ferrum couldn't save your vault. Nothing was imported."), 0
+            ),
+            // The core refusing something else: not a failed save.
+            (FfiVaultError.Malformed("x"), .failed("This import was interrupted. Import the file again."), 1),
             // The wrong number of choices leaves it waiting: dropped.
             (
                 FfiVaultError.WrongNumberOfChoices(expected: 2, got: 1),
@@ -1430,7 +1454,8 @@ final class ImportChoicesTests: XCTestCase {
         // few: nothing of the import is in any of them.
         let errors: [Error] = [
             FfiVaultError.NoImportWaiting, FfiVaultError.WrongNumberOfChoices(expected: 1, got: 0),
-            FfiVaultError.Io("x"), FfiVaultError.Malformed("x"), FfiVaultError.EntryNotFound,
+            FfiVaultError.Io("x"), FfiVaultError.Malformed("x"), FfiVaultError.Malformed(FailedSave.readBackCoreText),
+            FfiVaultError.EntryNotFound, CoreBrokeOff(),
         ]
         let allowed: Set<String> = [
             "This import was interrupted. Import the file again.",

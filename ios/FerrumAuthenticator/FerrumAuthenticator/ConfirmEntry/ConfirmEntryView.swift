@@ -238,39 +238,43 @@ private struct ConfirmEntryContent: View {
             counter: draft.counter
         )
         let now = UInt64(Date().timeIntervalSince1970)
-        previewCode = try? generate(params: params, unixTime: now).code
+        // No code — the row's own "no code yet" look — also when the core
+        // breaks the call off: there is no room here for a sentence.
+        previewCode = try? Core.previewCode(params: params, unixTime: now).code
     }
 
     /// FR-AC-6: checks for a duplicate before anything is written. A
     /// match pauses here and shows the Keep both/Cancel alert instead of
-    /// calling `performSave()` directly — the check itself is synchronous
-    /// and local (no FFI round trip slower than the rest of this screen's
-    /// already-synchronous `addEntry` call), so there's no separate
-    /// loading state for it.
+    /// adding anything — and so does a check the core did not answer,
+    /// which says so and adds nothing (`ConfirmEntrySave`). The check
+    /// itself is synchronous and local (no FFI round trip slower than the
+    /// rest of this screen's already-synchronous `addEntry` call), so
+    /// there's no separate loading state for it.
     private func save() {
         saveErrorMessage = nil
-        if let duplicate = session.findDuplicate(draft: draft) {
-            duplicateEntry = duplicate
-            showDuplicateConfirmation = true
-            return
-        }
-        performSave()
+        act(on: ConfirmEntrySave.save(draft, in: session))
     }
 
+    /// "Keep both", after the question about a duplicate.
     private func performSave() {
         isSaving = true
         saveErrorMessage = nil
-        do {
-            try session.addEntry(draft: draft)
+        act(on: ConfirmEntrySave.addAnyway(draft, in: session))
+    }
+
+    private func act(on step: ConfirmEntrySave.Step) {
+        switch step {
+        case .askAboutDuplicate(let duplicate):
+            duplicateEntry = duplicate
+            showDuplicateConfirmation = true
+        case .added:
             // FR-AC-5: Save returns to the (now non-empty) Code list.
             path = NavigationPath()
-        } catch {
+        case .notAdded(let message):
             isSaving = false
             // `nil` — nothing shown — if the vault locked under the save:
             // the Lock screen is already replacing this one.
-            saveErrorMessage = VaultFailureMessage.message(
-                for: error, otherwise: VaultFailureMessage.couldNotSaveAccount
-            )
+            saveErrorMessage = message
         }
     }
 }

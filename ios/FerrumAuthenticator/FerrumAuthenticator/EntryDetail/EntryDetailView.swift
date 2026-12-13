@@ -184,6 +184,9 @@ struct EntryDetailView: View {
                 EntryQrSheet(uri: uri, title: displayTitle(entry))
             }
         }
+        // A link from another app waits while either sheet is up
+        // (`CodeListCovers`).
+        .coveringTheCodeList(while: showEditSheet || showQrSheet)
         .alert(
             "Delete this account?",
             isPresented: $showDeleteConfirmation
@@ -522,9 +525,10 @@ struct EntryDetailView: View {
     ///
     /// Either outcome clears `favoriteOverride` back to `nil`: on success
     /// `entry.favorite` (now re-derived from the refreshed
-    /// `session.entries`) already equals `favorite`, and on failure
-    /// `set_favorite`'s own rollback (see `VaultHandle.set_favorite`'s doc
-    /// comment) means `entry.favorite` is still the pre-tap value — so in
+    /// `session.entries`) already equals `favorite`, and on failure the
+    /// core's guarantee that a failed save changes nothing (see
+    /// `VaultHandle.set_favorite`'s doc comment) means `entry.favorite` is
+    /// still the pre-tap value — so in
     /// both cases `entry.favorite` is the correct thing to show again, and
     /// the toggle visibly snaps back on failure rather than lying about
     /// what's actually persisted.
@@ -534,7 +538,7 @@ struct EntryDetailView: View {
             try session.setFavorite(id: entry.id, favorite: favorite)
         } catch {
             actionMessage = VaultFailureMessage.message(
-                for: error, otherwise: VaultFailureMessage.couldNotSaveChange
+                forChange: error, otherwise: VaultFailureMessage.couldNotSaveChange
             )
         }
         favoriteOverride = nil
@@ -563,7 +567,7 @@ struct EntryDetailView: View {
             hotpCode = try session.generateHotpCode(entryId: entry.id)
         } catch {
             actionMessage = VaultFailureMessage.message(
-                for: error, otherwise: VaultFailureMessage.couldNotGenerateCode
+                forChange: error, otherwise: VaultFailureMessage.couldNotGenerateCode
             )
         }
         isPerformingAction = false
@@ -632,7 +636,7 @@ struct EntryDetailView: View {
                 }
             } catch {
                 actionMessage = VaultFailureMessage.message(
-                    for: error,
+                    forChange: error,
                     notAuthenticated: VaultFailureMessage.deleteNotAuthenticated,
                     otherwise: VaultFailureMessage.couldNotDeleteAccount
                 )
@@ -772,7 +776,7 @@ private struct EntryEditSheet: View {
         } catch {
             isSaving = false
             errorMessage = VaultFailureMessage.message(
-                for: error, otherwise: VaultFailureMessage.couldNotSaveChange
+                forChange: error, otherwise: VaultFailureMessage.couldNotSaveChange
             )
             if VaultFailureMessage.isLocked(error) {
                 // The vault locked under the edit. There is nothing to

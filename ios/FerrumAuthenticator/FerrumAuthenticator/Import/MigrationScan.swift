@@ -160,7 +160,7 @@ struct MigrationScan: Equatable {
 
     /// The code was imported, with this report.
     mutating func imported(_ found: Findings, report: FfiMergeReport) {
-        gate.finished()
+        gate.imported()
         count(report, found)
     }
 
@@ -171,18 +171,18 @@ struct MigrationScan: Equatable {
         waiting = Waiting(code: code, found: found)
     }
 
-    /// The code's import failed outright. It was not imported, so it is
-    /// not dealt with: it may be scanned again once it has been out of
-    /// view.
-    mutating func failed(_ code: Int, at now: Date) {
-        gate.finished()
+    /// The code's import failed outright, with `error`. It was not
+    /// imported, so it is not dealt with: it may be scanned again once it
+    /// has been out of view.
+    mutating func failed(_ code: Int, at now: Date, with error: Error) {
+        gate.failed(error)
         ledger.putAside(code, at: now)
     }
 
     /// The choices for the code that was waiting have ended. Returns what
     /// there is to say about it, if anything.
     mutating func choicesEnded(_ end: ImportChoicesEnd, at now: Date) -> String? {
-        gate.choicesEnded()
+        gate.choicesEnded(end)
         guard let waiting else { return nil }
         self.waiting = nil
         switch end {
@@ -202,5 +202,32 @@ struct MigrationScan: Equatable {
         progress.count(
             report: report, unsupported: found.unsupported, batchIndex: found.batchIndex, batchSize: found.batchSize
         )
+    }
+}
+
+extension MigrationScan: ImportScreenState {
+    /// A code is being imported.
+    var isImporting: Bool { gate.isImporting }
+    /// What came of the last code's import is on the screen: its totals,
+    /// or the core's reason for there being none.
+    var showsOutcome: Bool { gate.showsOutcome }
+
+    mutating func left() {
+        gate.left()
+    }
+
+    mutating func vaultLocked() {
+        gate.vaultLocked()
+        waiting = nil
+    }
+
+    /// The scanner screen draws the totals and its "Done" button — from
+    /// `progress` and from whether a code is in flight or waiting — and
+    /// nothing else of this. Not the ledger: a code that was put aside and
+    /// is still in view has its last-seen time moved on by every camera
+    /// frame, and a screen redrawn for that is redrawn thirty times a
+    /// second for nothing.
+    func isDrawnDifferently(from other: MigrationScan) -> Bool {
+        progress != other.progress || gate != other.gate
     }
 }

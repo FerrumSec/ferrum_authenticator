@@ -297,6 +297,9 @@ final class FakeVaultHandle: VaultHandleProtocol, @unchecked Sendable {
     private var _resolveFailure: FfiVaultError?
     private var _resolvedChoices: [[FfiConflictChoice]] = []
     private var _blockers: [FfiExportBlocker] = []
+    private var _breaksOff: Set<String> = []
+    private var _breaksOffEverything = false
+    private var _hasChangedAnswer = true
 
     let label: String
     let entry: FfiEntry
@@ -323,6 +326,24 @@ final class FakeVaultHandle: VaultHandleProtocol, @unchecked Sendable {
     }
 
     // MARK: What a test sets and reads
+
+    /// The calls that the "core" breaks off (panics under), by name.
+    var breaksOff: Set<String> {
+        get { synchronized { _breaksOff } }
+        set { synchronized { _breaksOff = newValue } }
+    }
+
+    /// Every call is broken off.
+    var breaksOffEverything: Bool {
+        get { synchronized { _breaksOffEverything } }
+        set { synchronized { _breaksOffEverything = newValue } }
+    }
+
+    /// What `hasChangedSince` answers.
+    var hasChangedAnswer: Bool {
+        get { synchronized { _hasChangedAnswer } }
+        set { synchronized { _hasChangedAnswer = newValue } }
+    }
 
     /// Every method called, in order, by name.
     var calls: [String] { synchronized { _calls } }
@@ -411,6 +432,10 @@ final class FakeVaultHandle: VaultHandleProtocol, @unchecked Sendable {
         try synchronized {
             _calls.append(name)
             if _isLocked || _answersLockedAnyway { throw FfiVaultError.Locked }
+            // A panic in the core, as it reaches the shell: an error that
+            // is none of the core's own, describing itself by the panic's
+            // text (`PlantedPanic`).
+            if _breaksOffEverything || _breaksOff.contains(name) { throw PlantedPanic() }
         }
     }
 
@@ -518,7 +543,7 @@ final class FakeVaultHandle: VaultHandleProtocol, @unchecked Sendable {
 
     func hasChangedSince(unixTime: Int64) throws -> Bool {
         try begin("hasChangedSince")
-        return true
+        return hasChangedAnswer
     }
 
     func importFerrumvault(bytes: Data, passphrase: String) throws -> FfiFerrumVaultImportResult {
@@ -639,4 +664,19 @@ struct InterposingReauthentication: ReauthenticationProvider {
             )
         }
     }
+}
+
+/// What the generated binding raises when the core panics, as far as
+/// anything outside the generated file can tell: an error of a type that
+/// is none of the core's own, which describes itself by the panic's text.
+/// (The real one is private to `ferrum_ffi.swift`; the real core cannot
+/// be asked to panic.) The text is planted so that a test can look for
+/// it everywhere it must not be.
+struct PlantedPanic: LocalizedError, CustomStringConvertible, CustomDebugStringConvertible {
+    static let text = "PLANTED_PANIC_TEXT with a seed in it: JBSWY3DPEHPK3PXP"
+
+    var errorDescription: String? { Self.text }
+    var failureReason: String? { Self.text }
+    var description: String { Self.text }
+    var debugDescription: String { Self.text }
 }

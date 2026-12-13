@@ -186,7 +186,7 @@ final class MigrationScanTests: XCTestCase {
         // again did nothing for as long as the screen was up.
         var scan = MigrationScan()
         XCTAssertTrue(scan.begin(7, at: at(0)))
-        scan.failed(7, at: at(0.1))
+        scan.failed(7, at: at(0.1), with: FfiVaultError.MigrationMissingData)
 
         XCTAssertFalse(scan.progress.scannedAnyCode, "nothing was imported: nothing is counted")
         XCTAssertFalse(scan.isAwaitingChoices)
@@ -207,12 +207,12 @@ final class MigrationScanTests: XCTestCase {
     func testAFailedCodeDoesNotStopAnotherFromBeingScanned() {
         var scan = MigrationScan()
         XCTAssertTrue(scan.begin(7, at: at(0)))
-        scan.failed(7, at: at(0.1))
+        scan.failed(7, at: at(0.1), with: FfiVaultError.MigrationMissingData)
         XCTAssertTrue(scan.begin(8, at: at(0.2)), "the scanner is free again as soon as the call has failed")
         scan.imported(found, report: report)
         // And it can fail more than once.
         XCTAssertTrue(scan.begin(7, at: at(10)))
-        scan.failed(7, at: at(10.1))
+        scan.failed(7, at: at(10.1), with: FfiVaultError.MigrationMissingData)
         XCTAssertFalse(scan.begin(7, at: at(11)))
         XCTAssertTrue(scan.begin(7, at: at(20)))
     }
@@ -305,7 +305,7 @@ final class MigrationScanTests: XCTestCase {
 
         var failed = MigrationScan()
         XCTAssertTrue(failed.begin(1, at: at(0)))
-        failed.failed(1, at: at(0.1))
+        failed.failed(1, at: at(0.1), with: FfiVaultError.MigrationMissingData)
         XCTAssertTrue(failed.mayFinish)
 
         for end in [ImportChoicesEnd.cancelled, .failed("x")] {

@@ -90,7 +90,10 @@ struct FerrumVaultImportView: View {
     @State private var errorMessage: String?
     /// Whether an import may be started from here now: asked by the
     /// button's action, every time.
-    @State private var gate = ImportStartGate()
+    @StateObject private var desk = ImportDesk(ImportStartGate())
+    /// The gate as it is now. Changed only through `desk.update`, which
+    /// keeps `ImportActivity` told in the same step.
+    private var gate: ImportStartGate { desk.state }
     /// The import in progress, so that it can be told this screen has gone.
     @State private var importTask: Task<Void, Never>?
 
@@ -135,6 +138,11 @@ struct FerrumVaultImportView: View {
         // Whatever this screen's import is left as, it is settled from here
         // too (`settlingImports`).
         .settlingImports(waitingImports, in: $path)
+        // And a link from another app waits for what this screen is in the
+        // middle of (`ImportDesk`).
+        .attended(by: desk)
+        // …and for the system's file picker to go (`CodeListCovers`).
+        .coveringTheCodeList(while: showFileImporter)
         .navigationBarTitleDisplayMode(.inline)
         // While the key is being derived and the import carried out, the
         // user cannot leave: no Back button (and so no swipe back). And no
@@ -230,7 +238,7 @@ struct FerrumVaultImportView: View {
         // button was last drawn: a file, and whatever the gate requires —
         // a passphrase, no import in flight, none of this screen's
         // waiting for the user's choices.
-        guard let pickedFileURL, gate.begin(with: .passphrase(passphrase.text)) else { return }
+        guard let pickedFileURL, desk.update({ $0.begin(with: .passphrase(passphrase.text)) }) else { return }
         errorMessage = nil
         // From here until the call has come back, the sheet this screen
         // may be in is not to be swiped away.
@@ -249,7 +257,7 @@ struct FerrumVaultImportView: View {
             }
             data = try ImportSizeLimit.read(contentsOf: pickedFileURL)
         } catch {
-            gate.finished()
+            desk.update { $0.failed(error) }
             if let sheetHold {
                 sheetLock?.release(sheetHold)
             }
@@ -279,7 +287,7 @@ struct FerrumVaultImportView: View {
                 // the list all the same; one that is waiting for choices
                 // has nobody left to ask, and is dropped.
                 guard !Task.isCancelled else {
-                    gate.finished()
+                    desk.update { $0.stopped() }
                     session.dropIfWaiting(imported.outcome)
                     return
                 }
@@ -289,17 +297,17 @@ struct FerrumVaultImportView: View {
                 let skipped = imported.skipped
                 switch imported.outcome {
                 case .imported(let report):
-                    gate.finished()
+                    desk.update { $0.imported() }
                     result = FinishedFileImport(report: report, total: total, skipped: skipped)
                 case .needsChoices(let importId, let conflicts, let rest):
-                    gate.asked()
+                    desk.update { $0.asked() }
                     let result = $result
                     let errorMessage = $errorMessage
-                    let startGate = $gate
+                    let desk = self.desk
                     waitingImports.ask(
                         importId: importId, conflicts: conflicts, rest: rest, in: session, path: $path
                     ) { end in
-                        startGate.wrappedValue.choicesEnded()
+                        desk.update { $0.choicesEnded(end) }
                         switch end {
                         case .imported(let report):
                             result.wrappedValue = FinishedFileImport(report: report, total: total, skipped: skipped)
@@ -311,7 +319,7 @@ struct FerrumVaultImportView: View {
                     }
                 }
             } catch {
-                gate.finished()
+                desk.update { $0.failed(error) }
                 // One fixed sentence per kind of failure — a wrong
                 // passphrase leaves it in the field to be corrected — and
                 // none at all if the vault locked under the import

@@ -686,10 +686,12 @@ final class VaultSessionCoreLockTests: XCTestCase {
         }
 
         let draft = try parseOtpauth(uri: Self.draftLink)
-        XCTAssertNil(session.findDuplicate(draft: draft), "a locked vault cannot say; nothing to warn about")
+        // A locked vault cannot say — which is not "no duplicate", and not
+        // "no account is in the way": both say that they were not answered.
+        XCTAssertThrowsError(try session.findDuplicate(draft: draft)) { XCTAssertEqual($0 as? VaultSessionError, .notUnlocked) }
         XCTAssertFalse(session.hasChangedSince(unixTime: 0), "a locked vault cannot say; no banner")
         session.cancelImport(importId: 1)
-        XCTAssertEqual(session.entriesBlockingExport(), [], "a locked vault cannot say; nothing is named")
+        XCTAssertThrowsError(try session.entriesBlockingExport()) { XCTAssertEqual($0 as? VaultSessionError, .notUnlocked) }
         session.refreshEntries()
         XCTAssertTrue(session.entries.isEmpty, "a locked vault has no list")
     }
@@ -707,10 +709,10 @@ final class VaultSessionCoreLockTests: XCTestCase {
         for (name, call) in try everyThrowingCall(on: session) {
             await assertEndsQuietly(name) { try await call() }
         }
-        XCTAssertNil(session.findDuplicate(draft: try parseOtpauth(uri: Self.draftLink)))
+        XCTAssertThrowsError(try session.findDuplicate(draft: try parseOtpauth(uri: Self.draftLink))) { XCTAssertEqual($0 as? VaultSessionError, .notUnlocked) }
         XCTAssertFalse(session.hasChangedSince(unixTime: 0))
         session.cancelImport(importId: 1)
-        XCTAssertEqual(session.entriesBlockingExport(), [])
+        XCTAssertThrowsError(try session.entriesBlockingExport()) { XCTAssertEqual($0 as? VaultSessionError, .notUnlocked) }
         session.refreshEntries()
 
         XCTAssertEqual(handle.calls, callsAtTheLock, "the session let the handle go; it calls nothing on it")
@@ -730,7 +732,7 @@ final class VaultSessionCoreLockTests: XCTestCase {
 
         _ = session.hasChangedSince(unixTime: 0)
         _ = try? session.currentCode(entryId: "any")
-        _ = session.findDuplicate(draft: try parseOtpauth(uri: Self.draftLink))
+        _ = try? session.findDuplicate(draft: try parseOtpauth(uri: Self.draftLink))
 
         XCTAssertEqual(changes, 0)
         observation.cancel()

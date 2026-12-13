@@ -17,6 +17,7 @@
 //  snapshot taken once at launch.
 //
 
+import Combine
 import Foundation
 import SwiftUI
 
@@ -117,6 +118,7 @@ final class AppSettings: ObservableObject {
     }
 
     private let defaults: UserDefaults
+    private var backupHistoryForgetting: AnyCancellable?
 
     @Published var autoLockTiming: AutoLockTiming {
         didSet { defaults.set(autoLockTiming.rawValue, forKey: Keys.autoLockTiming) }
@@ -194,6 +196,58 @@ final class AppSettings: ObservableObject {
             self.lastBackupBannerDismissedAt = Date(timeIntervalSince1970: defaults.double(forKey: Keys.lastBackupBannerDismissedAt))
         } else {
             self.lastBackupBannerDismissedAt = nil
+        }
+
+        // An erase forgets the backup history in the defaults themselves
+        // (`forgetBackupHistory(in:)`); this object, which read them when
+        // it was made, takes that up at once.
+        backupHistoryForgetting = NotificationCenter.default
+            .publisher(for: Self.backupHistoryForgotten, object: defaults)
+            .sink { [weak self] _ in
+                self?.takeUpForgottenBackupHistory()
+            }
+    }
+
+    // MARK: What is recorded about one particular vault
+
+    /// Posted on the main actor, with the defaults as its object, when the
+    /// backup history kept in them has been forgotten.
+    static let backupHistoryForgotten = Notification.Name("com.ferrumsec.authenticator.backupHistoryForgotten")
+
+    /// Forgets when a backup was last exported, when an import last
+    /// changed the vault (`BackupReminder`) and when the reminder was last
+    /// dismissed — all three together, the same as Android's
+    /// `clearBackupHistory`.
+    ///
+    /// They are facts about one particular vault. When that vault is
+    /// erased, "Backed up …" would be a false statement about whatever
+    /// replaces it: an export of the erased vault is no backup of the new
+    /// one, and a reminder dismissed for the old vault must not stay
+    /// hidden for the new one (FR-EX-2). Until 2026-12-13 only the import
+    /// record went. Preferences proper — lock timing, appearance,
+    /// clipboard, hidden codes — are the user's, not the vault's, and
+    /// stay.
+    ///
+    /// Works on the defaults, not on a settings object: the session
+    /// forgets these with the onboarding flag — at an erase, and when it
+    /// finds nothing of a vault on the phone — whether or not a settings
+    /// object exists yet. One that does is told
+    /// (`backupHistoryForgotten`).
+    static func forgetBackupHistory(in defaults: UserDefaults) {
+        defaults.removeObject(forKey: Keys.lastExportTimestamp)
+        defaults.removeObject(forKey: Keys.lastBackupBannerDismissedAt)
+        BackupReminder.forgetImportChange(in: defaults)
+        NotificationCenter.default.post(name: backupHistoryForgotten, object: defaults)
+    }
+
+    /// What this object holds of the backup history, brought in line with
+    /// the defaults after they were told to forget it.
+    private func takeUpForgottenBackupHistory() {
+        if lastExportTimestamp != nil, defaults.object(forKey: Keys.lastExportTimestamp) == nil {
+            lastExportTimestamp = nil
+        }
+        if lastBackupBannerDismissedAt != nil, defaults.object(forKey: Keys.lastBackupBannerDismissedAt) == nil {
+            lastBackupBannerDismissedAt = nil
         }
     }
 }

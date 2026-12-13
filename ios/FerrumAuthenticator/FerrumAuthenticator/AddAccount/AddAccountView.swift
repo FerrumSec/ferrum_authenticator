@@ -262,7 +262,7 @@ struct AddAccountView: View {
             // FR-AC-1 / invariant I3: the raw scanned string is handed
             // straight to the core; nothing in this shell inspects or
             // parses it first.
-            let draft = try parseOtpauth(uri: raw)
+            let draft = try Core.entryDraft(fromLink: raw)
             scanErrorMessage = nil
             // The draft carries the scanned secret: it waits where a lock
             // can drop it, and only its token goes into the path.
@@ -270,9 +270,13 @@ struct AddAccountView: View {
         } catch let error as FfiParseError {
             scanErrorMessage = AddAccountErrorMessage.message(for: error)
         } catch {
-            // Not something the core's parser is expected to throw — and
-            // whatever it is, its own description stays off the screen.
-            scanErrorMessage = VaultFailureMessage.couldNotReadCode
+            // Not one of the parser's own errors: the core broke the
+            // call off ("Something went wrong. Try again.") — or, should
+            // anything else ever arrive here, this screen's own fixed
+            // sentence. Whatever it is, its own description stays off the
+            // screen.
+            scanErrorMessage = VaultFailureMessage.message(for: error, otherwise: VaultFailureMessage.couldNotReadCode)
+                ?? VaultFailureMessage.couldNotReadCode
             isProcessingScan = false
         }
     }

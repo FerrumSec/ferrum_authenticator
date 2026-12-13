@@ -225,6 +225,12 @@ enum VaultSessionError: Error, Equatable {
             // The attempt was ended by a lock (`unlock()`): not a failure.
             return .notUnlocked
         }
+        if error is CoreBrokeOff {
+            // The core broke the open off (`CoreBoundary.swift`). That is
+            // evidence of nothing — least of all that the vault can never
+            // be opened. "Try again", and no verdict.
+            return .unlockFailed
+        }
         if let keyStoreError = error as? VaultKeyStoreError {
             switch keyStoreError {
             case .passcodeNotSet:
@@ -287,6 +293,11 @@ enum VaultSessionError: Error, Equatable {
             // Nor is an attempt that a lock ended.
             return false
         }
+        if error is CoreBrokeOff {
+            // Nor a call the core broke off: nothing is known from it
+            // about what is stored, and trying again is the answer.
+            return false
+        }
         return true
     }
 }
@@ -310,6 +321,18 @@ struct VaultStorage {
     /// core's `VaultHandle`. A test can stand in a handle that records what
     /// it was asked and answers as a locked one would.
     var openVault: (_ path: String, _ vaultKey: Data) throws -> any VaultHandleProtocol
+    /// Records that an import changed the vault, at this moment
+    /// (`BackupReminder`). Called where the core's answer is first in hand,
+    /// which for a backup is off the main actor.
+    var recordImportChange: @Sendable () -> Void = {}
+    /// When an import last changed the vault, in whole seconds; `nil` if
+    /// none has, or the record has been forgotten.
+    var lastImportChange: () -> Int64? = { nil }
+    /// Forgets the backup history — when a backup was last exported,
+    /// that record of an import, and when the reminder was last dismissed
+    /// (`AppSettings.forgetBackupHistory`): the vault they were about is
+    /// gone.
+    var forgetBackupHistory: @MainActor () -> Void = {}
 
     static func system(
         defaults: UserDefaults = .standard,
@@ -333,6 +356,15 @@ struct VaultStorage {
             },
             openVault: { path, vaultKey in
                 try VaultHandle(path: path, vaultKey: vaultKey)
+            },
+            recordImportChange: { [recorder = ImportChangeRecorder(defaults: defaults)] in
+                recorder.recordNow()
+            },
+            lastImportChange: {
+                BackupReminder.lastImportChange(in: defaults)
+            },
+            forgetBackupHistory: { [recorder = ImportChangeRecorder(defaults: defaults)] in
+                recorder.forgetBackupHistory()
             }
         )
     }
@@ -374,10 +406,34 @@ struct SystemReauthenticationProvider: ReauthenticationProvider {
     }
 }
 
+/// What is known of the list of accounts in the opening of the vault that
+/// is in progress.
+///
+/// `VaultSession.entries` is empty in two quite different cases: the vault
+/// has no accounts, and nothing has been read yet. Only the first is "No
+/// accounts yet" — and on a phone with no backup, a user who is shown
+/// that over a vault that has accounts may take the only copy for gone.
+/// So the code list draws its empty state for `.answered` and for nothing
+/// else.
+enum EntriesReading: Equatable, Sendable {
+    /// No read of the list has answered in this opening. `entries` is
+    /// empty because nothing is known. `brokeOff`: a read was made and the
+    /// core broke it off — it is made again at the code list's next tick,
+    /// and until one answers there is the one sentence for a call the
+    /// core broke off where the list would be.
+    case unanswered(brokeOff: Bool)
+    /// A read in this opening has answered: `entries` is what the last one
+    /// that answered said, which may be no accounts at all.
+    case answered
+}
+
 @MainActor
 final class VaultSession: ObservableObject {
     @Published private(set) var isUnlocked = false
     @Published private(set) var entries: [FfiEntry] = []
+    /// Whether `entries` is something the core said in this opening
+    /// (`EntriesReading`).
+    @Published private(set) var entriesReading = EntriesReading.unanswered(brokeOff: false)
     @Published private(set) var lastError: VaultSessionError?
 
     /// What the device held the last time it was read: at launch
@@ -413,6 +469,17 @@ final class VaultSession: ObservableObject {
     /// drawn from it.
     private(set) var opening: VaultOpening?
     private var openingsSoFar: UInt64 = 0
+    /// The core has broken a call off since the list was last read;
+    /// `entries` is what was read before. Not published: nothing is drawn
+    /// from it (and it can be set while a view is drawn).
+    private var listIsToBeReadAgain = false
+    /// What the core last answered to `hasChangedSince` in this opening,
+    /// kept for the one case in which it does not answer
+    /// (`hasChangedSince(unixTime:)`). Not published, and written while a
+    /// view is drawn. Like the flag above and `entriesReading`, it is about
+    /// one opening of one vault and goes when that ends
+    /// (`forgetWhatWasReadInThisOpening`).
+    private var lastAnswerToHasChangedSince = false
     /// How often `lock()` has run, whether or not a vault was open. An
     /// unlock reads it before its prompt goes up and again when the key
     /// comes back: a lock in between — really leaving the app does that —
@@ -539,6 +606,7 @@ final class VaultSession: ObservableObject {
         case .firstRun:
             keyStore.clearBiometryEnrollmentBaseline()
             storage.clearOnboardingFlag()
+            storage.forgetBackupHistory()
             withdrawWhatAReadingReported()
         case .unopenable(let reason):
             report(.vaultUnopenable(reason))
@@ -592,7 +660,15 @@ final class VaultSession: ObservableObject {
             removeKeyMaterial: { [keyStore] in try keyStore.removeKeyMaterial() },
             clearBiometryBaseline: { [keyStore] in keyStore.clearBiometryEnrollmentBaseline() },
             removeVaultFile: storage.removeVaultFile,
-            clearOnboardingFlag: storage.clearOnboardingFlag
+            // With the onboarding flag goes everything else the shell
+            // remembers about the vault that is being erased: when it was
+            // last backed up, that an import changed it, and when the
+            // reminder to back it up was dismissed
+            // (`AppSettings.forgetBackupHistory`).
+            clearOnboardingFlag: { [storage] in
+                storage.clearOnboardingFlag()
+                storage.forgetBackupHistory()
+            }
         )
     }
 
@@ -740,12 +816,19 @@ final class VaultSession: ObservableObject {
             // and the user, who is on the Lock screen, unlocks again.
             guard locksSoFar == locksAtTheStart else { throw VaultSessionError.notUnlocked }
             let path = try storage.vaultFilePath()
-            let handle = try storage.openVault(path, key.key)
+            // Under the one rule for every call into the core
+            // (`Core.answering`): an open the core breaks off ends as
+            // `CoreBrokeOff`, not as one of the core's own errors — which
+            // this method reads for evidence about the vault.
+            let handle = try Core.answering(FfiVaultError.self) { try storage.openVault(path, key.key) }
             // Should a vault be open already — nothing in the app unlocks
             // one twice — that opening ends here, the way every opening
             // ends: its handle is locked, not merely let go.
             self.handle?.lock()
             self.handle = handle
+            // Nothing read in an earlier opening says anything about this
+            // one — which, after an erase, is of a different vault.
+            forgetWhatWasReadInThisOpening()
             openingsSoFar += 1
             self.opening = VaultOpening(number: openingsSoFar)
             self.isUnlocked = true
@@ -842,7 +925,26 @@ final class VaultSession: ObservableObject {
         opening = nil
 
         entries = []
+        forgetWhatWasReadInThisOpening()
         isUnlocked = false
+    }
+
+    /// What the session remembers of what the core said in one opening —
+    /// the list, whether it has been read, whether it is to be read again,
+    /// and the last answer about changes since the last export — is about
+    /// that opening and no other. It goes where the vault stops being
+    /// open, and before another opening begins: after an erase and a new
+    /// vault in the same process, the old vault's answer would otherwise
+    /// be given for the new one the first time the core did not answer.
+    private func forgetWhatWasReadInThisOpening() {
+        if !entries.isEmpty {
+            entries = []
+        }
+        listIsToBeReadAgain = false
+        lastAnswerToHasChangedSince = false
+        if entriesReading != .unanswered(brokeOff: false) {
+            entriesReading = .unanswered(brokeOff: false)
+        }
     }
 
     // MARK: One opening of the vault, and what must not outlive it
@@ -875,9 +977,17 @@ final class VaultSession: ObservableObject {
     private func onOpenVault<T>(_ body: (any VaultHandleProtocol) throws -> T) throws -> T {
         guard let handle else { throw VaultSessionError.notUnlocked }
         do {
-            return try body(handle)
+            // A call the core breaks off leaves here as `CoreBrokeOff`
+            // (`CoreBoundary.swift`), carrying nothing.
+            return try Core.answering(FfiVaultError.self) { try body(handle) }
         } catch FfiVaultError.Locked {
             throw VaultSessionError.notUnlocked
+        } catch let brokeOff as CoreBrokeOff {
+            // Nothing is known about what became of the call. The list is
+            // read again at the code list's next tick, so that the screen
+            // shows the vault as it is then read.
+            listIsToBeReadAgain = true
+            throw brokeOff
         }
     }
 
@@ -914,20 +1024,61 @@ final class VaultSession: ObservableObject {
     ) async throws -> T {
         guard let handle, let started = opening else { throw VaultSessionError.notUnlocked }
         let outcome = await Task.detached(priority: .userInitiated) { () -> Result<T, Error> in
-            Result { try body(handle) }
+            // As in `onOpenVault`: broken off, it is `CoreBrokeOff`.
+            Result { try Core.answering(FfiVaultError.self) { try body(handle) } }
         }.value
         try requireStill(started)
         do {
             return try outcome.get()
         } catch FfiVaultError.Locked {
             throw VaultSessionError.notUnlocked
+        } catch let brokeOff as CoreBrokeOff {
+            // As in `onOpenVault`.
+            listIsToBeReadAgain = true
+            throw brokeOff
         }
     }
 
     func refreshEntries() {
-        // A locked vault has no list — which is not the same as an empty
-        // one, but is what there is to show: nothing.
-        entries = (try? onOpenVault { try $0.listEntries() }) ?? []
+        // (Cleared first: a read that is itself broken off sets it again,
+        // in `onOpenVault`.)
+        listIsToBeReadAgain = false
+        do {
+            entries = try onOpenVault { try $0.listEntries() }
+            if entriesReading != .answered {
+                entriesReading = .answered
+            }
+        } catch is CoreBrokeOff {
+            // The core broke the read off. An empty list would be a false
+            // one: the list keeps what it last read, and is read again at
+            // the code list's next tick
+            // (`refreshEntriesAfterABrokenOffCall`). If no read has
+            // answered yet in this opening, what it "last read" is the
+            // nothing a lock left — and that is said as such
+            // (`EntriesReading`), not drawn as a vault with no accounts.
+            if entriesReading == .unanswered(brokeOff: false) {
+                entriesReading = .unanswered(brokeOff: true)
+            }
+        } catch {
+            // A locked vault has no list — which is not the same as an
+            // empty one, but is what there is to show: nothing. Nor has
+            // anything been answered.
+            entries = []
+            if entriesReading != .unanswered(brokeOff: false) {
+                entriesReading = .unanswered(brokeOff: false)
+            }
+        }
+    }
+
+    /// Reads the list again if the core has broken a call off since it
+    /// was last read — the read itself, or any other call: a change that
+    /// was broken off says nothing about what became of it, and the screen
+    /// shows the vault as it is next read. Called by the code list once a
+    /// second, with its codes.
+    func refreshEntriesAfterABrokenOffCall() {
+        if listIsToBeReadAgain {
+            refreshEntries()
+        }
     }
 
     /// FR-AC-5: the only place a draft becomes a saved entry. Called from
@@ -1013,8 +1164,59 @@ final class VaultSession: ObservableObject {
     /// FR-EX-2's backup-banner convenience. A locked vault cannot say; the
     /// banner is not shown for it. (Called while a view is being drawn, so
     /// it must not change anything the session publishes — and does not.)
+    ///
+    /// If the core breaks the call off, the banner keeps the answer it
+    /// last had: there is no room on it for a sentence, and neither
+    /// showing nor hiding it would be a finding.
     func hasChangedSince(unixTime: Int64) -> Bool {
-        (try? onOpenVault { try $0.hasChangedSince(unixTime: unixTime) }) ?? false
+        do {
+            let answer = try onOpenVault { try $0.hasChangedSince(unixTime: unixTime) }
+            lastAnswerToHasChangedSince = answer
+            return answer
+        } catch is CoreBrokeOff {
+            return lastAnswerToHasChangedSince
+        } catch {
+            return false
+        }
+    }
+
+    /// When an import last changed this vault, in whole seconds — the
+    /// shell's own record, which the backup reminder reads beside the
+    /// core's answer (`BackupReminder.changedSinceLastExport`). `nil` if
+    /// none has.
+    var lastImportChangeAt: Int64? { storage.lastImportChange() }
+
+    /// An import call, made so that a change to the vault is recorded the
+    /// moment the core has answered — on whichever thread that is, and
+    /// before anything can keep the answer from being delivered. A
+    /// backup's import that lands as the app locks is in the vault, and
+    /// its answer is dropped (`offMainActor`); the reminder still has to
+    /// know. An import that asked, or that the core refused, has changed
+    /// nothing, and records nothing. One the core broke off is recorded
+    /// too (below): nothing is known about what became of it.
+    private func noting<Answer: ImportResult & Sendable>(
+        _ call: @escaping @Sendable (any VaultHandleProtocol) throws -> Answer
+    ) -> @Sendable (any VaultHandleProtocol) throws -> Answer {
+        let record = storage.recordImportChange
+        return { handle in
+            let result: Answer
+            do {
+                result = try Core.answering(FfiVaultError.self) { try call(handle) }
+            } catch is CoreBrokeOff {
+                // The core broke the import off. Its numbers never arrive,
+                // and nothing is known about how far it got: recorded as
+                // an import that *may* have changed the vault. A reminder
+                // that was not needed is the safe mistake; a missing one
+                // is not. (One of the core's own errors is a refusal, and
+                // records nothing: it is thrown on above, untouched.)
+                record()
+                throw CoreBrokeOff()
+            }
+            if case .imported(let report) = result.outcome, BackupReminder.changedTheVault(report) {
+                record()
+            }
+            return result
+        }
     }
 
     /// FR-IM-1: imports a `.ferrumvault` file's bytes under `passphrase`,
@@ -1039,7 +1241,7 @@ final class VaultSession: ObservableObject {
     /// the choices (`ImportChoicesView`).
     @discardableResult
     func importFerrumvault(bytes: Data, passphrase: String) async throws -> FfiFerrumVaultImportResult {
-        let result = try await offMainActor { try $0.importFerrumvault(bytes: bytes, passphrase: passphrase) }
+        let result = try await offMainActor(noting { try $0.importFerrumvault(bytes: bytes, passphrase: passphrase) })
         refreshEntries(after: result.outcome)
         return result
     }
@@ -1051,7 +1253,7 @@ final class VaultSession: ObservableObject {
     /// (starting an import ends the one that was waiting).
     @discardableResult
     func importGoogleMigration(migrationUri: String) throws -> FfiGoogleMigrationImportResult {
-        let result = try onOpenVault { try $0.importGoogleMigration(migrationUri: migrationUri) }
+        let result = try onOpenVault(noting { try $0.importGoogleMigration(migrationUri: migrationUri) })
         refreshEntries(after: result.outcome)
         return result
     }
@@ -1060,7 +1262,7 @@ final class VaultSession: ObservableObject {
     /// lines never fail the whole batch (see `FfiPlainListImportResult`).
     @discardableResult
     func importPlainOtpauthList(text: String) throws -> FfiPlainListImportResult {
-        let result = try onOpenVault { try $0.importPlainOtpauthList(text: text) }
+        let result = try onOpenVault(noting { try $0.importPlainOtpauthList(text: text) })
         refreshEntries(after: result.outcome)
         return result
     }
@@ -1098,7 +1300,28 @@ final class VaultSession: ObservableObject {
     /// - `FfiVaultError.WrongNumberOfChoices`, `.Io`, `.Malformed`.
     @discardableResult
     func resolveImport(importId: UInt64, choices: [FfiConflictChoice]) async throws -> FfiMergeReport {
-        let report = try await offMainActor { try $0.resolveImport(importId: importId, choices: choices) }
+        let record = storage.recordImportChange
+        let report = try await offMainActor { vault in
+            let report: FfiMergeReport
+            do {
+                report = try Core.answering(FfiVaultError.self) {
+                    try vault.resolveImport(importId: importId, choices: choices)
+                }
+            } catch is CoreBrokeOff {
+                // As in `noting`: an answer the core broke off may have
+                // changed the vault, and is recorded as one that did. A
+                // refusal — one of the core's own errors — records
+                // nothing.
+                record()
+                throw CoreBrokeOff()
+            }
+            // As for an import that asked nothing (`noting`): recorded
+            // where the core's answer is first in hand.
+            if BackupReminder.changedTheVault(report) {
+                record()
+            }
+            return report
+        }
         refreshEntries()
         return report
     }
@@ -1142,10 +1365,16 @@ final class VaultSession: ObservableObject {
     /// The accounts that keep this vault from being exported as a
     /// `.ferrumvault` backup, each with why — for the Export screen to
     /// name them when an export is refused. In the vault's stored order,
-    /// not the list's: match by id. Empty for almost every vault, and also
-    /// when the vault is locked. Reads only.
-    func entriesBlockingExport() -> [FfiExportBlocker] {
-        (try? onOpenVault { try $0.entriesBlockingExport() }) ?? []
+    /// not the list's: match by id. Empty for almost every vault. Reads
+    /// only.
+    ///
+    /// Throws when the core did not answer — the vault is locked
+    /// (`notUnlocked`), or the core broke the call off (`CoreBrokeOff`).
+    /// Until 2026-12-13 both read as "no account is in the way", and an
+    /// export the core had refused was then explained with a sentence
+    /// that was a guess.
+    func entriesBlockingExport() throws -> [FfiExportBlocker] {
+        try onOpenVault { try $0.entriesBlockingExport() }
     }
 
     /// FR-LK-5: export, show-QR, and delete must each re-authenticate even
@@ -1214,7 +1443,7 @@ final class VaultSession: ObservableObject {
     /// no HOTP credential type).
     @discardableResult
     func importCxf(text: String) throws -> FfiThirdPartyImportResult {
-        let result = try onOpenVault { try $0.importCxf(text: text) }
+        let result = try onOpenVault(noting { try $0.importCxf(text: text) })
         refreshEntries(after: result.outcome)
         return result
     }
@@ -1224,7 +1453,7 @@ final class VaultSession: ObservableObject {
     /// changes at all.
     @discardableResult
     func importAegis(text: String) throws -> FfiThirdPartyImportResult {
-        let result = try onOpenVault { try $0.importAegis(text: text) }
+        let result = try onOpenVault(noting { try $0.importAegis(text: text) })
         refreshEntries(after: result.outcome)
         return result
     }
@@ -1233,7 +1462,7 @@ final class VaultSession: ObservableObject {
     /// protected) backup throws `FfiVaultError.TwoFasEncrypted`.
     @discardableResult
     func importTwofas(text: String) throws -> FfiThirdPartyImportResult {
-        let result = try onOpenVault { try $0.importTwofas(text: text) }
+        let result = try onOpenVault(noting { try $0.importTwofas(text: text) })
         refreshEntries(after: result.outcome)
         return result
     }
@@ -1244,7 +1473,7 @@ final class VaultSession: ObservableObject {
     /// warnings).
     @discardableResult
     func importEnte(text: String) throws -> FfiPlainListImportResult {
-        let result = try onOpenVault { try $0.importEnte(text: text) }
+        let result = try onOpenVault(noting { try $0.importEnte(text: text) })
         refreshEntries(after: result.outcome)
         return result
     }
@@ -1254,7 +1483,7 @@ final class VaultSession: ObservableObject {
     /// entry is counted in `skipped` (non-RFC scheme).
     @discardableResult
     func importProton(text: String) throws -> FfiThirdPartyImportResult {
-        let result = try onOpenVault { try $0.importProton(text: text) }
+        let result = try onOpenVault(noting { try $0.importProton(text: text) })
         refreshEntries(after: result.outcome)
         return result
     }
@@ -1347,10 +1576,26 @@ final class VaultSession: ObservableObject {
 
     /// FR-AC-6: checks whether `draft` matches an entry already in this
     /// vault (secret + issuer + account, entirely compared inside Rust —
-    /// see `VaultHandle.findDuplicate`'s own doc comment). Returns `nil`
-    /// when `handle` is unavailable, same as a vault with no matching
-    /// entry — there's nothing to warn about either way.
-    func findDuplicate(draft: FfiEntryDraft) -> FfiEntry? {
-        try? onOpenVault { try $0.findDuplicate(draft: draft) }
+    /// see `VaultHandle.findDuplicate`'s own doc comment). `nil` is the
+    /// core's answer that nothing in the vault matches.
+    ///
+    /// Throws when the core did not answer — the vault is locked
+    /// (`notUnlocked`), or the core refused or broke the call off. That
+    /// is not "no duplicate": until 2026-12-13 it read as one, and an
+    /// account was then added without the question FR-AC-6 asks. Whoever
+    /// calls this adds nothing unless it answered (`ConfirmEntrySave`).
+    func findDuplicate(draft: FfiEntryDraft) throws -> FfiEntry? {
+        try onOpenVault { try $0.findDuplicate(draft: draft) }
     }
 }
+
+/// What every import call returns, whatever else it carries: whether the
+/// import was carried out or asks.
+protocol ImportResult {
+    var outcome: FfiImportOutcome { get }
+}
+
+extension FfiFerrumVaultImportResult: ImportResult {}
+extension FfiGoogleMigrationImportResult: ImportResult {}
+extension FfiPlainListImportResult: ImportResult {}
+extension FfiThirdPartyImportResult: ImportResult {}

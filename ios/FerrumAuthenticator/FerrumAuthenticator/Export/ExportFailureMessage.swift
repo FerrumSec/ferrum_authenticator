@@ -34,6 +34,14 @@
 //    refusal's text;
 //  - otherwise, that the backup could not be written.
 //
+//  2026-12-13: and if the core does not answer that question — it broke
+//  the lookup off — the one sentence for a call the core broke off is
+//  said ("Something went wrong. Try again."), the same as Android. It
+//  used to be taken for "no account is the reason", and the screen then
+//  said that the backup could not be written, which nobody had found out.
+//  A lookup that found the vault locked says nothing, like every other
+//  call that did.
+//
 //  The plain-text exports are not refused for such an account — they write
 //  it as it is — so none of this applies to them.
 //
@@ -69,13 +77,30 @@ enum ExportFailureMessage {
     /// exported — it is called only when the core refused to write the
     /// backup — and `entries` is the list the screen already holds, to
     /// name them by.
+    ///
+    /// `blockers` throws when the core did not answer
+    /// (`VaultSession.entriesBlockingExport`). Then nothing is known
+    /// about why the export was refused, and nothing is made up: a lookup
+    /// the core broke off says the one sentence for that; one that found
+    /// the vault locked says nothing.
     static func failure(
         for error: Error,
-        blockers: () -> [FfiExportBlocker],
+        blockers: () throws -> [FfiExportBlocker],
         entries: [FfiEntry]
     ) -> Failure {
         if case .Malformed? = error as? FfiVaultError {
-            if let notice = ExportBlockersNotice(blockers: blockers(), entries: entries) {
+            let found: [FfiExportBlocker]
+            do {
+                found = try blockers()
+            } catch is CoreBrokeOff {
+                return .message(VaultFailureMessage.brokeOff)
+            } catch {
+                // Locked: the Lock screen is in front. Anything else the
+                // core answers the lookup with leaves what was known
+                // before it was asked — the backup was not written.
+                return VaultFailureMessage.isLocked(error) ? .nothing : .message(couldNotWriteBackup)
+            }
+            if let notice = ExportBlockersNotice(blockers: found, entries: entries) {
                 return .blockedByAccounts(notice)
             }
             return .message(couldNotWriteBackup)

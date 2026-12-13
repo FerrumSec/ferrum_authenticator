@@ -328,4 +328,38 @@ final class SecretHolderTests: XCTestCase {
         XCTAssertNil(holder.data)
         holder.wipe()
     }
+
+    // MARK: A wiped field is a new field
+
+    @MainActor
+    func testEveryWipeThatTookTextAwayIsCountedSoThatTheFieldCanBeReplaced() {
+        // A text view keeps its own undo history; a field drawn from this
+        // holder takes `wipes` as its identity, so that a wipe replaces
+        // the field (`PastedListEditor`).
+        let registry = SecretHolderRegistry()
+        let text = SecretText(registry: registry)
+        XCTAssertEqual(text.wipes, 0)
+        text.wipe()
+        XCTAssertEqual(text.wipes, 0, "nothing was held: the field is as it was")
+
+        text.text = "otpauth://totp/a?secret=AAAA"
+        var counts: [Int] = []
+        let observation = text.objectWillChange.sink { counts.append(text.wipes) }
+        text.wipe()
+        observation.cancel()
+        XCTAssertEqual(text.wipes, 1)
+        XCTAssertEqual(counts, [1], "the count has changed by the time the field is told its text is going")
+        text.wipe()
+        XCTAssertEqual(text.wipes, 1)
+
+        // The lock's wipe counts as any other.
+        text.text = "again"
+        registry.wipeAll()
+        XCTAssertEqual(text.wipes, 2)
+        XCTAssertEqual(text.text, "")
+        // Typing, and deleting by hand, are not wipes.
+        text.text = "typed"
+        text.text = ""
+        XCTAssertEqual(text.wipes, 2)
+    }
 }

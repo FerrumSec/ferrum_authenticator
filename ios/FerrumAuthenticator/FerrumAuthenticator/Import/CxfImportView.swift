@@ -31,7 +31,10 @@ struct CxfImportView: View {
     /// Whether an import may be started from here now (`ImportStartGate`):
     /// asked by the button's action and again when a file comes back from
     /// the picker, not left to how the button was last drawn.
-    @State private var gate = ImportStartGate()
+    @StateObject private var desk = ImportDesk(ImportStartGate())
+    /// The gate as it is now. Changed only through `desk.update`, which
+    /// keeps `ImportActivity` told in the same step.
+    private var gate: ImportStartGate { desk.state }
     @State private var result: FinishedFileImport?
 
     var body: some View {
@@ -62,6 +65,11 @@ struct CxfImportView: View {
         // Whatever this screen's import is left as, it is settled from here
         // too (`settlingImports`).
         .settlingImports(waitingImports, in: $path)
+        // And a link from another app waits for what this screen is in the
+        // middle of (`ImportDesk`).
+        .attended(by: desk)
+        // …and for the system's file picker to go (`CodeListCovers`).
+        .coveringTheCodeList(while: showFileImporter)
         .navigationBarTitleDisplayMode(.inline)
         .background(FerrumTheme.background.ignoresSafeArea())
         .fileImporter(
@@ -118,7 +126,7 @@ struct CxfImportView: View {
     }
 
     private func importFile(at url: URL) {
-        guard gate.begin(with: .pickedFile) else { return }
+        guard desk.update({ $0.begin(with: .pickedFile) }) else { return }
         errorMessage = nil
 
         let didStartAccessing = url.startAccessingSecurityScopedResource()
@@ -131,7 +139,7 @@ struct CxfImportView: View {
             // limit before loading it, and overwrites the bytes it read
             // once they are decoded (`ImportSizeLimit.readText`).
             guard let text = try ImportSizeLimit.readText(contentsOf: url) else {
-                gate.finished()
+                desk.update { $0.stopped() }
                 errorMessage = ImportFailureMessage.notReadableText
                 return
             }
@@ -140,17 +148,17 @@ struct CxfImportView: View {
             let skipped = imported.skipped
             switch imported.outcome {
             case .imported(let report):
-                gate.finished()
+                desk.update { $0.imported() }
                 self.result = FinishedFileImport(report: report, total: total, skipped: skipped)
             case .needsChoices(let importId, let conflicts, let rest):
-                gate.asked()
+                desk.update { $0.asked() }
                 let result = $result
                 let errorMessage = $errorMessage
-                let startGate = $gate
+                let desk = self.desk
                 waitingImports.ask(
                     importId: importId, conflicts: conflicts, rest: rest, in: session, path: $path
                 ) { end in
-                    startGate.wrappedValue.choicesEnded()
+                    desk.update { $0.choicesEnded(end) }
                     switch end {
                     case .imported(let report):
                         result.wrappedValue = FinishedFileImport(report: report, total: total, skipped: skipped)
@@ -162,7 +170,7 @@ struct CxfImportView: View {
                 }
             }
         } catch {
-            gate.finished()
+            desk.update { $0.failed(error) }
             // One fixed sentence per kind of failure, and none at all if
             // the vault locked under the import (`ImportFailureMessage`).
             errorMessage = ImportFailureMessage.message(for: error)

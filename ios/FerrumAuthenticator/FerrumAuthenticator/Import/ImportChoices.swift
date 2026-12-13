@@ -223,16 +223,35 @@ final class WaitingImports: ObservableObject, SecretHolder {
         var isShown = false
     }
 
-    @Published private var held: [SecretToken: Held] = [:]
+    @Published private var held: [SecretToken: Held] = [:] {
+        didSet {
+            // Whoever holds links back while an import asks is told of
+            // every change (`ImportActivity`): the questions are up while
+            // anything held has not ended.
+            activity.report(name, hasQuestions: held.values.contains { $0.phase != .ended })
+        }
+    }
     /// What the core is still to be told, apart from `held` so that it can
     /// be read when this object is deallocated.
     private let coreDrops = CoreDrops()
+    /// Where it is said that an import's questions are up, and this
+    /// holder's name for itself there.
+    private let activity: ImportActivity
+    private let name = UUID()
 
-    init(registry: SecretHolderRegistry = .shared) {
+    init(registry: SecretHolderRegistry = .shared, activity: ImportActivity = .shared) {
+        self.activity = activity
         registry.register(self)
     }
 
     deinit {
+        // Gone with the screen that owned it: its questions are not up
+        // any more, whatever it still held.
+        let activity = activity
+        let name = name
+        Task { @MainActor in
+            activity.report(name, hasQuestions: false)
+        }
         // The screen that owned this holder has gone, and with it every
         // screen that could have answered or cancelled what is still held
         // here. The core is told on the main actor, where it is called
@@ -694,10 +713,11 @@ enum ImportChoicesText {
     /// has to be started again.
     static let interrupted = "This import was interrupted. Import the file again."
     /// What is said when the vault could not be saved with the import in
-    /// it. From the core this is `Io` — and, from a resolve, `Malformed`
-    /// too (what was sealed did not read back). The core never reads the
-    /// picked file itself, so neither is about that file: they used to be
-    /// said as "couldn't read that file".
+    /// it. From the core this is `Io`, or `Malformed` with its one fixed
+    /// text for a save that did not read back (`FailedSave`). The core
+    /// never reads the picked file itself, so neither is about that file:
+    /// they used to be said as "couldn't read that file" and "this file's
+    /// contents don't look right".
     static let couldNotSaveVault = "Ferrum couldn't save your vault. Nothing was imported."
 
     static func label(for choice: FfiConflictChoice) -> String {
@@ -940,15 +960,15 @@ enum ImportChoicesText {
             return .locked
         }
         if let vaultError = error as? FfiVaultError {
-            switch vaultError {
-            case .Io, .Malformed:
-                // The save failed — the disk, or the read-back of what was
-                // sealed — and the import is gone.
+            if FailedSave.isOne(vaultError) {
+                // The save failed — the write, or the read-back of what
+                // was sealed (the core's one fixed text for it) — and the
+                // import is gone. Nothing else the core can answer here is
+                // a failed save, and nothing else is said as one.
                 return .leave(message: couldNotSaveVault, stillWaits: false)
-            case .WrongNumberOfChoices:
+            }
+            if case .WrongNumberOfChoices = vaultError {
                 return .leave(message: interrupted, stillWaits: true)
-            default:
-                break
             }
         }
         // `NoImportWaiting` — something else changed the vault, or started

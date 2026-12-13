@@ -132,6 +132,9 @@ struct ExportView: View {
                 PlainTextExportView()
                     .environmentObject(session)
             }
+            // A link from another app waits while the save sheet or the
+            // plain-text export is up (`CodeListCovers`).
+            .coveringTheCodeList(while: showFileExporter || showPlainTextExport)
     }
 
     // MARK: The `s8` form
@@ -271,7 +274,9 @@ struct ExportView: View {
                 )
                 .accessibilityLabel("Passphrase")
 
-            let strength = passphraseStrength(passphrase: passphrase.text)
+            // (One of the calls a panic cannot be caught on — see
+            // `CoreBoundary.swift`. Made through `Core` like every other.)
+            let strength = Core.strength(ofPassphrase: passphrase.text)
             let display = PassphraseStrengthDisplay.display(for: strength, passphraseLength: passphrase.text.count)
             if !passphrase.text.isEmpty {
                 HStack(spacing: 10) {
@@ -396,7 +401,7 @@ struct ExportView: View {
                 // in this same step: the vault is still the one it refused.
                 switch ExportFailureMessage.failure(
                     for: error,
-                    blockers: { session.entriesBlockingExport() },
+                    blockers: { try session.entriesBlockingExport() },
                     entries: session.entries
                 ) {
                 case .nothing:

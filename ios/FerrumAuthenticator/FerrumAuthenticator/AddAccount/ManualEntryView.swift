@@ -158,7 +158,7 @@ struct ManualEntryView: View {
             // view judges nothing of what a field says. (It counts each
             // field's length, so that Continue is off for a text the core
             // would refuse as too long: `EntryFieldLimit`.)
-            let draft = try validateManualEntry(
+            let draft = try Core.entryDraft(
                 otpType: otpType,
                 issuer: EntryFieldLimit.optionalText(issuer),
                 account: account,
@@ -174,9 +174,13 @@ struct ManualEntryView: View {
             // Rejected inline, right here — nothing is saved.
             inlineErrorMessage = AddAccountErrorMessage.message(for: error)
         } catch {
-            // Not something the core's validation is expected to throw —
-            // and whatever it is, its own description stays off the screen.
-            inlineErrorMessage = VaultFailureMessage.couldNotCheckDetails
+            // Not one of the validation's own errors: the core broke the
+            // call off ("Something went wrong. Try again.") — or, should
+            // anything else ever arrive here, this screen's own fixed
+            // sentence. Its own description stays off the screen.
+            inlineErrorMessage = VaultFailureMessage.message(
+                for: error, otherwise: VaultFailureMessage.couldNotCheckDetails
+            ) ?? VaultFailureMessage.couldNotCheckDetails
         }
     }
 }

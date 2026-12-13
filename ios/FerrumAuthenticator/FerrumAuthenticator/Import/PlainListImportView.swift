@@ -55,7 +55,10 @@ struct PlainListImportView: View {
     @State private var errorMessage: String?
     /// Whether an import may be started from here now: asked by the
     /// button's action, every time.
-    @State private var gate = ImportStartGate()
+    @StateObject private var desk = ImportDesk(ImportStartGate())
+    /// The gate as it is now. Changed only through `desk.update`, which
+    /// keeps `ImportActivity` told in the same step.
+    private var gate: ImportStartGate { desk.state }
     @State private var result: FinishedListImport?
 
     var body: some View {
@@ -70,6 +73,9 @@ struct PlainListImportView: View {
         // Whatever this screen's import is left as, it is settled from here
         // too (`settlingImports`).
         .settlingImports(waitingImports, in: $path)
+        // And a link from another app waits for what this screen is in the
+        // middle of (`ImportDesk`).
+        .attended(by: desk)
         .navigationBarTitleDisplayMode(.inline)
         .background(FerrumTheme.background.ignoresSafeArea())
         .onDisappear { pasted.wipe() }
@@ -81,18 +87,10 @@ struct PlainListImportView: View {
                 .font(.subheadline)
                 .foregroundStyle(FerrumTheme.secondaryText)
 
-            TextEditor(text: $pasted.text)
-                .font(.footnote.monospaced())
-                // Links, not prose: nothing here should be "corrected",
-                // capitalised, or learned by the keyboard.
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .scrollContentBackground(.hidden)
-                .frame(minHeight: 200)
-                .padding(8)
-                .background(FerrumTheme.card, in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(FerrumTheme.cardStroke, lineWidth: 1))
-                .accessibilityLabel("otpauth links, one per line")
+            // The field the list is pasted into — a view of its own, so
+            // that what a wipe does to it can be tested
+            // (`PastedListEditor`).
+            PastedListEditor(pasted: pasted)
 
             if let errorMessage {
                 Text(errorMessage)
@@ -179,7 +177,7 @@ struct PlainListImportView: View {
         // question is all of it: something in the field, no import in
         // flight, and none of this screen's waiting for the user's
         // choices.
-        guard gate.begin(with: .pastedList(pasted.text)) else { return }
+        guard desk.update({ $0.begin(with: .pastedList(pasted.text)) }) else { return }
         errorMessage = nil
         do {
             // I3: the pasted text goes straight to the core; nothing here
@@ -193,17 +191,17 @@ struct PlainListImportView: View {
             let badLines = imported.badLines
             switch imported.outcome {
             case .imported(let report):
-                gate.finished()
+                desk.update { $0.imported() }
                 result = FinishedListImport(report: report, badLines: badLines)
             case .needsChoices(let importId, let conflicts, let rest):
-                gate.asked()
+                desk.update { $0.asked() }
                 let result = $result
                 let errorMessage = $errorMessage
-                let startGate = $gate
+                let desk = self.desk
                 waitingImports.ask(
                     importId: importId, conflicts: conflicts, rest: rest, in: session, path: $path
                 ) { end in
-                    startGate.wrappedValue.choicesEnded()
+                    desk.update { $0.choicesEnded(end) }
                     switch end {
                     case .imported(let report):
                         result.wrappedValue = FinishedListImport(report: report, badLines: badLines)
@@ -215,7 +213,7 @@ struct PlainListImportView: View {
                 }
             }
         } catch {
-            gate.finished()
+            desk.update { $0.failed(error) }
             // One fixed sentence per kind of failure, and none at all if
             // the vault locked under the import (`ImportFailureMessage`).
             errorMessage = ImportFailureMessage.message(

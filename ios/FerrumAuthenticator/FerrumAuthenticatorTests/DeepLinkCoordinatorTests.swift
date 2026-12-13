@@ -19,7 +19,7 @@ import XCTest
 final class DeepLinkCoordinatorTests: XCTestCase {
 
     func testValidOtpauthLinkProducesTheSameDraftAParseOtpauthCallWould() throws {
-        let coordinator = DeepLinkCoordinator()
+        let coordinator = DeepLinkCoordinator(activity: ImportActivity())
         let url = URL(string: "otpauth://totp/GitHub:alex-dev?secret=JBSWY3DPEHPK3PXP&issuer=GitHub")!
 
         coordinator.handle(url: url)
@@ -30,7 +30,7 @@ final class DeepLinkCoordinatorTests: XCTestCase {
     }
 
     func testNonOtpauthSchemeIsIgnoredEntirely() {
-        let coordinator = DeepLinkCoordinator()
+        let coordinator = DeepLinkCoordinator(activity: ImportActivity())
         coordinator.handle(url: URL(string: "https://example.com/otpauth://totp/evil")!)
 
         XCTAssertNil(coordinator.pendingDraft)
@@ -38,7 +38,7 @@ final class DeepLinkCoordinatorTests: XCTestCase {
     }
 
     func testSchemeMatchingIsCaseInsensitive() throws {
-        let coordinator = DeepLinkCoordinator()
+        let coordinator = DeepLinkCoordinator(activity: ImportActivity())
         let url = URL(string: "OTPAUTH://totp/GitHub:alex?secret=JBSWY3DPEHPK3PXP")!
 
         coordinator.handle(url: url)
@@ -47,7 +47,7 @@ final class DeepLinkCoordinatorTests: XCTestCase {
     }
 
     func testMalformedOtpauthLinkSurfacesTheSameMessageTheScanPathWouldShow() {
-        let coordinator = DeepLinkCoordinator()
+        let coordinator = DeepLinkCoordinator(activity: ImportActivity())
         // Missing a secret entirely - `FfiParseError.MissingSecret`, same
         // as a QR code lacking one would throw via `AddAccountView`.
         let url = URL(string: "otpauth://totp/GitHub:alex")!
@@ -64,7 +64,7 @@ final class DeepLinkCoordinatorTests: XCTestCase {
     func testALinkWhoseNameIsTooLongSaysSoAndIsNotCalledInvalid() throws {
         // The real core refuses it (`FORMAT.md` §3a); the link itself is a
         // perfectly valid one, and the message must not say otherwise.
-        let coordinator = DeepLinkCoordinator()
+        let coordinator = DeepLinkCoordinator(activity: ImportActivity())
         let account = String(repeating: "a", count: 256)
         let issuer = String(repeating: "i", count: 256)
 
@@ -92,21 +92,21 @@ final class DeepLinkCoordinatorTests: XCTestCase {
     }
 
     func testConsumingClearsThePendingDraftSoTheSameLinkIsNeverDeliveredTwice() throws {
-        let coordinator = DeepLinkCoordinator()
+        let coordinator = DeepLinkCoordinator(activity: ImportActivity())
         coordinator.handle(url: URL(string: "otpauth://totp/GitHub:alex?secret=JBSWY3DPEHPK3PXP")!)
         XCTAssertNotNil(coordinator.pendingDraft)
 
-        coordinator.consumePendingDraft()
+        _ = coordinator.takePendingDraft()
 
         XCTAssertNil(coordinator.pendingDraft)
     }
 
     func testConsumingClearsThePendingErrorMessage() {
-        let coordinator = DeepLinkCoordinator()
+        let coordinator = DeepLinkCoordinator(activity: ImportActivity())
         coordinator.handle(url: URL(string: "otpauth://totp/GitHub:alex")!)
         XCTAssertNotNil(coordinator.pendingErrorMessage)
 
-        coordinator.consumePendingErrorMessage()
+        _ = coordinator.takePendingErrorMessage()
 
         XCTAssertNil(coordinator.pendingErrorMessage)
     }

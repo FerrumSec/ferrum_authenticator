@@ -55,11 +55,16 @@ final class ImportStartGateTests: XCTestCase {
     func testAnImportThatCameBackWithAReportOrFailedLeavesTheScreenFreeToStartAnother() {
         var gate = ImportStartGate()
         XCTAssertTrue(gate.begin(with: .passphrase("the wrong passphrase")))
-        gate.finished()
+        gate.failed(FfiVaultError.WrongPassphrase)
         XCTAssertFalse(gate.isBusy)
         XCTAssertTrue(gate.begin(with: .passphrase("the right one")), "a wrong passphrase is corrected and tried again")
-        gate.finished()
+        gate.imported()
         XCTAssertFalse(gate.isImporting)
+        // And a file that could not be read, or a screen that was left
+        // while the call ran, frees it as well.
+        XCTAssertTrue(gate.begin(with: .pickedFile))
+        gate.stopped()
+        XCTAssertFalse(gate.isBusy)
     }
 
     func testNoImportIsStartedWhileOneIsWaitingForTheUsersChoices() {
@@ -80,22 +85,33 @@ final class ImportStartGateTests: XCTestCase {
         XCTAssertFalse(gate.isImporting)
 
         // The choices ended — imported, failed or backed out of.
-        gate.choicesEnded()
-        XCTAssertFalse(gate.isBusy)
-        XCTAssertTrue(gate.begin(with: .pickedFile))
+        for end in [ImportChoicesEnd.imported(FfiMergeReport(added: 1, updated: 0, skipped: 0)), .failed("x"), .cancelled] {
+            var ending = gate
+            ending.choicesEnded(end)
+            XCTAssertFalse(ending.isBusy, "\(end)")
+            XCTAssertTrue(ending.begin(with: .pickedFile), "\(end)")
+        }
     }
 
     func testTheWaitEndsOnlyWhenTheChoicesDo() {
         var gate = ImportStartGate()
         XCTAssertTrue(gate.begin(with: .scannedCode))
         gate.asked()
-        // Nothing else is "finished" while it waits.
-        gate.finished()
+        // Nothing else is "finished" while it waits: there is no call in
+        // flight for any of these to end.
+        let waiting = gate
+        gate.imported()
+        gate.failed(FfiVaultError.Io("x"))
+        gate.stopped()
+        XCTAssertEqual(gate, waiting)
         XCTAssertTrue(gate.isAwaitingChoices)
         XCTAssertFalse(gate.begin(with: .scannedCode))
-        gate.choicesEnded()
-        gate.choicesEnded()
+        gate.choicesEnded(.cancelled)
+        gate.choicesEnded(.cancelled)
         XCTAssertEqual(gate, ImportStartGate(), "back to where it began")
+        // And an end that nothing was waiting for leaves nothing behind.
+        gate.choicesEnded(.failed("x"))
+        XCTAssertEqual(gate, ImportStartGate())
     }
 
     func testAFieldWithNothingInItIsNothingToStartOn() {
@@ -156,13 +172,13 @@ final class ImportStartGateTests: XCTestCase {
         XCTAssertFalse(gate.begin(with: .pastedList(list)), "refused for the wait alone, too")
         XCTAssertFalse(gate.isImporting, "and the refused tap did not start anything")
 
-        gate.choicesEnded()
+        gate.choicesEnded(.cancelled)
         XCTAssertFalse(gate.begin(with: .pastedList(field)), "back from the choices with an empty field: nothing to import")
 
         field = list
         XCTAssertTrue(gate.begin(with: .pastedList(field)))
         field = ""
-        gate.finished()
+        gate.imported()
         XCTAssertFalse(gate.begin(with: .pastedList(field)), "carried out, the field emptied: the queued tap again")
     }
 

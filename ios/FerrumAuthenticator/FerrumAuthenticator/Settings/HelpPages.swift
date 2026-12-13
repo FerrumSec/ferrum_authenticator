@@ -115,7 +115,7 @@ struct LicensesView: View {
         var name: String { id }
     }
 
-    private let ferrumCore = License(id: "Ferrum Authenticator's own core (otp/uri/vault/crypto/import/ffi crates)", license: "MIT OR Apache-2.0")
+    private let ferrumCore = License(id: "Ferrum Authenticator's own core (otp/uri/vault/crypto/import/ffi crates)", license: "MIT")
 
     private let dependencies: [License] = [
         License(id: "argon2 0.6", license: "MIT OR Apache-2.0"),

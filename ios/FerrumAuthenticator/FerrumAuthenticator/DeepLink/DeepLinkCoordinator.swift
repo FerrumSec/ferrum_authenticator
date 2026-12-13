@@ -45,51 +45,122 @@
 //  is an account waiting on Confirm entry like any other
 //  (`PendingEntryDrafts`), and that *is* dropped by a lock.
 //
+//  A link is also held for an import (owner's decision, 2026-12-13:
+//  "hold the link"; the same rule as Android's): while an import call is
+//  in the core, while it is asking which accounts to keep, and while what
+//  came of it — its result, or why there was none — is on the screen that
+//  started it (`ImportActivity`). It used to open at once, on top of
+//  whatever was there: over the choices screen, which ended the import;
+//  over a backup being imported, whose screen then gave the call up; over
+//  a result nobody had read. Now nothing is handed over until the
+//  questions are backed out of or the screen showing what came of the
+//  import is left (`takePendingDraft()`); then the link opens as it would
+//  have. A lock while both wait ends the import, as a lock does, and
+//  leaves the link held as above: after the unlock it leads to Confirm
+//  entry.
+//
+//  And a link is held while something this app has put up covers the code
+//  list's stack — Settings, a sheet, the system's file picker
+//  (`CodeListCovers`; review, 2026-12-13). Confirm entry is pushed onto
+//  that stack, and pushed under a sheet it cannot be seen: the link used
+//  to be taken all the same, which moved it from here, where a lock keeps
+//  it, to the pending drafts, where a lock wipes it — and a lock then
+//  lost it before the user had seen anything. A link is taken only when
+//  Confirm entry can be seen.
+//
 
+import Combine
 import Foundation
 
 @MainActor
 final class DeepLinkCoordinator: ObservableObject {
     /// Set once a valid `otpauth://` link has been handled and is waiting
-    /// for `CodeListView` to push Confirm entry for it. Consumed (set back
-    /// to `nil`) by whoever pushes it, so the same link is never pushed
-    /// twice (e.g. if `CodeListView` is recreated after a lock/unlock
-    /// cycle before the draft was consumed).
+    /// for `CodeListView` to push Confirm entry for it. Handed over — and
+    /// forgotten in the same step — by `takePendingDraft()`, so the same
+    /// link is never pushed twice (e.g. if `CodeListView` is recreated
+    /// after a lock/unlock cycle before the draft was taken).
     @Published private(set) var pendingDraft: FfiEntryDraft?
 
     /// A link that failed to parse — shown once, the same way
     /// `AddAccountView`'s own scan-error banner is, then cleared.
     @Published private(set) var pendingErrorMessage: String?
 
+    /// An import is at a point a link waits for (`ImportActivity`), or
+    /// something covers the code list's stack (`CodeListCovers`): nothing
+    /// is handed over until neither is so. `CodeListView` watches this and
+    /// asks again when it changes.
+    @Published private(set) var isHoldingLinks: Bool
+
+    private var importsHold: Bool
+    private var somethingCovers: Bool
+    private var watching: Set<AnyCancellable> = []
+
+    init(activity: ImportActivity = .shared, covers: CodeListCovers = .shared) {
+        importsHold = activity.holdsLinks
+        somethingCovers = covers.anyIsUp
+        isHoldingLinks = activity.holdsLinks || covers.anyIsUp
+        activity.$holdsLinks.sink { [weak self] holds in
+            self?.importsHold = holds
+            self?.settle()
+        }.store(in: &watching)
+        covers.$anyIsUp.sink { [weak self] isUp in
+            self?.somethingCovers = isUp
+            self?.settle()
+        }.store(in: &watching)
+    }
+
+    private func settle() {
+        let holds = importsHold || somethingCovers
+        if holds != isHoldingLinks {
+            isHoldingLinks = holds
+        }
+    }
+
     /// `url.scheme` is checked (not the link's query/path) before this
     /// does anything else — a link for some other scheme reaching this
     /// app at all would be an iOS routing bug, not something to silently
     /// treat as an opaque otpauth candidate.
+    ///
+    /// A second link that arrives while one is held takes its place: the
+    /// latest one is the one that opens (the same on Android). That
+    /// includes a second link that cannot be read — its error is what is
+    /// then held.
     func handle(url: URL) {
         guard url.scheme?.lowercased() == "otpauth" else { return }
 
         do {
-            let draft = try parseOtpauth(uri: url.absoluteString)
+            let draft = try Core.entryDraft(fromLink: url.absoluteString)
             pendingErrorMessage = nil
             pendingDraft = draft
         } catch let error as FfiParseError {
             pendingDraft = nil
             pendingErrorMessage = AddAccountErrorMessage.message(for: error)
         } catch {
-            // Not something the core's parser is expected to throw — and
-            // whatever it is, its own description stays off the screen.
+            // Not one of the parser's own errors: the core broke the call
+            // off ("Something went wrong. Try again.") — or, should
+            // anything else ever arrive here, this flow's own fixed
+            // sentence. Its own description stays off the screen.
             pendingDraft = nil
-            pendingErrorMessage = VaultFailureMessage.couldNotReadLink
+            pendingErrorMessage = VaultFailureMessage.message(for: error, otherwise: VaultFailureMessage.couldNotReadLink)
+                ?? VaultFailureMessage.couldNotReadLink
         }
     }
 
-    /// Called once `CodeListView` has pushed (or shown the error for) the
-    /// pending link, so the same draft/error isn't delivered twice.
-    func consumePendingDraft() {
+    /// Hands the pending link's draft over **once** — returns it and
+    /// forgets it in the same step — and only while links are not being
+    /// held; otherwise returns `nil` and keeps it. Whoever gets it shows
+    /// Confirm entry.
+    func takePendingDraft() -> FfiEntryDraft? {
+        guard !isHoldingLinks, let draft = pendingDraft else { return nil }
         pendingDraft = nil
+        return draft
     }
 
-    func consumePendingErrorMessage() {
+    /// The same for what there is to say about a link that could not be
+    /// read: held with the links, said once.
+    func takePendingErrorMessage() -> String? {
+        guard !isHoldingLinks, let message = pendingErrorMessage else { return nil }
         pendingErrorMessage = nil
+        return message
     }
 }

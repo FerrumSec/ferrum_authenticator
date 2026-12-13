@@ -505,8 +505,8 @@ final class ImportChoicesCoreTests: XCTestCase {
         _ = try session.currentCode(entryId: fixture.onPhone.id)
         session.refreshEntries()
         _ = session.hasChangedSince(unixTime: 0)
-        XCTAssertEqual(session.entriesBlockingExport(), [])
-        XCTAssertNil(session.findDuplicate(draft: try parseOtpauth(uri: line(account: "nobody@example.com"))))
+        XCTAssertEqual(try session.entriesBlockingExport(), [])
+        XCTAssertNil(try session.findDuplicate(draft: try parseOtpauth(uri: line(account: "nobody@example.com"))))
 
         let report = try await session.resolveImport(importId: asked.importId, choices: [.useFile])
         XCTAssertEqual(report, FfiMergeReport(added: 0, updated: 1, skipped: 0))
@@ -1009,7 +1009,7 @@ final class ImportChoicesCoreTests: XCTestCase {
         XCTAssertTrue(gate.begin(with: .pastedList(line("&digits=8"))))
         gate.asked()
         XCTAssertFalse(gate.begin(with: .pastedList("")), "the second tap is refused")
-        gate.choicesEnded()
+        gate.choicesEnded(.cancelled)
         XCTAssertFalse(gate.begin(with: .pastedList("")), "and an empty field is nothing to import in any case")
     }
 
@@ -1373,7 +1373,7 @@ final class ImportChoicesCoreTests: XCTestCase {
 
     @MainActor
     func testASaveThatFailsSaysThatTheVaultCouldNotBeSaved() async throws {
-        for failure in [FfiVaultError.Io("RAW_CORE_TEXT"), .Malformed("RAW_CORE_TEXT")] {
+        for failure in [FfiVaultError.Io("RAW_CORE_TEXT"), .Malformed(FailedSave.readBackCoreText)] {
             sandbox = VaultSessionSandbox("ImportChoicesCoreTests.save")
             let (session, handles) = await openFakeFixture()
             let handle = handles.opened[0]

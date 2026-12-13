@@ -67,6 +67,8 @@ struct CodeListView: View {
     /// error-surfacing shape (see `deepLinkErrorMessage`'s alert below)
     /// rather than inventing a new one.
     @State private var hotpGenerateErrorMessage: String?
+    /// What there is to say about a new order that was not saved.
+    @State private var reorderErrorMessage: String?
     @State private var displayOrder: [FfiEntry] = []
     @State private var draggedEntryID: String?
 
@@ -75,9 +77,16 @@ struct CodeListView: View {
     var body: some View {
         NavigationStack(path: $path) {
             Group {
-                if session.entries.isEmpty {
+                // "No accounts yet" only once the core has said so in this
+                // opening of the vault (`CodeListContent`).
+                switch CodeListContent.decide(entries: session.entries, reading: session.entriesReading) {
+                case .noAccountsYet:
                     emptyState
-                } else {
+                case .notRead:
+                    listNotReadState
+                case .nothing:
+                    Color.clear
+                case .accounts:
                     VStack(spacing: 0) {
                         searchField
                         if showBackupBanner {
@@ -143,6 +152,9 @@ struct CodeListView: View {
                     .environmentObject(session)
                     .environmentObject(settings)
             }
+            // A link from another app waits while Settings is up: Confirm
+            // entry would be pushed underneath it (`CodeListCovers`).
+            .coveringTheCodeList(while: showSettings)
             .alert(
                 "Couldn't add that account",
                 isPresented: .init(
@@ -165,9 +177,23 @@ struct CodeListView: View {
             } message: {
                 Text(hotpGenerateErrorMessage ?? "")
             }
+            // The sentence itself is the alert: there is no other place in
+            // the list for it.
+            .alert(
+                reorderErrorMessage ?? "",
+                isPresented: .init(
+                    get: { reorderErrorMessage != nil },
+                    set: { if !$0 { reorderErrorMessage = nil } }
+                )
+            ) {
+                Button("OK") { reorderErrorMessage = nil }
+            }
         }
         .environmentObject(pendingDrafts)
         .onAppear {
+            // A code list that has just come on: nothing an earlier one
+            // had up over it can still be there.
+            CodeListCovers.shared.codeListAppeared()
             session.refreshEntries()
             syncDisplayOrder()
             refreshCodes()
@@ -182,9 +208,17 @@ struct CodeListView: View {
         }
         .onReceive(ticker) { date in
             now = date
+            // After a call the core broke off, the list is read again:
+            // the screen shows the vault as it is now read.
+            session.refreshEntriesAfterABrokenOffCall()
             refreshCodes()
         }
         .onChange(of: deepLink.pendingDraft) { _, _ in
+            consumePendingDeepLink()
+        }
+        // A link that was held — for an import, or because something
+        // covered this stack — opens when nothing holds it any more.
+        .onChange(of: deepLink.isHoldingLinks) { _, _ in
             consumePendingDeepLink()
         }
     }
@@ -200,11 +234,17 @@ struct CodeListView: View {
     /// coordinator's state, so a given link is never pushed twice even if
     /// both triggers fire for it.
     private func consumePendingDeepLink() {
-        if let draft = deepLink.pendingDraft {
-            deepLink.consumePendingDraft()
+        // Not under this screen's own sheet, asked of the flag itself —
+        // not left to when `CodeListCovers` is next told: what is pushed
+        // now would not be seen. When Settings goes, the coordinator's
+        // flag changes and this is asked again.
+        guard !showSettings else { return }
+        // Handed over once, and not while an import is at a point a link
+        // waits for or something else covers this stack
+        // (`DeepLinkCoordinator.takePendingDraft`).
+        if let draft = deepLink.takePendingDraft() {
             path.append(AddAccountRoute.confirm(pendingDrafts.hold(draft)))
-        } else if let message = deepLink.pendingErrorMessage {
-            deepLink.consumePendingErrorMessage()
+        } else if let message = deepLink.takePendingErrorMessage() {
             deepLinkErrorMessage = message
         }
     }
@@ -241,6 +281,10 @@ struct CodeListView: View {
             // won't fire on its own — resync explicitly to drop the
             // rejected local reordering.
             syncDisplayOrder()
+            // And say so (2026-12-13; it used to revert without a word):
+            // the save failed and nothing was changed, or the core broke
+            // the call off. Nothing if the vault locked.
+            reorderErrorMessage = VaultFailureMessage.message(forChange: error, otherwise: VaultFailureMessage.couldNotSaveChange)
         }
     }
 
@@ -280,6 +324,22 @@ struct CodeListView: View {
         .background(FerrumTheme.card, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(FerrumTheme.cardStroke, lineWidth: 1))
         .padding([.horizontal, .top], 16)
+    }
+
+    /// Where the list would be, when the vault has been opened and the
+    /// list has not been read: the core broke the read off, and it is
+    /// made again at the next tick. Never the empty state — nothing is
+    /// known about how many accounts there are.
+    private var listNotReadState: some View {
+        VStack(spacing: 8) {
+            Spacer()
+            Text(VaultFailureMessage.brokeOff)
+                .font(.subheadline)
+                .foregroundStyle(FerrumTheme.secondaryText)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+            Spacer()
+        }
     }
 
     private var noSearchResultsState: some View {
@@ -376,7 +436,13 @@ struct CodeListView: View {
     /// happened) without waiting for the 1s ticker.
     private var showBackupBanner: Bool {
         let lastExportUnixTime = Int64(settings.lastExportTimestamp?.timeIntervalSince1970 ?? 0)
-        let hasChanged = session.hasChangedSince(unixTime: lastExportUnixTime)
+        // The core's answer — or an import that changed the vault since
+        // the last export, which the core's dates do not show.
+        let hasChanged = BackupReminder.changedSinceLastExport(
+            coreSaysChanged: session.hasChangedSince(unixTime: lastExportUnixTime),
+            lastImportChangeAt: session.lastImportChangeAt,
+            lastExportAt: settings.lastExportTimestamp == nil ? nil : lastExportUnixTime
+        )
         return BackupReminder.shouldShowBanner(
             hasChangedSinceLastExport: hasChanged,
             dismissedAt: settings.lastBackupBannerDismissedAt,
@@ -536,7 +602,7 @@ struct CodeListView: View {
         } catch {
             // `nil` — no alert — if the vault locked under the tap.
             hotpGenerateErrorMessage = VaultFailureMessage.message(
-                for: error, otherwise: VaultFailureMessage.couldNotGenerateCode
+                forChange: error, otherwise: VaultFailureMessage.couldNotGenerateCode
             )
         }
     }
