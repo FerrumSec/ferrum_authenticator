@@ -112,7 +112,9 @@
 //    the core's `FfiVaultError.Locked` into `VaultSessionError.notUnlocked`,
 //    so a screen has one thing to recognise, and shows it as nothing
 //    (`VaultFailureMessage`): the lock has already put the Lock screen in
-//    front of the user.
+//    front of the user. Every call that changes the vault goes through
+//    them by way of `changing` / `changingOffMainActor`, which read the
+//    list again at once when the core breaks the change off.
 //  - The two calls that derive a key from a passphrase — an encrypted
 //    export and the import of one — now run off the main actor, as the
 //    core asks and as they always should have: they used to freeze the
@@ -406,24 +408,39 @@ struct SystemReauthenticationProvider: ReauthenticationProvider {
     }
 }
 
-/// What is known of the list of accounts in the opening of the vault that
-/// is in progress.
+/// What became of the latest read of the list of accounts in the opening
+/// of the vault that is in progress.
 ///
-/// `VaultSession.entries` is empty in two quite different cases: the vault
-/// has no accounts, and nothing has been read yet. Only the first is "No
-/// accounts yet" — and on a phone with no backup, a user who is shown
+/// `VaultSession.entries` can be empty when the vault is not: nothing has
+/// been read yet, or the latest read was broken off and the list held is
+/// what an earlier one said. Only an empty answer to the latest read is
+/// "No accounts yet" — and on a phone with no backup, a user who is shown
 /// that over a vault that has accounts may take the only copy for gone.
-/// So the code list draws its empty state for `.answered` and for nothing
-/// else.
+/// So the code list draws its empty state for `.answered` with no
+/// accounts, and for nothing else.
+///
+/// **The latest read, not any earlier one** (review of `dd948fb`,
+/// 2026-12-13). An earlier answer of "none" says nothing about the vault
+/// once a change has gone through since: on a new or restored phone the
+/// core answers "none", the user adds or imports the first accounts, the
+/// save goes through, and the read after it is broken off. The list still
+/// holds the "none", and it used to be drawn as "No accounts yet" under
+/// the import's "N added".
 enum EntriesReading: Equatable, Sendable {
-    /// No read of the list has answered in this opening. `entries` is
-    /// empty because nothing is known. `brokeOff`: a read was made and the
-    /// core broke it off — it is made again at the code list's next tick,
-    /// and until one answers there is the one sentence for a call the
-    /// core broke off where the list would be.
+    /// The latest read of the list in this opening did not answer.
+    ///
+    /// - `brokeOff: false`: none has been made in this opening, or there is
+    ///   no vault open to read. `entries` is empty because nothing is
+    ///   known.
+    /// - `brokeOff: true`: the core broke it off. `entries` is what the
+    ///   last read that answered in this opening said — which a change
+    ///   since may have made untrue — or empty if none has. It is read
+    ///   again at the code list's next tick. Until one answers, a list
+    ///   held empty is drawn as the one sentence for a call the core broke
+    ///   off, and one that holds accounts is drawn as it is.
     case unanswered(brokeOff: Bool)
-    /// A read in this opening has answered: `entries` is what the last one
-    /// that answered said, which may be no accounts at all.
+    /// The latest read in this opening answered: `entries` is what it
+    /// said, which may be no accounts at all.
     case answered
 }
 
@@ -431,7 +448,7 @@ enum EntriesReading: Equatable, Sendable {
 final class VaultSession: ObservableObject {
     @Published private(set) var isUnlocked = false
     @Published private(set) var entries: [FfiEntry] = []
-    /// Whether `entries` is something the core said in this opening
+    /// What became of the latest read of the list in this opening
     /// (`EntriesReading`).
     @Published private(set) var entriesReading = EntriesReading.unanswered(brokeOff: false)
     @Published private(set) var lastError: VaultSessionError?
@@ -985,7 +1002,9 @@ final class VaultSession: ObservableObject {
         } catch let brokeOff as CoreBrokeOff {
             // Nothing is known about what became of the call. The list is
             // read again at the code list's next tick, so that the screen
-            // shows the vault as it is then read.
+            // shows the vault as it is then read — and, for a change, at
+            // once as well (`changing`; not here, because this also serves
+            // calls made while a view is drawn).
             listIsToBeReadAgain = true
             throw brokeOff
         }
@@ -1039,6 +1058,62 @@ final class VaultSession: ObservableObject {
         }
     }
 
+    // MARK: A change the core breaks off
+
+    /// Every call that changes the vault and runs on the main actor: as
+    /// `onOpenVault` — and if the core breaks the call off, the list is
+    /// read again **at once**, before the error goes on.
+    ///
+    /// A change the core breaks off may have gone through: broken off
+    /// after its save, it is in the vault and only its answer was lost
+    /// (`CoreBoundary.swift`). The list used to wait for the code list's
+    /// next tick — up to a second, during which a list the core had said
+    /// was empty went on being drawn as "No accounts yet" over the first
+    /// account just saved (review, 2026-12-13). Read at once, the list is
+    /// the vault as it now reads, or — if that read is itself broken off —
+    /// the one sentence where the empty state would be (`EntriesReading`).
+    ///
+    /// For changes only, which are made from what the user did and never
+    /// while a view is being drawn: `refreshEntries` publishes. That is
+    /// why this is not in `onOpenVault`, which also serves calls made
+    /// while a view is drawn (`hasChangedSince`). A call that only reads,
+    /// and dropping an import that waits (`cancelImport`, which changes no
+    /// account and is made wherever an import is let go of), are read
+    /// again at the next tick, as before.
+    private func changing<T>(_ body: (any VaultHandleProtocol) throws -> T) throws -> T {
+        do {
+            return try onOpenVault(body)
+        } catch let brokeOff as CoreBrokeOff {
+            refreshEntries()
+            throw brokeOff
+        }
+    }
+
+    /// `changing`, for a change made off the main actor (`offMainActor`).
+    /// The list is read again only while the vault is still in the
+    /// opening the change was made in: `offMainActor` lets `CoreBrokeOff`
+    /// out only past its own `requireStill`, and this checks again, in the
+    /// same step as the read — and from an opening that has ended throws
+    /// `.notUnlocked`, as every late result does.
+    private func changingOffMainActor<T: Sendable>(
+        _ body: @escaping @Sendable (any VaultHandleProtocol) throws -> T
+    ) async throws -> T {
+        let started = opening
+        do {
+            return try await offMainActor(body)
+        } catch let brokeOff as CoreBrokeOff {
+            // From an opening that has ended, this is a late result, and a
+            // late result is `.notUnlocked` everywhere in the session — never
+            // the broken-off sentence shown to an opening that did not make
+            // the call. (`offMainActor` has already checked, so this cannot
+            // fail today; it holds if that ever changes. Second review,
+            // 2026-12-13.)
+            try requireStill(started)
+            refreshEntries()
+            throw brokeOff
+        }
+    }
+
     func refreshEntries() {
         // (Cleared first: a read that is itself broken off sets it again,
         // in `onOpenVault`.)
@@ -1052,11 +1127,14 @@ final class VaultSession: ObservableObject {
             // The core broke the read off. An empty list would be a false
             // one: the list keeps what it last read, and is read again at
             // the code list's next tick
-            // (`refreshEntriesAfterABrokenOffCall`). If no read has
-            // answered yet in this opening, what it "last read" is the
-            // nothing a lock left — and that is said as such
-            // (`EntriesReading`), not drawn as a vault with no accounts.
-            if entriesReading == .unanswered(brokeOff: false) {
+            // (`refreshEntriesAfterABrokenOffCall`). But what it last read
+            // is no longer the vault's own account of itself — whether it
+            // is the nothing a lock left, or an earlier "none" that the
+            // change this read follows may have made untrue — so it is
+            // marked as such (`EntriesReading`), whatever was known
+            // before, and an empty list is not drawn as a vault with no
+            // accounts.
+            if entriesReading != .unanswered(brokeOff: true) {
                 entriesReading = .unanswered(brokeOff: true)
             }
         } catch {
@@ -1071,10 +1149,12 @@ final class VaultSession: ObservableObject {
     }
 
     /// Reads the list again if the core has broken a call off since it
-    /// was last read — the read itself, or any other call: a change that
-    /// was broken off says nothing about what became of it, and the screen
-    /// shows the vault as it is next read. Called by the code list once a
-    /// second, with its codes.
+    /// was last read — the read itself, or any other call: a call that was
+    /// broken off says nothing about what became of it, and the screen
+    /// shows the vault as it is next read. (A change is read again at once
+    /// as well, `changing`; this is what keeps asking while the read
+    /// itself is broken off.) Called by the code list once a second, with
+    /// its codes.
     func refreshEntriesAfterABrokenOffCall() {
         if listIsToBeReadAgain {
             refreshEntries()
@@ -1085,7 +1165,7 @@ final class VaultSession: ObservableObject {
     /// Confirm entry's Save action, never earlier.
     @discardableResult
     func addEntry(draft: FfiEntryDraft) throws -> FfiEntry {
-        let entry = try onOpenVault { try $0.addEntry(draft: draft) }
+        let entry = try changing { try $0.addEntry(draft: draft) }
         refreshEntries()
         return entry
     }
@@ -1111,7 +1191,7 @@ final class VaultSession: ObservableObject {
     /// site).
     @discardableResult
     func generateHotpCode(entryId: String) throws -> FfiCode {
-        let code = try onOpenVault { try $0.generateHotpCode(entryId: entryId) }
+        let code = try changing { try $0.generateHotpCode(entryId: entryId) }
         refreshEntries()
         return code
     }
@@ -1241,7 +1321,7 @@ final class VaultSession: ObservableObject {
     /// the choices (`ImportChoicesView`).
     @discardableResult
     func importFerrumvault(bytes: Data, passphrase: String) async throws -> FfiFerrumVaultImportResult {
-        let result = try await offMainActor(noting { try $0.importFerrumvault(bytes: bytes, passphrase: passphrase) })
+        let result = try await changingOffMainActor(noting { try $0.importFerrumvault(bytes: bytes, passphrase: passphrase) })
         refreshEntries(after: result.outcome)
         return result
     }
@@ -1253,7 +1333,7 @@ final class VaultSession: ObservableObject {
     /// (starting an import ends the one that was waiting).
     @discardableResult
     func importGoogleMigration(migrationUri: String) throws -> FfiGoogleMigrationImportResult {
-        let result = try onOpenVault(noting { try $0.importGoogleMigration(migrationUri: migrationUri) })
+        let result = try changing(noting { try $0.importGoogleMigration(migrationUri: migrationUri) })
         refreshEntries(after: result.outcome)
         return result
     }
@@ -1262,7 +1342,7 @@ final class VaultSession: ObservableObject {
     /// lines never fail the whole batch (see `FfiPlainListImportResult`).
     @discardableResult
     func importPlainOtpauthList(text: String) throws -> FfiPlainListImportResult {
-        let result = try onOpenVault(noting { try $0.importPlainOtpauthList(text: text) })
+        let result = try changing(noting { try $0.importPlainOtpauthList(text: text) })
         refreshEntries(after: result.outcome)
         return result
     }
@@ -1288,20 +1368,32 @@ final class VaultSession: ObservableObject {
     ///
     /// The import is used up by this call whether or not the save
     /// succeeds (the one exception: the wrong number of choices leaves it
-    /// waiting). What it throws, none of which has changed the vault:
+    /// waiting). What it throws:
     ///
+    /// - one of the core's own errors, none of which has changed the vault
+    ///   (a save that fails changes nothing):
+    ///   - `FfiVaultError.NoImportWaiting`: the import is no longer there —
+    ///     another change to the vault, or another import, ended it. This
+    ///     is what keeps an answer from being applied to a vault other
+    ///     than the one the questions were about.
+    ///   - `FfiVaultError.WrongNumberOfChoices`, `.Io`, `.Malformed`.
     /// - `.notUnlocked`: the vault locked before the call, under it, or
-    ///   locked and was opened again before it came back. Whatever the
-    ///   core did, nothing is returned to an opening that did not ask.
-    /// - `FfiVaultError.NoImportWaiting`: the import is no longer there —
-    ///   another change to the vault, or another import, ended it. This is
-    ///   what keeps an answer from being applied to a vault other than the
-    ///   one the questions were about.
-    /// - `FfiVaultError.WrongNumberOfChoices`, `.Io`, `.Malformed`.
+    ///   locked and was opened again before it came back. Not a statement
+    ///   about the vault: a lock that came while the core was already
+    ///   saving lets the import finish, and it is in the vault after the
+    ///   next unlock. Whatever the core did, nothing is returned to an
+    ///   opening that did not ask.
+    /// - `CoreBrokeOff`: the core broke the call off. Nothing is known of
+    ///   what became of the import — broken off before its save had gone
+    ///   through, it changed nothing; after, it is in the vault and only
+    ///   the report was lost. So it is recorded as an import that may have
+    ///   changed the vault (as in `noting`), and the list is read again at
+    ///   once, before this throws (`changingOffMainActor`), and shows
+    ///   which.
     @discardableResult
     func resolveImport(importId: UInt64, choices: [FfiConflictChoice]) async throws -> FfiMergeReport {
         let record = storage.recordImportChange
-        let report = try await offMainActor { vault in
+        let report = try await changingOffMainActor { vault in
             let report: FfiMergeReport
             do {
                 report = try Core.answering(FfiVaultError.self) {
@@ -1443,7 +1535,7 @@ final class VaultSession: ObservableObject {
     /// no HOTP credential type).
     @discardableResult
     func importCxf(text: String) throws -> FfiThirdPartyImportResult {
-        let result = try onOpenVault(noting { try $0.importCxf(text: text) })
+        let result = try changing(noting { try $0.importCxf(text: text) })
         refreshEntries(after: result.outcome)
         return result
     }
@@ -1453,7 +1545,7 @@ final class VaultSession: ObservableObject {
     /// changes at all.
     @discardableResult
     func importAegis(text: String) throws -> FfiThirdPartyImportResult {
-        let result = try onOpenVault(noting { try $0.importAegis(text: text) })
+        let result = try changing(noting { try $0.importAegis(text: text) })
         refreshEntries(after: result.outcome)
         return result
     }
@@ -1462,7 +1554,7 @@ final class VaultSession: ObservableObject {
     /// protected) backup throws `FfiVaultError.TwoFasEncrypted`.
     @discardableResult
     func importTwofas(text: String) throws -> FfiThirdPartyImportResult {
-        let result = try onOpenVault(noting { try $0.importTwofas(text: text) })
+        let result = try changing(noting { try $0.importTwofas(text: text) })
         refreshEntries(after: result.outcome)
         return result
     }
@@ -1473,7 +1565,7 @@ final class VaultSession: ObservableObject {
     /// warnings).
     @discardableResult
     func importEnte(text: String) throws -> FfiPlainListImportResult {
-        let result = try onOpenVault(noting { try $0.importEnte(text: text) })
+        let result = try changing(noting { try $0.importEnte(text: text) })
         refreshEntries(after: result.outcome)
         return result
     }
@@ -1483,7 +1575,7 @@ final class VaultSession: ObservableObject {
     /// entry is counted in `skipped` (non-RFC scheme).
     @discardableResult
     func importProton(text: String) throws -> FfiThirdPartyImportResult {
-        let result = try onOpenVault(noting { try $0.importProton(text: text) })
+        let result = try changing(noting { try $0.importProton(text: text) })
         refreshEntries(after: result.outcome)
         return result
     }
@@ -1527,7 +1619,7 @@ final class VaultSession: ObservableObject {
     /// that could accidentally pass one through either.
     @discardableResult
     func updateEntry(id: String, issuer: String?, account: String, note: String?) throws -> FfiEntry {
-        let entry = try onOpenVault { try $0.updateEntry(id: id, issuer: issuer, account: account, note: note) }
+        let entry = try changing { try $0.updateEntry(id: id, issuer: issuer, account: account, note: note) }
         refreshEntries()
         return entry
     }
@@ -1537,7 +1629,7 @@ final class VaultSession: ObservableObject {
     /// order itself — this session never re-sorts `entries` on its own.
     @discardableResult
     func setFavorite(id: String, favorite: Bool) throws -> FfiEntry {
-        let entry = try onOpenVault { try $0.setFavorite(id: id, favorite: favorite) }
+        let entry = try changing { try $0.setFavorite(id: id, favorite: favorite) }
         refreshEntries()
         return entry
     }
@@ -1549,7 +1641,7 @@ final class VaultSession: ObservableObject {
     /// caller reordering only part of the list (e.g. a search-filtered
     /// subset) doesn't corrupt the rest.
     func reorder(orderedIds: [String]) throws {
-        try onOpenVault { try $0.reorder(orderedIds: orderedIds) }
+        try changing { try $0.reorder(orderedIds: orderedIds) }
         refreshEntries()
     }
 
@@ -1559,7 +1651,7 @@ final class VaultSession: ObservableObject {
     /// `exportToPassphrase` already documents for itself — this method
     /// itself does not re-authenticate.
     func deleteEntry(id: String) throws {
-        try onOpenVault { try $0.deleteEntry(id: id) }
+        try changing { try $0.deleteEntry(id: id) }
         refreshEntries()
     }
 

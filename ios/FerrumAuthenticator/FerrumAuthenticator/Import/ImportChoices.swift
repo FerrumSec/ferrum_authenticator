@@ -82,7 +82,11 @@ import Foundation
 enum ImportChoicesEnd: Equatable, Sendable {
     /// The import was carried out. The report is for the whole import.
     case imported(FfiMergeReport)
-    /// The import is over and nothing was imported; this is what to say.
+    /// The import is over without a report; this is what to say. Nothing
+    /// was imported — with one exception: an answer the core broke off
+    /// (`CoreBrokeOff`) also ends here, as "interrupted", and it may have
+    /// been carried out in full with only its report lost. The list is
+    /// read again after it and shows which (`VaultSession.resolveImport`).
     case failed(String)
     /// The user went back. Nothing was imported and there is nothing to
     /// say.

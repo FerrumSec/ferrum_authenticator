@@ -33,6 +33,14 @@ enum ImportFailureMessage {
     /// The core broke an import's first call off. The same words as
     /// Android. (An answer that is broken off says "interrupted" —
     /// `ImportChoicesText.failure`.)
+    ///
+    /// Its second half states an outcome the core did not report: it is
+    /// true unless the call broke off after its save had gone through —
+    /// then the import is in the vault and only its report was lost — and
+    /// the shell cannot tell which. Whether the sentence stays is the
+    /// owner's open decision (`docs/FIXPLAN.md`); the screens show the
+    /// vault as it next reads it either way (`VaultSession`, which reads
+    /// the list again at once after a change the core broke off).
     static let couldNotFinishImport = "Ferrum couldn't finish this import. Nothing was imported."
 
     /// The sentence to show, or `nil` to show nothing (the vault locked).
@@ -120,16 +128,17 @@ enum ImportLimitRefusal: CaseIterable, Equatable {
     }
 
     /// The limit `error` reports, or `nil` if it is not one of the three.
+    /// The error's text is compared where it is bound and used for nothing
+    /// else — not even handed to another name (`CoreBoundaryTests` holds
+    /// every declared error's text to that).
     init?(_ error: FfiVaultError) {
-        let text: String
         switch error {
         case .Malformed(let detail), .AegisMalformed(let detail), .TwoFasMalformed(let detail),
              .ProtonMalformed(let detail), .CxfMalformed(let detail), .MigrationMalformed(let detail):
-            text = detail
+            guard let limit = Self.allCases.first(where: { $0.coreText == detail }) else { return nil }
+            self = limit
         default:
             return nil
         }
-        guard let limit = Self.allCases.first(where: { $0.coreText == text }) else { return nil }
-        self = limit
     }
 }

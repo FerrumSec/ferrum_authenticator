@@ -43,10 +43,11 @@
 //  this one names a free function of the binding (called, referred to, or
 //  through the module's name), no file but `VaultSession.swift` makes,
 //  names or opens a handle, the session calls a handle only inside its
-//  two funnels, and no file asks an error to describe itself, puts one
-//  into text, or writes to a log. That is a guard against a mistake made
-//  in passing, not a proof: a test that reads text can be written around
-//  (its own header lists how). There is no build step to hang such a
+//  two funnels, and no file asks an error to describe itself, puts one —
+//  or the text one carries — into text, or writes to a log or to standard
+//  error. That is a guard against a mistake made in passing, not a proof:
+//  a test that reads text can be written around (its own header lists
+//  how). There is no build step to hang such a
 //  check on, and no pipeline; this is what the project has, and a review
 //  of any change to how the core is called is still what decides.
 //

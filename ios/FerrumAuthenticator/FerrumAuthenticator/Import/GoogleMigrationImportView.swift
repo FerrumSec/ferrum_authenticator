@@ -263,8 +263,11 @@ struct GoogleMigrationImportView: View {
                 }
             }
         } catch {
-            // Not imported, so not dealt with: "try scanning it again" has
-            // to be something that can be done.
+            // No report, so not dealt with: "try scanning it again" has to
+            // be something that can be done. Not imported — unless the
+            // core broke the call off after its save had gone through, and
+            // then a second scan skips what the vault already has
+            // (`MigrationScan.failed`).
             desk.update { $0.failed(code, at: Date(), with: error) }
             // One fixed sentence per kind of failure, and none at all if
             // the vault locked under the scan (`ImportFailureMessage`).

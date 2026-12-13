@@ -171,9 +171,12 @@ struct MigrationScan: Equatable {
         waiting = Waiting(code: code, found: found)
     }
 
-    /// The code's import failed outright, with `error`. It was not
-    /// imported, so it is not dealt with: it may be scanned again once it
-    /// has been out of view.
+    /// The code's import ended in `error`, with no report. It is not
+    /// counted and not dealt with: it may be scanned again once it has
+    /// been out of view. Not imported — unless the core broke the call off
+    /// (`CoreBrokeOff`) after its save had gone through: then the code's
+    /// accounts are in the vault and only the numbers were lost, and a
+    /// second scan skips the accounts the vault already has.
     mutating func failed(_ code: Int, at now: Date, with error: Error) {
         gate.failed(error)
         ledger.putAside(code, at: now)

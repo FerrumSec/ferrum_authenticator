@@ -523,15 +523,27 @@ struct EntryDetailView: View {
     /// (via `refreshEntries()`) never lands while SwiftUI is still
     /// mid-update for the Toggle's own animated transaction.
     ///
-    /// Either outcome clears `favoriteOverride` back to `nil`: on success
-    /// `entry.favorite` (now re-derived from the refreshed
-    /// `session.entries`) already equals `favorite`, and on failure the
-    /// core's guarantee that a failed save changes nothing (see
-    /// `VaultHandle.set_favorite`'s doc comment) means `entry.favorite` is
-    /// still the pre-tap value — so in
-    /// both cases `entry.favorite` is the correct thing to show again, and
-    /// the toggle visibly snaps back on failure rather than lying about
-    /// what's actually persisted.
+    /// Every outcome clears `favoriteOverride` back to `nil`, and the
+    /// toggle shows `entry.favorite` — the list as last read — again:
+    ///
+    /// - Saved, and the read that follows answers: `entry.favorite` is
+    ///   re-derived from it and equals `favorite`.
+    /// - Saved, and the read that follows is broken off by the core: the
+    ///   list still holds the entry as it was before the tap, so the toggle
+    ///   shows the old value — with nothing said, since the change itself
+    ///   went through — until the code list's next tick reads the list
+    ///   again and it flips to what was saved.
+    /// - One of the core's own errors — a failed save changes nothing (see
+    ///   `VaultHandle.set_favorite`'s doc comment) — or a vault that had
+    ///   locked, which was not asked: `entry.favorite` is still the
+    ///   pre-tap value, and the toggle snaps back rather than lying about
+    ///   what's persisted.
+    /// - A call the core broke off (`CoreBrokeOff`, "Something went wrong.
+    ///   Try again."): the favourite may or may not have changed. The
+    ///   session reads the list again before the error arrives here
+    ///   (`VaultSession.changing`), so the toggle shows what the vault now
+    ///   holds — or, if that read is broken off too, the list as last
+    ///   read, until the next tick's read.
     private func toggleFavorite(_ entry: FfiEntry, favorite: Bool, in opening: VaultOpening?) {
         do {
             try session.requireStill(opening)

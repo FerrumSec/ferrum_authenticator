@@ -77,8 +77,8 @@ struct CodeListView: View {
     var body: some View {
         NavigationStack(path: $path) {
             Group {
-                // "No accounts yet" only once the core has said so in this
-                // opening of the vault (`CodeListContent`).
+                // "No accounts yet" only when the latest read of the list
+                // in this opening of the vault said so (`CodeListContent`).
                 switch CodeListContent.decide(entries: session.entries, reading: session.entriesReading) {
                 case .noAccountsYet:
                     emptyState
@@ -277,9 +277,11 @@ struct CodeListView: View {
         do {
             try session.reorder(orderedIds: orderedIds)
         } catch {
-            // `session.entries` didn't change, so the `.onChange` above
-            // won't fire on its own — resync explicitly to drop the
-            // rejected local reordering.
+            // `session.entries` may not have changed (a failed save changes
+            // nothing; a call the core broke off has just been read again,
+            // and may or may not have moved anything), so the `.onChange`
+            // above may not fire on its own — resync explicitly to drop the
+            // rejected local reordering. Resyncing twice changes nothing.
             syncDisplayOrder()
             // And say so (2026-12-13; it used to revert without a word):
             // the save failed and nothing was changed, or the core broke

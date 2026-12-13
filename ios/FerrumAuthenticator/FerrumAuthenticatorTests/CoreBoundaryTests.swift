@@ -21,10 +21,12 @@
 //  - nothing of the planted text is in any sentence, error or description.
 //
 //  And: an open the core breaks off is not a verdict about the vault; the
-//  places with no room for a sentence keep what they last had — and a
-//  list that has not been read at all in this opening is never drawn as a
-//  vault with no accounts; a duplicate check and an export-blocker lookup
-//  the core does not answer are not taken for "none".
+//  places with no room for a sentence keep what they last had — and an
+//  empty list is drawn as a vault with no accounts only when the latest
+//  read of this opening said so, and the Export screens stay on, naming no
+//  number, while the list cannot be read; a duplicate check and an
+//  export-blocker lookup the core does not answer are not taken for
+//  "none".
 //
 //  **What the tests that read the shell's own sources are, and are not**
 //  (`testTheShellsSourcesKeepToTheOneRule` and its neighbours). They are
@@ -34,22 +36,69 @@
 //  look for: a free function of the binding named anywhere outside
 //  `CoreBoundary.swift` — called, called through the module's name, or
 //  handed on as a function; the handle's type, or the opening of a vault,
-//  named outside `VaultSession.swift`; an error asked to describe itself;
-//  an error put into text under `error` or under any name the same file
-//  binds one to (`catch let`, `.failure(let …)`, a parameter of type
-//  `Error`); a log call. What they would still miss:
+//  named outside `VaultSession.swift`; an error asked to describe itself
+//  (also `.description`, `.debugDescription`), or for what it carries
+//  (`.userInfo`); an error put into text — in a raw string too
+//  (`#"\#(error)"#`) — under `error` or under any name the same file
+//  binds one to: `catch let`, `.failure(let …)`, `case let .failure(…)`, a
+//  name declared with an error's type, `case let x as T`, and another name
+//  for any of those (`let x = error`, `if let x = error as? T`, `let x =
+//  error as NSError`, `let x = error ?? y`), followed as far as it goes; a
+//  log call; a write to standard error or standard output (`fputs`,
+//  `FileHandle.standardError`, `let h: FileHandle = .standardError`, and
+//  their like); a call that stops the app (`fatalError`, `assert`,
+//  `precondition` and their kin) with a message that is not one string
+//  written out in the source. And the text a declared error carries
+//  (`case .Malformed(let detail)`, `case let .Io(text)`, `if case let
+//  FfiVaultError.Malformed(detail) = e` — the cases that carry text are
+//  read from the generated binding) is held to one use: **compared**,
+//  whole (`==`, `!=`, `elementsEqual`), where it is bound, or handed as it
+//  is to `EntryFieldLimit.named(inCoreRefusal:)`, whose own body is held
+//  to comparing only — nothing else may take that label. Any other use of
+//  the name is a failure: returned, shown (`Text(detail)`), passed on,
+//  given another name, asked for a property. What they would still miss:
 //
 //  - a free function reached through another name for it — a `typealias`,
 //    a stored closure, a wrapper declared in the boundary file and misused
 //    elsewhere;
 //  - a handle used without its type being named, by code that is given
 //    one — which today can only be the session's own two funnels, whose
-//    closures are meant to;
-//  - an error put into text under a name these patterns do not tie to an
-//    error (assigned to a variable first, or held in a tuple or a struct),
-//    by concatenation, or by something it is passed to as `Any`;
-//  - anything in a file they do not read: the generated binding, and the
-//    tests.
+//    closures are meant to — or under another name inside the session
+//    (`let h = handle`, then `h.listEntries()`);
+//  - an error put into text under a name these patterns do not tie to it:
+//    one handed through a function first (`let x = wrap(error)`), held in
+//    a tuple, a struct or a collection, or bound by a pattern they do not
+//    read (a tuple pattern, a nested one, `case .some(.Malformed(let
+//    x))`);
+//  - an error put into text other than by interpolation — by
+//    concatenation, `String(format:)`, or by something it is passed to as
+//    `Any`;
+//  - a declared error's text reached other than through a pattern that
+//    binds it: the generated binding has no accessor for it today, and
+//    one added there would not be seen;
+//  - anything in a file whose code they do not check: the generated
+//    binding (read only to learn which of its errors' cases carry text),
+//    and the tests;
+//  - a string written over several lines (`"""`), and a string inside an
+//    interpolation, which they do not understand: the app has none of the
+//    first, and the second can only leave a word of a string standing.
+//
+//  And what they would refuse wrongly, one day — none of it is in the app
+//  today, and each would be met by rewording, not by loosening the rule:
+//
+//  - any `.description` or `.userInfo` at all, an error's or not (a
+//    keyboard notification's `userInfo`, a number's `description`);
+//  - `stdout`, `stderr`, `print(` and the like written inside a string, or
+//    in a comment after code on the same line;
+//  - a name collected as an error's anywhere in a file, which then stands
+//    for that error everywhere in it — a second, unrelated `detail` in the
+//    same file, interpolated, fails; and a declared error's text bound
+//    under a name the file also uses for something else fails at every
+//    use of the other;
+//  - an argument label read as a declaration of an error-typed name
+//    (`f(cause: SomeError.x)` makes `cause` an error's name);
+//  - a declared error's text compared in a way other than the three
+//    (`switch detail { case "…": }`, `~=`, `hasPrefix`): a use, refused.
 //
 //  They read the sources the tests were built from. On the Mac, where
 //  that is the tree beside this file, not finding them is a **failure**,
@@ -151,6 +200,9 @@ final class CoreBoundaryTests: XCTestCase {
         /// What the next handle breaks off from its very first call — the
         /// read of the list that an unlock makes included.
         var nextHandleBreaksOff: Set<String> = []
+        /// What the next handle's list holds from its very first read, if
+        /// not its one entry: a new phone's vault, with no accounts.
+        var nextHandleLists: [FfiEntry]?
 
         func open() throws -> FakeVaultHandle {
             if nextOpenBreaksOff {
@@ -160,6 +212,10 @@ final class CoreBoundaryTests: XCTestCase {
             let handle = FakeVaultHandle(label: "handle \(opened.count + 1)")
             handle.breaksOff = nextHandleBreaksOff
             nextHandleBreaksOff = []
+            if let lists = nextHandleLists {
+                handle.listed = lists
+                nextHandleLists = nil
+            }
             opened.append(handle)
             return handle
         }
@@ -443,12 +499,13 @@ final class CoreBoundaryTests: XCTestCase {
             handle.calls.filter { $0 == "listEntries" }.count, readsWhileBroken + 1,
             "a list that was read is not read again every second"
         )
-        // After any other call the core broke off — a change, here — the
-        // list is read again at the next tick too: nothing is known about
-        // what became of the call, and the screen shows the vault as it
-        // is then read. Once.
-        handle.breaksOff = ["setFavorite"]
-        XCTAssertThrowsError(try session.setFavorite(id: "x", favorite: true))
+        // After any other call the core broke off — a read of something
+        // else, here — the list is read again at the next tick too:
+        // nothing is known about what became of the call, and the screen
+        // shows the vault as it is then read. Once. (A change is read
+        // again at once as well, and has a test of its own below.)
+        handle.breaksOff = ["entryOtpauthUri"]
+        XCTAssertThrowsError(try session.entryOtpauthUri(id: "x"))
         let readsBeforeTheTick = handle.calls.filter { $0 == "listEntries" }.count
         session.refreshEntriesAfterABrokenOffCall()
         session.refreshEntriesAfterABrokenOffCall()
@@ -560,12 +617,16 @@ final class CoreBoundaryTests: XCTestCase {
         session.refreshEntriesAfterABrokenOffCall()
         XCTAssertEqual(reads(), readsOnceAnswered)
 
-        // A read broken off from here on keeps the list, and what is known
-        // of it: the core did say, in this opening.
+        // A read broken off from here on keeps the list, which still
+        // holds accounts and is drawn as it is — and says that the latest
+        // read did not answer (second review of `dd948fb`: an earlier
+        // answer is not enough for the empty state; that has a test of its
+        // own below).
         handle.breaksOff = ["listEntries"]
         session.refreshEntries()
         XCTAssertEqual(session.entries, [handle.entry])
-        XCTAssertEqual(session.entriesReading, .answered)
+        XCTAssertEqual(session.entriesReading, .unanswered(brokeOff: true))
+        XCTAssertEqual(CodeListContent.decide(entries: session.entries, reading: session.entriesReading), .accounts)
 
         // A lock: nothing is known again…
         session.lock()
@@ -619,6 +680,338 @@ final class CoreBoundaryTests: XCTestCase {
         // Locked, it is not "no accounts" any more: it is not known.
         session.lock()
         XCTAssertEqual(CodeListContent.decide(entries: session.entries, reading: session.entriesReading), .nothing)
+    }
+
+    @MainActor
+    func testNoAccountsYetNeedsTheLatestReadToHaveAnsweredSo() async throws {
+        // Second review of `dd948fb`, 2026-12-13. A new or restored phone:
+        // the core answers "none". The first accounts go in — by hand, by
+        // an import, by an import that asked — the save goes through, and
+        // the read after it is broken off. The list still held the "none",
+        // and it was drawn as "No accounts yet" under "3 added".
+        let (session, handles) = makeSession()
+        handles.nextHandleLists = []
+        let unlocked = await session.unlock()
+        XCTAssertTrue(unlocked)
+        let handle = handles.opened[0]
+        let reads = { handle.calls.filter { $0 == "listEntries" }.count }
+        let drawn = { CodeListContent.decide(entries: session.entries, reading: session.entriesReading) }
+        XCTAssertEqual(session.entries, [])
+        XCTAssertEqual(session.entriesReading, .answered)
+        XCTAssertEqual(drawn(), .noAccountsYet, "the core has said there are none")
+
+        // 1. The first account, by hand: saved, and the read after it
+        //    broken off.
+        let draft = try Core.entryDraft(fromLink: FakeVaultHandle.link)
+        handle.listed = [handle.entry]
+        handle.breaksOff = ["listEntries"]
+        XCTAssertEqual(ConfirmEntrySave.addAnyway(draft, in: session), .added, "Confirm entry says it was added")
+        XCTAssertEqual(session.entries, [], "the list still holds the earlier answer")
+        XCTAssertEqual(session.entriesReading, .unanswered(brokeOff: true))
+        XCTAssertEqual(drawn(), .notRead, "the one sentence — never \"No accounts yet\" over the account just added")
+        // Every tick asks again for as long as the core does not answer…
+        let readsBeforeTheTicks = reads()
+        for tick in 1...3 {
+            session.refreshEntriesAfterABrokenOffCall()
+            XCTAssertEqual(reads(), readsBeforeTheTicks + tick)
+            XCTAssertEqual(drawn(), .notRead)
+        }
+        // …and once it answers, the rows, and no more asking.
+        handle.breaksOff = []
+        session.refreshEntriesAfterABrokenOffCall()
+        XCTAssertEqual(session.entries, [handle.entry])
+        XCTAssertEqual(session.entriesReading, .answered)
+        XCTAssertEqual(drawn(), .accounts)
+        let readsOnceAnswered = reads()
+        session.refreshEntriesAfterABrokenOffCall()
+        XCTAssertEqual(reads(), readsOnceAnswered)
+
+        // The vault is emptied again, and the core says so: the empty
+        // state, because the latest read answered it.
+        handle.listed = []
+        session.refreshEntries()
+        XCTAssertEqual(drawn(), .noAccountsYet)
+
+        // 2. The first accounts, by an import: "3 added" on the import
+        //    screen — and not "No accounts yet" on the code list.
+        handle.listed = [handle.entry]
+        handle.breaksOff = ["listEntries"]
+        let imported = try session.importPlainOtpauthList(text: "a list")
+        XCTAssertEqual(try imported.outcome.report().added, 3)
+        XCTAssertEqual(session.entries, [])
+        XCTAssertEqual(drawn(), .notRead)
+        handle.breaksOff = []
+        session.refreshEntriesAfterABrokenOffCall()
+        XCTAssertEqual(session.entries, [handle.entry])
+        XCTAssertEqual(drawn(), .accounts)
+
+        // 3. The same for an import that asked, carried out off the main
+        //    actor once the user has chosen.
+        handle.listed = []
+        session.refreshEntries()
+        XCTAssertEqual(drawn(), .noAccountsYet)
+        handle.importAsks = [FakeVaultHandle.conflict()]
+        guard case .needsChoices(let importId, _, _) = try session.importPlainOtpauthList(text: "a list").outcome else {
+            return XCTFail("the import was carried out instead of asking")
+        }
+        XCTAssertEqual(drawn(), .noAccountsYet, "an import that asks has changed nothing, and nothing is read for it")
+        handle.listed = [handle.entry]
+        handle.breaksOff = ["listEntries"]
+        let resolved = try await session.resolveImport(importId: importId, choices: [.keepBoth])
+        XCTAssertEqual(resolved.added, 5)
+        XCTAssertEqual(session.entries, [])
+        XCTAssertEqual(drawn(), .notRead)
+        handle.breaksOff = []
+        session.refreshEntriesAfterABrokenOffCall()
+        XCTAssertEqual(drawn(), .accounts)
+
+        // Through all of it the vault stayed open, and nothing was
+        // reported as a failure to open.
+        XCTAssertTrue(session.isUnlocked)
+        XCTAssertNil(session.lastError)
+        XCTAssertEqual(handle.lockCallCount, 0)
+
+        // A lock: nothing is known again.
+        session.lock()
+        XCTAssertEqual(session.entriesReading, .unanswered(brokeOff: false))
+        XCTAssertEqual(drawn(), .nothing)
+    }
+
+    @MainActor
+    func testAChangeTheCoreBreaksOffIsReadAgainAtOnceAndNeverLeftAsNoAccounts() async throws {
+        // Review of this round, 2026-12-13. A change the core breaks off
+        // after its save went through is in the vault, and only its answer
+        // was lost. Over a list the core had said was empty, the list
+        // waited for the code list's next tick — up to a second, and the
+        // code list's own read on appearing does not come when a pushed
+        // screen is popped — and went on being drawn as "No accounts yet"
+        // over what had just been added. Every change is now read again at
+        // once, before its error goes on.
+        let (session, handles) = makeSession()
+        handles.nextHandleLists = []
+        let unlocked = await session.unlock()
+        XCTAssertTrue(unlocked)
+        let handle = handles.opened[0]
+        let reads = { handle.calls.filter { $0 == "listEntries" }.count }
+        let drawn = { CodeListContent.decide(entries: session.entries, reading: session.entriesReading) }
+        let draft = try Core.entryDraft(fromLink: FakeVaultHandle.link)
+        // The core has said there are none.
+        let startEmpty = { (name: String) in
+            handle.breaksOff = []
+            handle.listed = []
+            session.refreshEntries()
+            XCTAssertEqual(drawn(), .noAccountsYet, name)
+        }
+        let brokenOff = { (name: String, call: @MainActor () async throws -> Void) async in
+            do {
+                try await call()
+                XCTFail("\(name): the core broke it off and it must not answer")
+            } catch {
+                XCTAssertTrue(error is CoreBrokeOff, "\(name): \(type(of: error))")
+            }
+        }
+
+        let changes: [(name: String, call: @MainActor () async throws -> Void)] = [
+            ("addEntry", { _ = try session.addEntry(draft: draft) }),
+            ("generateHotpCode", { _ = try session.generateHotpCode(entryId: "x") }),
+            ("updateEntry", { _ = try session.updateEntry(id: "x", issuer: nil, account: "a", note: nil) }),
+            ("setFavorite", { _ = try session.setFavorite(id: "x", favorite: true) }),
+            ("reorder", { try session.reorder(orderedIds: ["x"]) }),
+            ("deleteEntry", { try session.deleteEntry(id: "x") }),
+            ("importGoogleMigration", { _ = try session.importGoogleMigration(migrationUri: "a code") }),
+            ("importPlainOtpauthList", { _ = try session.importPlainOtpauthList(text: "a list") }),
+            ("importCxf", { _ = try session.importCxf(text: "a file") }),
+            ("importAegis", { _ = try session.importAegis(text: "a file") }),
+            ("importTwofas", { _ = try session.importTwofas(text: "a file") }),
+            ("importEnte", { _ = try session.importEnte(text: "a file") }),
+            ("importProton", { _ = try session.importProton(text: "a file") }),
+            ("importFerrumvault", { _ = try await session.importFerrumvault(bytes: Data("a file".utf8), passphrase: "p") }),
+        ]
+        for (name, call) in changes {
+            // The change went through in the vault; its answer is broken
+            // off. The list is read at once: the account, not "No
+            // accounts yet" — and nothing is left for the tick.
+            startEmpty(name)
+            handle.listed = [handle.entry]
+            handle.breaksOff = [name]
+            let before = reads()
+            await brokenOff(name, call)
+            XCTAssertEqual(reads(), before + 1, "\(name): read again at once")
+            XCTAssertEqual(session.entries, [handle.entry], name)
+            XCTAssertEqual(drawn(), .accounts, name)
+            session.refreshEntriesAfterABrokenOffCall()
+            XCTAssertEqual(reads(), before + 1, "\(name): and not again at the tick")
+
+            // The read made at once is broken off too: the one sentence,
+            // never "No accounts yet" — and the tick keeps asking.
+            startEmpty(name)
+            handle.listed = [handle.entry]
+            handle.breaksOff = [name, "listEntries"]
+            await brokenOff(name, call)
+            XCTAssertEqual(drawn(), .notRead, name)
+            handle.breaksOff = []
+            session.refreshEntriesAfterABrokenOffCall()
+            XCTAssertEqual(drawn(), .accounts, name)
+        }
+
+        // An answer to an import that asked, carried out off the main
+        // actor: the same.
+        startEmpty("resolveImport")
+        handle.importAsks = [FakeVaultHandle.conflict()]
+        guard case .needsChoices(let importId, _, _) = try session.importPlainOtpauthList(text: "a list").outcome else {
+            return XCTFail("the import was carried out instead of asking")
+        }
+        handle.importAsks = nil
+        handle.listed = [handle.entry]
+        handle.heldCallEnding = .brokeOff
+        let beforeTheAnswer = reads()
+        await brokenOff("resolveImport") { _ = try await session.resolveImport(importId: importId, choices: [.keepBoth]) }
+        XCTAssertEqual(reads(), beforeTheAnswer + 1, "resolveImport: read again at once")
+        XCTAssertEqual(drawn(), .accounts)
+
+        // A call that only reads changes nothing: it is read again at the
+        // next tick, as before, and not at once.
+        handle.heldCallEnding = .stoppedByTheLock
+        let reading: [(name: String, call: @MainActor () async throws -> Void)] = [
+            ("currentCode", { _ = try session.currentCode(entryId: "x") }),
+            ("entryOtpauthUri", { _ = try session.entryOtpauthUri(id: "x") }),
+            ("findDuplicate", { _ = try session.findDuplicate(draft: draft) }),
+            ("entriesBlockingExport", { _ = try session.entriesBlockingExport() }),
+        ]
+        for (name, call) in reading {
+            startEmpty(name)
+            handle.breaksOff = [name]
+            let before = reads()
+            await brokenOff(name, call)
+            XCTAssertEqual(reads(), before, "\(name): not read again at once")
+            XCTAssertEqual(drawn(), .noAccountsYet, name)
+            session.refreshEntriesAfterABrokenOffCall()
+            XCTAssertEqual(reads(), before + 1, "\(name): read again at the tick")
+        }
+        startEmpty("hasChangedSince")
+        handle.breaksOff = ["hasChangedSince", "cancelImport"]
+        let beforeTheQuietOnes = reads()
+        _ = session.hasChangedSince(unixTime: 0)
+        session.cancelImport(importId: 1)
+        XCTAssertEqual(reads(), beforeTheQuietOnes, "made while a view is drawn, or as an import is let go of")
+
+        // Off the main actor, the list is read again only in the opening
+        // the change was made in: a change broken off after the vault
+        // locked and opened again reads nothing into the new opening.
+        handle.breaksOff = []
+        handle.holdsSlowCalls = true
+        handle.heldCallEnding = .brokeOff
+        let pending = Task { @MainActor in
+            try await session.importFerrumvault(bytes: Data("a file".utf8), passphrase: "p")
+        }
+        await handle.waitUntilInsideSlowCall()
+        session.lock()
+        let reopened = await session.unlock()
+        XCTAssertTrue(reopened)
+        let second = handles.opened[1]
+        let secondReads = { second.calls.filter { $0 == "listEntries" }.count }
+        let readsOfTheNewOpening = secondReads()
+        handle.releaseSlowCalls()
+        do {
+            _ = try await pending.value
+            XCTFail("an import made in an opening that has ended must not answer")
+        } catch {
+            XCTAssertEqual(error as? VaultSessionError, .notUnlocked)
+        }
+        XCTAssertEqual(secondReads(), readsOfTheNewOpening, "nothing read for the old opening's change")
+        XCTAssertTrue(session.isUnlocked)
+        XCTAssertNil(session.lastError)
+    }
+
+    @MainActor
+    func testTheExportScreensGoByTheLatestReadAndStayOnWhileTheListCannotBeRead() async throws {
+        // Second review of `dd948fb`, 2026-12-13: with the list failing to
+        // read, both export buttons were switched off and the first line
+        // counted "0 accounts" — closing the one way to get the accounts
+        // out of the app.
+        let withoutACount = "One encrypted file with all your accounts.\nOnly your passphrase can open it."
+        let enUS = Locale(identifier: "en_US")
+        XCTAssertEqual(ExportAccounts.summaryWithoutACount, withoutACount)
+        // Android's words (`ExportValidation.summary(null)`), with the line
+        // break `s8` has.
+        XCTAssertEqual(
+            withoutACount.replacingOccurrences(of: "\n", with: " "),
+            "One encrypted file with all your accounts. Only your passphrase can open it."
+        )
+
+        // The latest read answered: its count, as before — and a vault the
+        // core has said is empty keeps both buttons off, as before.
+        XCTAssertEqual(
+            ExportAccounts.summary(accountCount: 5, reading: .answered, locale: enUS),
+            "One encrypted file with all 5 accounts.\nOnly your passphrase can open it."
+        )
+        XCTAssertEqual(
+            ExportAccounts.summary(accountCount: 1, reading: .answered, locale: enUS),
+            "One encrypted file with all 1 account.\nOnly your passphrase can open it."
+        )
+        XCTAssertEqual(
+            ExportAccounts.summary(accountCount: 0, reading: .answered, locale: enUS),
+            "One encrypted file with all 0 accounts.\nOnly your passphrase can open it."
+        )
+        XCTAssertTrue(ExportAccounts.isOffered(accountCount: 5, reading: .answered))
+        XCTAssertFalse(ExportAccounts.isOffered(accountCount: 0, reading: .answered))
+        // It did not: no number — not 0, and not a count held from before
+        // a change — and both buttons on.
+        for reading in [EntriesReading.unanswered(brokeOff: true), .unanswered(brokeOff: false)] {
+            for count in [0, 3] {
+                XCTAssertEqual(ExportAccounts.summary(accountCount: count, reading: reading, locale: enUS), withoutACount, "\(reading) \(count)")
+                XCTAssertTrue(ExportAccounts.isOffered(accountCount: count, reading: reading), "\(reading) \(count)")
+            }
+        }
+
+        // With a session whose list the core will not read: the screens
+        // offer the export and name no number, and the export itself asks
+        // the core — which answers…
+        let (session, handles) = makeSession(reauthentications: 3)
+        handles.nextHandleBreaksOff = ["listEntries"]
+        let unlocked = await session.unlock()
+        XCTAssertTrue(unlocked)
+        let handle = handles.opened[0]
+        let offered = { ExportAccounts.isOffered(accountCount: session.entries.count, reading: session.entriesReading) }
+        let summary = { ExportAccounts.summary(accountCount: session.entries.count, reading: session.entriesReading, locale: enUS) }
+        XCTAssertEqual(session.entries, [])
+        XCTAssertTrue(offered())
+        XCTAssertEqual(summary(), withoutACount)
+        let sealed = try await session.exportToPassphrase(passphrase: "correct horse battery staple")
+        XCTAssertEqual(sealed, handle.exportedFile)
+        let list = try await session.exportOtpauthList()
+        XCTAssertEqual(list, FakeVaultHandle.link)
+        // …or says its own sentence.
+        handle.breaksOff = ["listEntries", "exportCxf"]
+        do {
+            _ = try await session.exportCxf()
+            XCTFail("the export was broken off and must not answer")
+        } catch {
+            XCTAssertEqual(note(ExportFailureMessage.message(for: error)), "Something went wrong. Try again.")
+        }
+        _ = note(summary())
+
+        // Once the list is read: the number.
+        handle.breaksOff = []
+        session.refreshEntriesAfterABrokenOffCall()
+        XCTAssertEqual(summary(), "One encrypted file with all 1 account.\nOnly your passphrase can open it.")
+        XCTAssertTrue(offered())
+        // A list held from an earlier answer, with the latest read broken
+        // off: no number either.
+        handle.breaksOff = ["listEntries"]
+        session.refreshEntries()
+        XCTAssertEqual(session.entries.count, 1)
+        XCTAssertEqual(summary(), withoutACount)
+        XCTAssertTrue(offered())
+
+        // And a vault the core has said is empty: both off, as before.
+        handle.breaksOff = []
+        handle.listed = []
+        session.refreshEntries()
+        XCTAssertFalse(offered())
+        XCTAssertEqual(summary(), "One encrypted file with all 0 accounts.\nOnly your passphrase can open it.")
+        XCTAssertTrue(session.isUnlocked)
+        assertNothingOfThePanicWasSaid()
     }
 
     @MainActor
@@ -987,8 +1380,472 @@ final class CoreBoundaryTests: XCTestCase {
         XCTAssertEqual(try occurrences(of: #"CodeListCovers\.shared\.codeListAppeared\(\)"#, in: codeList).count, 1)
     }
 
+    /// Writing to standard error or standard output other than by `print`
+    /// (which rule 3 refuses on its own): the C library's writers, the
+    /// streams and descriptors by name, `FileHandle`'s however it is
+    /// reached (`FileHandle.standardError`, `let h: FileHandle =
+    /// .standardError`), the system log.
+    private static let standardStreamWrites =
+        #"\b(fputs|fprintf|vfprintf|fwrite|puts|perror|syslog|CFShow)\s*\(|\bstderr\b|\bstdout\b|STDERR_FILENO|STDOUT_FILENO|\.\s*standard(Error|Output)\b|FileHandle\s*\(\s*fileDescriptor:|\bwrite\s*\(\s*[12]\s*,"#
+
+    /// Where `code` binds a declared error's text to a name — the payload
+    /// of one of the cases that carry text (`textCases`):
+    /// `.Malformed(let detail)`, `FfiVaultError.Io(let text)`, `case let
+    /// .Io(text)`, `if case let FfiVaultError.Malformed(detail) = e`. The
+    /// names, and where each binding pattern is in `code`.
+    private func textPayloadBindings(
+        in code: String, textCases: Set<String>
+    ) throws -> (names: Set<String>, patterns: [NSRange]) {
+        var names: Set<String> = []
+        var patterns: [NSRange] = []
+        let whole = NSRange(code.startIndex..., in: code)
+        let text = code as NSString
+        // `.Case(let x)`, `.Case(label: let x, let y)`.
+        let bound = try NSRegularExpression(pattern: #"\.([A-Z]\w*)\(([^()]*)\)"#)
+        for match in bound.matches(in: code, range: whole) where textCases.contains(text.substring(with: match.range(at: 1))) {
+            let here = try captures(of: #"\b(?:let|var)\s+(\w+)"#, in: text.substring(with: match.range(at: 2)))
+            if !here.isEmpty {
+                names.formUnion(here)
+                patterns.append(match.range)
+            }
+        }
+        // `case let .Case(x)`, `case let Type.Case(label: x, y)`.
+        let caseLet = try NSRegularExpression(pattern: #"\bcase\s+(?:let|var)\s+(?:\w+\.)*\.?([A-Z]\w*)\(([^()]*)\)"#)
+        for match in caseLet.matches(in: code, range: whole) where textCases.contains(text.substring(with: match.range(at: 1))) {
+            for part in text.substring(with: match.range(at: 2)).split(separator: ",") {
+                let name = part.split(separator: ":").last.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+                if !name.isEmpty, name != "_", name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) {
+                    names.insert(name)
+                }
+            }
+            patterns.append(match.range)
+        }
+        return (names, patterns)
+    }
+
+    /// Every name `code` binds an error to — or a declared error's text —
+    /// as far as these patterns can tell:
+    ///
+    /// - `error`;
+    /// - `catch let x`, `.failure(let x)`, `case let .failure(x)`;
+    /// - a name declared with an error's type: `_ x: Error`, `x: any
+    ///   Error`, `x: NSError`, `x: FfiVaultError?` (a type whose name ends
+    ///   in `Error`);
+    /// - `case let x as T`;
+    /// - a declared error's text (`textPayloadBindings`);
+    /// - another name for any of those, followed until nothing new turns
+    ///   up: `let x = error`, `let x = error as NSError`, `if let x =
+    ///   error as? FfiVaultError`, `guard let x = (error as? T) else`,
+    ///   `let x = error ?? fallback`.
+    private func errorNames(in code: String, textCases: Set<String>) throws -> Set<String> {
+        var names: Set<String> = ["error"]
+        names.formUnion(try captures(of: #"\bcatch (?:let|var) (\w+)"#, in: code))
+        names.formUnion(try captures(of: #"\.failure\(\s*(?:let|var)\s+(\w+)\s*\)"#, in: code))
+        names.formUnion(try captures(of: #"\b(?:let|var)\s+\.failure\(\s*(\w+)\s*\)"#, in: code))
+        names.formUnion(
+            try captures(of: #"\b([a-z]\w*)\s*:\s*(?:any |some )?(?:Swift\.|Foundation\.)?(?:[A-Z]\w*)?Error\b"#, in: code)
+        )
+        names.formUnion(try captures(of: #"\bcase (?:let|var) (\w+) as\b"#, in: code))
+        names.formUnion(try textPayloadBindings(in: code, textCases: textCases).names)
+        let rebinding =
+            #"\b(?:let|var)\s+(\w+)(?:\s*:\s*[\w.?!]+)?\s*=\s*\(*\s*(\w+)\s*(?=\)|\bas\b|\?\?|,|\{|;|\belse\b|$)"#
+        while true {
+            let more = try allGroups(of: rebinding, in: code, options: .anchorsMatchLines)
+                .filter { names.contains($0[1]) && !names.contains($0[0]) }
+                .map { $0[0] }
+            if more.isEmpty { return names }
+            names.formUnion(more)
+        }
+    }
+
+    /// `code` with the inside of every string literal, and every comment
+    /// that follows code on a line, made spaces — the same length, so that
+    /// a place in it is the same place in `code`. (A string written over
+    /// several lines, `"""`, is not understood; the app has none.)
+    private func blankingStringsAndComments(_ code: String) throws -> String {
+        let text = NSMutableString(string: code)
+        for (pattern, isString) in [(#""(?:[^"\\\n]|\\.)*""#, true), (#"//[^\n]*"#, false)] {
+            let expression = try NSRegularExpression(pattern: pattern)
+            for match in expression.matches(in: text as String, range: NSRange(location: 0, length: text.length)).reversed() {
+                let blanked = isString
+                    ? NSRange(location: match.range.location + 1, length: max(0, match.range.length - 2))
+                    : match.range
+                text.replaceCharacters(in: blanked, with: String(repeating: " ", count: blanked.length))
+            }
+        }
+        return text as String
+    }
+
+    /// The app's functions that take a declared error's text and only
+    /// compare it, by how they are called. A text may be handed to one of
+    /// these and to nothing else; `testTheShellsSourcesKeepToTheOneRule`
+    /// holds each to comparing only. One today.
+    private static let comparators: [(call: String, label: String, declaredIn: String)] = [
+        (#"\bEntryFieldLimit\s*\.\s*named\s*\(\s*inCoreRefusal\s*:\s*"#, "inCoreRefusal", "Vault/EntryFieldLimit.swift"),
+    ]
+
+    /// Each use of one of `names` in `code` (strings and comments already
+    /// blanked) that is not a comparison of it, whole: `==`, `!=`,
+    /// `elementsEqual`, or handing it as it is to one of `comparators`.
+    /// Uses inside `bindings` (where the name is bound) are not uses.
+    private func usesOtherThanComparing(
+        _ names: Set<String>, in code: String, bindings: [NSRange],
+        comparators: [(call: String, label: String, declaredIn: String)] = comparators
+    ) throws -> [String] {
+        var found: [String] = []
+        let text = code as NSString
+        let whole = NSRange(location: 0, length: text.length)
+        for name in names.sorted() {
+            let n = NSRegularExpression.escapedPattern(for: name)
+            var shapes = [
+                #"(?<![\w.$])("# + n + #")\s*(?:==|!=)(?!=)"#,
+                #"(?<![=!<>])(?:==|!=)\s*("# + n + #")\b(?!\s*\.)"#,
+                #"(?<![\w.$])("# + n + #")(?:\.utf8)?\.elementsEqual\("#,
+                #"\.elementsEqual\(\s*("# + n + #")(?:\.utf8)?\s*\)"#,
+            ]
+            shapes += comparators.map { $0.call + "(" + n + #")\s*\)"# }
+            var allowed = bindings
+            for shape in shapes {
+                allowed += try NSRegularExpression(pattern: shape).matches(in: code, range: whole).map { $0.range(at: 1) }
+            }
+            for match in try NSRegularExpression(pattern: #"(?<![\w.$])"# + n + #"\b"#).matches(in: code, range: whole) {
+                let at = match.range
+                guard !allowed.contains(where: { NSIntersectionRange($0, at).length == at.length }) else { continue }
+                found.append("`\(name)`: " + text.substring(with: text.lineRange(for: at)).trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+        }
+        return found
+    }
+
+    /// What is wrong with the comparators (`comparators`): each must be
+    /// declared once, in its file, as `func …(label name: String)` with a
+    /// body that uses `name` only to compare it; and no other declaration
+    /// in the app may take its label, so that a call by it reaches it and
+    /// nothing else.
+    private func comparatorFindings(in sources: [String: String]) throws -> [String] {
+        var found: [String] = []
+        for comparator in Self.comparators {
+            let label = NSRegularExpression.escapedPattern(for: comparator.label)
+            var declarations = 0
+            for (path, code) in sources.sorted(by: { $0.key < $1.key }) {
+                let blank = try blankingStringsAndComments(code)
+                // Any parameter, case or stored value by the label.
+                declarations += try occurrences(of: #"[(,]\s*"# + label + #"\s+\w+\s*:"#, in: blank).count
+                declarations += try occurrences(of: #"[(,]\s*"# + label + #"\s*:\s*[A-Z\[(]"#, in: blank).count
+                declarations += try occurrences(of: #"\b(?:let|var|case)\s+"# + label + #"\b"#, in: blank).count
+                guard path == comparator.declaredIn else { continue }
+                let text = blank as NSString
+                let declaration = try NSRegularExpression(
+                    pattern: #"\bfunc\s+\w+\s*\(\s*"# + label + #"\s+(\w+)\s*:\s*String\s*\)[^{\n]*\{"#
+                )
+                let matches = declaration.matches(in: blank, range: NSRange(location: 0, length: text.length))
+                guard matches.count == 1, let match = matches.first else {
+                    found.append("\(comparator.label): not declared once in \(path) as a function of one String")
+                    continue
+                }
+                let parameter = text.substring(with: match.range(at: 1))
+                var depth = 1
+                var index = match.range.location + match.range.length
+                let bodyStart = index
+                while index < text.length, depth > 0 {
+                    switch text.character(at: index) {
+                    case 0x7B: depth += 1
+                    case 0x7D: depth -= 1
+                    default: break
+                    }
+                    index += 1
+                }
+                let body = text.substring(with: NSRange(location: bodyStart, length: max(0, index - 1 - bodyStart)))
+                found += try usesOtherThanComparing([parameter], in: body, bindings: [], comparators: [])
+                    .map { "\(comparator.label) does more than compare: \($0)" }
+            }
+            if declarations != 1 {
+                found.append("\(comparator.label): \(declarations) declarations take this label, not the one comparator")
+            }
+        }
+        return found
+    }
+
+    /// The calls that stop the app with a message — which goes to standard
+    /// error, and into the crash report — where the message is not one
+    /// string written out in the source, with nothing put into it:
+    /// `fatalError(x)`, `assertionFailure(x)`, `preconditionFailure(x)`,
+    /// `assert(c, x)`, `precondition(c, x)`.
+    private func crashMessagesNotWrittenOut(in code: String) throws -> [String] {
+        var found: [String] = []
+        let blank = try blankingStringsAndComments(code)
+        let blankText = blank as NSString
+        let text = code as NSString
+        let calls = try NSRegularExpression(
+            pattern: #"(?<![\w.])(fatalError|assertionFailure|preconditionFailure|assert|precondition)\s*\("#
+        )
+        for match in calls.matches(in: blank, range: NSRange(location: 0, length: blankText.length)) {
+            let name = blankText.substring(with: match.range(at: 1))
+            let message = (name == "assert" || name == "precondition") ? 1 : 0
+            let arguments = topLevelArguments(of: blankText, openingAt: match.range.location + match.range.length - 1)
+            guard arguments.count > message else { continue }
+            let written = text.substring(with: arguments[message]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if (try occurrences(of: #"^"(?:[^"\\\n]|\\[^(#\n])*"$"#, in: written)).isEmpty {
+                found.append("\(name)(…): " + written)
+            }
+        }
+        return found
+    }
+
+    /// Where the arguments of the call whose `(` is at `open` are, split
+    /// at its own commas — not at those inside brackets or inside a string
+    /// literal.
+    private func topLevelArguments(of text: NSString, openingAt open: Int) -> [NSRange] {
+        var arguments: [NSRange] = []
+        var start = open + 1
+        var depth = 0
+        var inString = false
+        var index = open + 1
+        while index < text.length {
+            let c = text.character(at: index)
+            if inString {
+                if c == 0x5C { index += 2; continue }   // a backslash and what it escapes
+                if c == 0x22 { inString = false }
+                index += 1
+                continue
+            }
+            switch c {
+            case 0x22: inString = true
+            case 0x28, 0x5B, 0x7B: depth += 1
+            case 0x29, 0x5D, 0x7D:
+                if depth == 0 {
+                    let last = NSRange(location: start, length: index - start)
+                    if !arguments.isEmpty || !text.substring(with: last).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        arguments.append(last)
+                    }
+                    return arguments
+                }
+                depth -= 1
+            case 0x2C where depth == 0:
+                arguments.append(NSRange(location: start, length: index - start))
+                start = index + 1
+            default: break
+            }
+            index += 1
+        }
+        return arguments
+    }
+
+    /// Everything rule 3 of `testTheShellsSourcesKeepToTheOneRule` finds
+    /// wrong in one file, said for a failure message; nothing when it
+    /// keeps to the rule.
+    private func errorTextFindings(in code: String, textCases: Set<String>) throws -> [String] {
+        var found: [String] = []
+        // Nothing asks an error — or anything else — to describe itself,
+        // or hands over what an error carries (`.userInfo`), and nothing
+        // writes to a log.
+        found += try occurrences(of: Self.describingOrLogging, in: code).map { "describes or logs: \($0)" }
+        // Nor is an error put into text — nor a declared error's text: not
+        // under `error`, and not under any other name this file binds one
+        // to (`errorNames`); in a raw string (`#"\#(error)"#`) either.
+        for name in try errorNames(in: code, textCases: textCases).sorted() {
+            found += try occurrences(
+                of: ##"\\#*\(\s*\(*\s*"## + NSRegularExpression.escapedPattern(for: name) + #"\b"#, in: code
+            ).map { "puts `\(name)` into text: \($0)" }
+        }
+        // Nothing writes to standard error or standard output — by `print`
+        // (refused above) or any other way — or stops the app with a
+        // message that is not written out in the source.
+        found += try occurrences(of: Self.standardStreamWrites, in: code).map { "writes to a standard stream: \($0)" }
+        found += try crashMessagesNotWrittenOut(in: code).map { "stops the app with a message not written out: \($0)" }
+        // And a declared error's text is compared, whole, where it is
+        // bound, or handed as it is to a function that only compares it
+        // (`comparators`) — never shown, kept, passed on, or given
+        // another name.
+        let blank = try blankingStringsAndComments(code)
+        let payloads = try textPayloadBindings(in: blank, textCases: textCases)
+        found += try usesOtherThanComparing(payloads.names, in: blank, bindings: payloads.patterns)
+            .map { "uses a declared error's text other than to compare it: \($0)" }
+        return found
+    }
+
+    /// Rule 3's words that describe an error, or anything, or write to a
+    /// log.
+    private static let describingOrLogging =
+        #"localizedDescription|errorDescription|failureReason|localizedFailureReason|recoverySuggestion|localizedRecoverySuggestion|\.description\b|\.debugDescription\b|\.userInfo\b|String\(describing:|String\(reflecting:|Mirror\(reflecting:|\bdump\(|\bprint\(|\bdebugPrint\(|NSLog\(|os_log|\bLogger\("#
+
+    /// Every capture group of every match of `pattern`, in order.
+    private func allGroups(
+        of pattern: String, in code: String, options: NSRegularExpression.Options = []
+    ) throws -> [[String]] {
+        let expression = try NSRegularExpression(pattern: pattern, options: options)
+        let range = NSRange(code.startIndex..., in: code)
+        return expression.matches(in: code, range: range).map { match in
+            (1..<match.numberOfRanges).map { index in
+                Range(match.range(at: index), in: code).map { String(code[$0]) } ?? ""
+            }
+        }
+    }
+
+    /// The generated binding, read from the tree next to the app.
+    private func generatedBinding(file: StaticString = #filePath) throws -> String {
+        #if targetEnvironment(simulator) || os(macOS)
+        let url = URL(fileURLWithPath: "\(file)")
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Generated").appendingPathComponent("ferrum_ffi.swift")
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+            throw sourcesNotRead("the generated binding is not readable from here (\(url.path))")
+        }
+        return text
+        #else
+        throw XCTSkip("needs the source tree; run on the Mac or the Simulator")
+        #endif
+    }
+
+    /// The declared errors' cases that carry text — `Malformed(String)`,
+    /// `Io(String)` and the like — read from the generated binding, so
+    /// that a case added there is covered here without anyone adding it.
+    /// In the binding, only an error's cases are named in UpperCamelCase.
+    private func textCarryingErrorCases() throws -> Set<String> {
+        var cases: Set<String> = []
+        for groups in try allGroups(of: #"\bcase ([A-Z]\w*)\(([^)]*)\)"#, in: try generatedBinding())
+        where !(try occurrences(of: #"\bString\b"#, in: groups[1])).isEmpty {
+            cases.insert(groups[0])
+        }
+        return cases
+    }
+
+    func testTheExportScreensCountIsWrittenForTheLocaleAsItAlwaysWas() {
+        // Review of this round, 2026-12-13: the line used to be a
+        // `LocalizedStringKey` literal, whose number SwiftUI writes with
+        // the locale's grouping; made a plain `String`, "all 1,234
+        // accounts" became "all 1234 accounts". The same output as before,
+        // in two locales that group differently.
+        let rest = ".\nOnly your passphrase can open it."
+        for (locale, one, many) in [
+            ("en_US", "all 1 account", "all 1,234 accounts"),
+            ("de_DE", "all 1 account", "all 1.234 accounts"),
+        ] {
+            XCTAssertEqual(
+                ExportAccounts.summary(accountCount: 1, reading: .answered, locale: Locale(identifier: locale)),
+                "One encrypted file with " + one + rest, locale
+            )
+            XCTAssertEqual(
+                ExportAccounts.summary(accountCount: 1234, reading: .answered, locale: Locale(identifier: locale)),
+                "One encrypted file with " + many + rest, locale
+            )
+            // And what the old literal's interpolation produced, as
+            // `String(localized:)` builds it from the same kind of key.
+            XCTAssertEqual(
+                ExportAccounts.summary(accountCount: 1234, reading: .answered, locale: Locale(identifier: locale)),
+                String(format: "One encrypted file with all %lld accounts.\nOnly your passphrase can open it.",
+                       locale: Locale(identifier: locale), 1234),
+                locale
+            )
+        }
+    }
+
+    func testTheExportScreensAskExportAccountsAboutTheListAndNothingElse() throws {
+        // The two Export screens are SwiftUI views, which these tests do
+        // not draw. What they make of the list — the count, and whether
+        // the buttons are on — is `ExportAccounts`, tested above; this
+        // holds them to asking it, with the reading, and to reading
+        // nothing else of the list (second review of `dd948fb`: they read
+        // `session.entries.isEmpty` and `.count`).
+        let sources = try appSources()
+        let asked = #"ExportAccounts\.(summary|isOffered)\(accountCount: session\.entries\.count, reading: session\.entriesReading(?:, locale: locale)?\)"#
+        for (path, summaries, offers) in [("Export/ExportView.swift", 1, 1), ("Export/PlainTextExportView.swift", 0, 1)] {
+            let code = try XCTUnwrap(sources[path], path)
+            let calls = try captures(of: asked, in: code)
+            XCTAssertEqual(calls.filter { $0 == "summary" }.count, summaries, path)
+            XCTAssertEqual(calls.filter { $0 == "isOffered" }.count, offers, path)
+            XCTAssertEqual(
+                try occurrences(of: #"session\.entries\b"#, in: code).count,
+                calls.count + (path == "Export/ExportView.swift" ? 1 : 0),
+                "\(path): the list is read only to ask `ExportAccounts` (and, on the Export screen, to name the accounts in the way of an export)"
+            )
+        }
+        let exportView = try XCTUnwrap(sources["Export/ExportView.swift"])
+        XCTAssertEqual(try occurrences(of: #"\.disabled\(isExporting \|\| !exportIsOffered\)"#, in: exportView).count, 1)
+        XCTAssertEqual(try occurrences(of: #"\.disabled\(!exportIsOffered\)"#, in: exportView).count, 1)
+        XCTAssertEqual(try occurrences(of: #"entries: session\.entries\b"#, in: exportView).count, 1, "the blockers' names")
+        // The count is written for the screen's own locale, as `Text`
+        // wrote it when the line was a localized literal.
+        XCTAssertEqual(try occurrences(of: #", locale: locale\)"#, in: exportView).count, 1)
+        XCTAssertEqual(try occurrences(of: #"@Environment\(\\\.locale\) private var locale\b"#, in: exportView).count, 1)
+    }
+
+    func testTheOneRuleRefusesTheSpellingsItClaimsAndPassesWhatTheAppDoes() throws {
+        // The spellings the second review of this round found the rule let
+        // through (the reviewer ran its patterns on samples), and the
+        // rule's older ones: each, alone in a file, must be refused. The
+        // controls are what the app does today, and must pass.
+        let textCases = try textCarryingErrorCases()
+        let refused: [String] = [
+            #"switch result { case let .failure(problem): return "failed: \(problem)" }"#,
+            #"switch result { case .failure(let problem): return "failed: \(problem)" }"#,
+            #"if case let FfiVaultError.Malformed(detail) = e { return "x \(detail)" }"#,
+            ##"let s = #"failed: \#(error)"#"##,
+            ###"let s = ##"failed: \##(error)"##"###,
+            "let shown = error ?? fallback\nreturn \"\\(shown)\"",
+            "do { try f() } catch let problem { return \"\\(problem)\" }",
+            "if let e = error as? FfiVaultError { return \"\\(e)\" }",
+            "let h: FileHandle = .standardError",
+            "FileHandle.standardError.write(data)",
+            "fputs(text, stderr)",
+            "fatalError(message)",
+            "fatalError(\"x \\(y)\")",
+            "precondition(ok, message)",
+            "assert(ok, message)",
+            "assertionFailure(message)",
+            "preconditionFailure(message)",
+            "_ = error.localizedDescription",
+            "_ = note.userInfo",
+            "switch e { case .Malformed(let refusal): return refusal\ndefault: return nil }",
+            "switch e { case .Malformed(let detail): Text(detail)\ndefault: EmptyView() }",
+            "if case .Malformed(let detail) = e { let shown = detail }",
+            "if case .Malformed(let detail) = e { return detail.count == 3 }",
+            "if case .Malformed(let detail) = e { return EntryFieldLimit.named(inCoreRefusal: detail + \"x\") }",
+            "if case let .Io(text) = e { label = text }",
+            "if case .Malformed(let refusal) = e, EntryFieldLimit.other(inCoreRefusal: refusal) == nil {}",
+        ]
+        for sample in refused {
+            XCTAssertNotEqual(try errorTextFindings(in: sample, textCases: textCases), [], sample)
+        }
+        let passed: [String] = [
+            "if case .Malformed(let refusal) = vaultError, EntryFieldLimit.named(inCoreRefusal: refusal) == nil {}",
+            "switch e { case .Malformed(let text): return text == readBackCoreText\ndefault: return false }",
+            "switch e { case .Malformed(let detail), .CxfMalformed(let detail):\n"
+                + "guard let limit = Self.allCases.first(where: { $0.coreText == detail }) else { return nil }\n"
+                + "default: return nil }",
+            "case .PassphraseTooShort(let min, let got): return \"at least \\(min) — \\(got)\"",
+            "fatalError(\"PrivacyCoverWindow is only ever created in code\")",
+            "assert(count > 0)",
+            "let nsError = error as NSError\nif nsError.domain == NSCocoaErrorDomain {}",
+        ]
+        for sample in passed {
+            XCTAssertEqual(try errorTextFindings(in: sample, textCases: textCases), [], sample)
+        }
+
+        // The one function a declared error's text may be handed to: it
+        // only compares, and nothing else takes its label.
+        let comparator = "Vault/EntryFieldLimit.swift"
+        let compares = "static func named(inCoreRefusal text: String) -> EntryFieldLimit? {\n"
+            + "    allCases.first { $0.coreRefusal.utf8.elementsEqual(text.utf8) }\n}"
+        XCTAssertEqual(try comparatorFindings(in: [comparator: compares]), [])
+        let keeps = "static func named(inCoreRefusal text: String) -> EntryFieldLimit? {\n"
+            + "    last = text\n    return allCases.first { $0.coreRefusal == text }\n}"
+        XCTAssertNotEqual(try comparatorFindings(in: [comparator: keeps]), [])
+        for elsewhere in [
+            "func show(inCoreRefusal text: String) { label = text }",
+            "struct Shown { let inCoreRefusal: String }",
+            "enum Shown { case named(inCoreRefusal: String) }",
+        ] {
+            XCTAssertNotEqual(
+                try comparatorFindings(in: [comparator: compares, "Other.swift": elsewhere]), [], elsewhere
+            )
+        }
+        XCTAssertEqual(try comparatorFindings(in: [:]).count, 1, "a comparator that is not declared at all")
+    }
+
     func testTheShellsSourcesKeepToTheOneRule() throws {
         let sources = try appSources()
+        let textCases = try textCarryingErrorCases()
         let boundary = "Vault/CoreBoundary.swift"
         let session = "Vault/VaultSession.swift"
         XCTAssertNotNil(sources[boundary])
@@ -1024,31 +1881,34 @@ final class CoreBoundaryTests: XCTestCase {
                 XCTAssertEqual(try occurrences(of: #"\bopenVault\b"#, in: code), [], "\(path) opens a vault")
             }
             // 3. Nothing asks an error — or anything else — to describe
-            //    itself, and nothing writes to a log.
-            XCTAssertEqual(
-                try occurrences(
-                    of: #"localizedDescription|errorDescription|failureReason|String\(describing:|String\(reflecting:|Mirror\(reflecting:|\bdump\(|\bprint\(|\bdebugPrint\(|NSLog\(|os_log|\bLogger\("#,
-                    in: code
-                ),
-                [], "\(path) describes an error or writes to a log"
-            )
-            //    Nor is an error put into text: not under `error`, and not
-            //    under any other name this file binds one to.
-            var names: Set<String> = ["error"]
-            names.formUnion(try captures(of: #"catch let (\w+)"#, in: code))
-            names.formUnion(try captures(of: #"\.failure\(let (\w+)\)"#, in: code))
-            names.formUnion(try captures(of: #"\b([a-z]\w*): (?:any )?(?:Swift\.)?Error\b"#, in: code))
-            for name in names.sorted() {
-                XCTAssertEqual(
-                    try occurrences(of: "\\\\\\(\\s*" + NSRegularExpression.escapedPattern(for: name) + "\\b", in: code),
-                    [], "\(path) puts the error it calls `\(name)` into text"
-                )
-            }
+            //    itself, or hands over what an error carries, or writes to
+            //    a log or a standard stream, or puts an error or a declared
+            //    error's text into text, or stops the app with a message it
+            //    did not write out; and a declared error's text is only
+            //    ever compared (`errorTextFindings`).
+            XCTAssertEqual(try errorTextFindings(in: code, textCases: textCases), [], path)
         }
-        // The names an error goes by today, so that this list is seen to
-        // find some: `error`, and the two a `catch let` binds.
+        XCTAssertEqual(try comparatorFindings(in: sources), [])
+        // The names an error goes by today, so that each way of finding
+        // one is seen to find some: `error`; the two a `catch let` binds;
+        // a cast (`if let vaultError = error as? FfiVaultError`, `let
+        // nsError = error as NSError`, read for its domain and code only);
+        // and a declared error's text (`case .Malformed(let refusal)`).
+        // The binding's numbers are not text: `PassphraseTooShort(let min,
+        // let got)` is put into a sentence, and may be.
         XCTAssertEqual(try captures(of: #"catch let (\w+)"#, in: try XCTUnwrap(sources[boundary])), ["known"])
         XCTAssertTrue(try captures(of: #"catch let (\w+)"#, in: try XCTUnwrap(sources[session])).contains("brokeOff"))
+        XCTAssertTrue(textCases.isSuperset(of: ["Malformed", "Io", "InvalidSecret", "CxfMalformed"]), "\(textCases.sorted())")
+        XCTAssertTrue(textCases.isDisjoint(with: ["PassphraseTooShort", "WrongNumberOfChoices", "Locked", "Tampered"]))
+        let failureMessage = try errorNames(in: try XCTUnwrap(sources["Vault/VaultFailureMessage.swift"]), textCases: textCases)
+        XCTAssertTrue(failureMessage.isSuperset(of: ["vaultError", "parseError", "refusal", "text"]), "\(failureMessage.sorted())")
+        let exportView = try errorNames(in: try XCTUnwrap(sources["Export/ExportView.swift"]), textCases: textCases)
+        XCTAssertTrue(exportView.contains("nsError"), "\(exportView.sorted())")
+        let importFailure = try errorNames(in: try XCTUnwrap(sources["Import/ImportFailureMessage.swift"]), textCases: textCases)
+        XCTAssertTrue(importFailure.isSuperset(of: ["vaultError", "detail"]), "\(importFailure.sorted())")
+        let fileError = try errorNames(in: try XCTUnwrap(sources["Vault/VaultFileErrorMessage.swift"]), textCases: textCases)
+        XCTAssertTrue(fileError.isDisjoint(with: ["min", "got"]), "\(fileError.sorted())")
+        XCTAssertTrue(fileError.contains("refusal"), "\(fileError.sorted())")
 
         // 4. In the session, a handle is called inside the two funnels and
         //    nowhere else: outside them the only thing done to one is

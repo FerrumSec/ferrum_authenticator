@@ -11,16 +11,25 @@
 //  hand is empty in three cases, and only one of them is the vault's own
 //  account of itself (`EntriesReading`):
 //
-//  - the core has answered, in this opening, with no accounts: the empty
-//    state;
-//  - a read was made and the core broke it off, and none has answered
-//    yet: the one sentence for a call the core broke off, where the empty
-//    state would be. The read is made again at the next tick;
+//  - the latest read of the list in this opening answered, with no
+//    accounts: the empty state;
+//  - the latest read was broken off by the core — whether or not an
+//    earlier one answered: the one sentence for a call the core broke off,
+//    where the empty state would be. The read is made again at the next
+//    tick;
 //  - no read has been made yet: nothing, for the moment before the first
 //    one.
 //
+//  A list that holds accounts is drawn as it is, whatever became of the
+//  latest read: it is what the core last said, and the next tick reads it
+//  again.
+//
 //  (Review, 2026-12-13: the second used to be drawn as the first, for the
-//  first read after an unlock.)
+//  first read after an unlock. A second review of `dd948fb` found it still
+//  reachable once an answer had come in: the core answers "none", the
+//  first accounts are added or imported, the save goes through, and the
+//  read after it is broken off — "No accounts yet" under "N added". It is
+//  the *latest* read that has to have answered.)
 //
 
 import Foundation

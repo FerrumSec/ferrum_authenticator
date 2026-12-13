@@ -31,8 +31,16 @@ enum ConfirmEntrySave {
         case askAboutDuplicate(FfiEntry)
         /// The account is in the vault.
         case added
-        /// Nothing was added. What the screen says, or `nil` to say
-        /// nothing (the vault locked).
+        /// The tap did not end in an account added. What the screen says,
+        /// or `nil` to say nothing (the vault locked).
+        ///
+        /// Nothing was added — with one exception: an add the core broke
+        /// off (`CoreBrokeOff`, said as "Something went wrong. Try
+        /// again.") may have gone through, with only its answer lost. The
+        /// list is read again at once (`VaultSession.changing`) and shows
+        /// it; and a second Save of the same account then finds it, and
+        /// asks about it as a duplicate. (A duplicate check the core broke off
+        /// ends here too, and has added nothing: no add was made.)
         case notAdded(String?)
     }
 

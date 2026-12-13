@@ -156,9 +156,13 @@ enum VaultFailureMessage {
     /// A change the core refused for a reason this app has no sentence of
     /// its own for (`message(forChange:…)`). True whatever the reason was:
     /// each of the six calls it is said for either refuses before it
-    /// touches the vault or, when its save fails, puts the vault back — so
-    /// one of the core's own errors from them always leaves the vault as it
-    /// was. The same words as Android.
+    /// touches the vault or fails its save — and the core makes a change
+    /// on a copy and puts it in place only once the save has gone through
+    /// (core `3459713`), so a failed save has not touched the vault in
+    /// memory either. One of the core's own errors from them always leaves
+    /// the vault as it was. (A call the core broke off is not one of its
+    /// errors, promises nothing, and is said as `brokeOff`.) The same words
+    /// as Android.
     static let couldNotMakeChange = "Ferrum couldn't make that change. Nothing was changed."
 
     // MARK: Each screen's own words

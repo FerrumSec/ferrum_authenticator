@@ -281,6 +281,9 @@ final class FakeVaultHandle: VaultHandleProtocol, @unchecked Sendable {
         /// It was already in the vault and finished first; its result
         /// stands, and reaches the shell after the lock.
         case finishedFirst
+        /// The core broke it off on the way out, lock or no lock — a
+        /// panic after the hold (`PlantedPanic`).
+        case brokeOff
     }
 
     private let condition = NSCondition()
@@ -300,6 +303,7 @@ final class FakeVaultHandle: VaultHandleProtocol, @unchecked Sendable {
     private var _breaksOff: Set<String> = []
     private var _breaksOffEverything = false
     private var _hasChangedAnswer = true
+    private var _listed: [FfiEntry]?
 
     let label: String
     let entry: FfiEntry
@@ -343,6 +347,13 @@ final class FakeVaultHandle: VaultHandleProtocol, @unchecked Sendable {
     var hasChangedAnswer: Bool {
         get { synchronized { _hasChangedAnswer } }
         set { synchronized { _hasChangedAnswer = newValue } }
+    }
+
+    /// What `listEntries` answers: `[entry]`, unless a test says otherwise
+    /// (no accounts at all, for a new phone).
+    var listed: [FfiEntry] {
+        get { synchronized { _listed ?? [entry] } }
+        set { synchronized { _listed = newValue } }
     }
 
     /// Every method called, in order, by name.
@@ -452,7 +463,9 @@ final class FakeVaultHandle: VaultHandleProtocol, @unchecked Sendable {
         }
         _insideSlowCall -= 1
         let stopped = _isLocked && _heldCallEnding == .stoppedByTheLock
+        let brokeOff = _heldCallEnding == .brokeOff
         condition.unlock()
+        if brokeOff { throw PlantedPanic() }
         if stopped { throw FfiVaultError.Locked }
         return result
     }
@@ -490,7 +503,7 @@ final class FakeVaultHandle: VaultHandleProtocol, @unchecked Sendable {
 
     func listEntries() throws -> [FfiEntry] {
         try begin("listEntries")
-        return [entry]
+        return listed
     }
 
     func addEntry(draft: FfiEntryDraft) throws -> FfiEntry {

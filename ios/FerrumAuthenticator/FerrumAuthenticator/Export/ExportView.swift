@@ -76,6 +76,13 @@
 //  Pro, and how the form and the keyboard share an iPhone SE-size screen,
 //  are device checks.)
 //
+//  2026-12-13, review of `dd948fb`: the count in the first line and
+//  whether the two export buttons are on go by what became of the latest
+//  read of the list (`ExportAccounts`), not by the list alone. While the
+//  core breaks the read off, the buttons stay on and the line names no
+//  number; they used to switch off and count "0 accounts" — closing the
+//  one way to get the accounts out while the app could not show them.
+//
 
 import SwiftUI
 import UIKit
@@ -97,6 +104,9 @@ struct ExportView: View {
     @State private var showPlainTextExport = false
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    /// What the account count in the first line is written for — the
+    /// locale `Text` itself uses (`ExportAccounts.summary`).
+    @Environment(\.locale) private var locale
 
     @FocusState private var focusedField: Field?
     private enum Field { case passphrase, repeatPassphrase }
@@ -161,7 +171,10 @@ struct ExportView: View {
         ScrollView {
             VStack(spacing: 24) {
                 VStack(spacing: 8) {
-                    Text("One encrypted file with all \(session.entries.count) account\(session.entries.count == 1 ? "" : "s").\nOnly your passphrase can open it.")
+                    // The count only when the latest read of the list
+                    // answered (`ExportAccounts`), written for this
+                    // screen's locale.
+                    Text(ExportAccounts.summary(accountCount: session.entries.count, reading: session.entriesReading, locale: locale))
                         .font(.subheadline)
                         .foregroundStyle(FerrumTheme.secondaryText)
                         .multilineTextAlignment(.center)
@@ -241,7 +254,7 @@ struct ExportView: View {
                 }
             }
             .buttonStyle(FerrumPrimaryButtonStyle())
-            .disabled(isExporting || session.entries.isEmpty)
+            .disabled(isExporting || !exportIsOffered)
 
             Button {
                 showPlainTextExport = true
@@ -250,8 +263,14 @@ struct ExportView: View {
                     .font(.body.weight(.semibold))
                     .foregroundStyle(FerrumTheme.secondaryText)
             }
-            .disabled(session.entries.isEmpty)
+            .disabled(!exportIsOffered)
         }
+    }
+
+    /// Off only for a vault the core has said, at its latest read, has no
+    /// accounts — not while the list cannot be read (`ExportAccounts`).
+    private var exportIsOffered: Bool {
+        ExportAccounts.isOffered(accountCount: session.entries.count, reading: session.entriesReading)
     }
 
     private var passphraseSection: some View {

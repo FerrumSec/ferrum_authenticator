@@ -192,7 +192,13 @@ struct PlainTextExportView: View {
             .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(FerrumTheme.cardStroke, lineWidth: 1))
         }
         .buttonStyle(.plain)
-        .disabled(session.entries.isEmpty || isExporting)
+        // Off only for a vault the core has said, at its latest read, has
+        // no accounts — not while the list cannot be read: the export asks
+        // the core itself (`ExportAccounts`).
+        .disabled(
+            !ExportAccounts.isOffered(accountCount: session.entries.count, reading: session.entriesReading)
+                || isExporting
+        )
     }
 
     private func export(as format: Format) {
