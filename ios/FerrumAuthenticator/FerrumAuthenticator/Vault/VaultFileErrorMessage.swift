@@ -53,6 +53,10 @@
 //  input into an error's text, and several payloads are now always empty;
 //  nothing here ever showed them, so nothing here changes for that.)
 //
+//  2026-12-12 (the import that asks): two new cases, `NoImportWaiting` and
+//  `WrongNumberOfChoices`, from `resolveImport`. Both mean the same to the
+//  person holding the phone and share one sentence.
+//
 //  2026-12-12: `addEntry` and `updateEntry` refuse a text field over its
 //  length limit (`FORMAT.md` §3a) as `Malformed` carrying one of the
 //  core's four fixed length texts. Those four have sentences of their own
@@ -148,6 +152,14 @@ enum VaultFileErrorMessage {
             return "This Proton Authenticator export was made by a version Ferrum doesn't support yet."
         case .ProtonPasswordProtected:
             return "This Proton Authenticator export is password-protected. In Proton Authenticator, export again without a password, then import that file."
+        case .NoImportWaiting, .WrongNumberOfChoices:
+            // An import that was waiting for the user's choices is no
+            // longer there to be carried out — something else changed the
+            // vault meanwhile — or was answered wrongly. Either way it has
+            // to be started again from the file. (The two counts in
+            // `WrongNumberOfChoices` are the core's own; they say nothing
+            // a person can use, and are not shown.)
+            return ImportChoicesText.interrupted
         }
     }
 }

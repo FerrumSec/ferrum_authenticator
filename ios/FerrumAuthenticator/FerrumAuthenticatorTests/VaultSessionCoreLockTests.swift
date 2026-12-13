@@ -301,9 +301,9 @@ final class VaultSessionCoreLockTests: XCTestCase {
         let fixture = await openFixture()
         let handle = fixture.handles.opened[0]
 
-        let report = try await fixture.session.importFerrumvault(bytes: Data([1, 2, 3]), passphrase: "passphrase")
+        let result = try await fixture.session.importFerrumvault(bytes: Data([1, 2, 3]), passphrase: "passphrase")
 
-        XCTAssertEqual(report, handle.importReport)
+        XCTAssertEqual(try result.outcome.report(), handle.importReport)
         XCTAssertEqual(Array(handle.calls.suffix(2)), ["importFerrumvault", "listEntries"])
         XCTAssertEqual(fixture.session.entries, [handle.entry])
     }
@@ -325,8 +325,8 @@ final class VaultSessionCoreLockTests: XCTestCase {
         XCTAssertTrue(session.isUnlocked)
 
         handle.releaseSlowCalls()
-        let report = try await importing.value
-        XCTAssertEqual(report, handle.importReport)
+        let result = try await importing.value
+        XCTAssertEqual(try result.outcome.report(), handle.importReport)
     }
 
     @MainActor
@@ -664,6 +664,7 @@ final class VaultSessionCoreLockTests: XCTestCase {
             ("importEnte", { _ = try session.importEnte(text: Self.draftLink) }),
             ("importProton", { _ = try session.importProton(text: "{}") }),
             ("importFerrumvault", { _ = try await session.importFerrumvault(bytes: Data(), passphrase: "p") }),
+            ("resolveImport", { _ = try await session.resolveImport(importId: 1, choices: [.keepPhone]) }),
             ("exportToPassphrase", { _ = try await session.exportToPassphrase(passphrase: "correct horse battery staple") }),
             ("exportOtpauthList", { _ = try await session.exportOtpauthList() }),
             ("exportCxf", { _ = try await session.exportCxf() }),
@@ -687,6 +688,8 @@ final class VaultSessionCoreLockTests: XCTestCase {
         let draft = try parseOtpauth(uri: Self.draftLink)
         XCTAssertNil(session.findDuplicate(draft: draft), "a locked vault cannot say; nothing to warn about")
         XCTAssertFalse(session.hasChangedSince(unixTime: 0), "a locked vault cannot say; no banner")
+        session.cancelImport(importId: 1)
+        XCTAssertEqual(session.entriesBlockingExport(), [], "a locked vault cannot say; nothing is named")
         session.refreshEntries()
         XCTAssertTrue(session.entries.isEmpty, "a locked vault has no list")
     }
@@ -706,6 +709,8 @@ final class VaultSessionCoreLockTests: XCTestCase {
         }
         XCTAssertNil(session.findDuplicate(draft: try parseOtpauth(uri: Self.draftLink)))
         XCTAssertFalse(session.hasChangedSince(unixTime: 0))
+        session.cancelImport(importId: 1)
+        XCTAssertEqual(session.entriesBlockingExport(), [])
         session.refreshEntries()
 
         XCTAssertEqual(handle.calls, callsAtTheLock, "the session let the handle go; it calls nothing on it")

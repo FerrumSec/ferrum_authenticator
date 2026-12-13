@@ -36,18 +36,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ferrumsec.authenticator.Core
 import com.ferrumsec.authenticator.FfiErrorMessages
 import com.ferrumsec.authenticator.FieldLimits
+import com.ferrumsec.authenticator.displayName
 import com.ferrumsec.authenticator.PendingDraft
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
 import uniffi.ferrum_ffi.FfiAlgorithm
 import uniffi.ferrum_ffi.FfiOtpType
 import uniffi.ferrum_ffi.FfiParseException
-import uniffi.ferrum_ffi.validateManualEntry
 
 /**
  * Add-by-hand (FR-AC-2): issuer/account/Base32-secret fields, validated by `core/ffi`'s
- * [validateManualEntry] on Save — never hand-parsed/validated in Kotlin (I3). An invalid secret
+ * `validateManualEntry` (through [Core]) on Save — never hand-parsed/validated in Kotlin (I3). An invalid secret
  * (or any other field) is rejected inline, right here, before anything reaches Confirm entry or
  * the vault.
  *
@@ -90,17 +91,17 @@ fun ManualEntryScreen(
             return
         }
         try {
-            val draft = validateManualEntry(
+            val draft = Core.validateManualEntry(
                 otpType = otpType,
                 issuer = issuer.ifBlank { null },
                 account = account,
-                secretBase32 = secret,
+                setupKey = secret,
                 algorithm = algorithm,
                 digits = digitsValue,
                 periodSecs = if (otpType == FfiOtpType.TOTP) period.toULongOrNull() else null,
                 counter = if (otpType == FfiOtpType.HOTP) counter.toULongOrNull() else null,
             )
-            onValidated(PendingDraft(draft))
+            onValidated(draft)
         } catch (e: FfiParseException) {
             errorText = FfiErrorMessages.forParseError(e)
         }
@@ -258,7 +259,7 @@ private fun AlgorithmToggle(selected: FfiAlgorithm, onSelect: (FfiAlgorithm) -> 
         FfiAlgorithm.values().forEach { alg ->
             val isSelected = alg == selected
             Text(
-                text = alg.name,
+                text = alg.displayName,
                 color = if (isSelected) FerrumColors.AccentOnDark else FerrumColors.TextSecondary,
                 fontSize = 13.sp,
                 modifier = Modifier

@@ -112,6 +112,37 @@ class ThemeContrastInstrumentedTest {
     }
 
     @Test
+    fun theImportChoicesScreen_isLegible_inBothThemes() {
+        assertAtLeast(
+            4.5,
+            listOf(
+                Pairing("a card's issuer and the kept column's values (TextPrimary on Surface)", { it.textPrimary }, { it.surface }),
+                Pairing("a card's account name, column headers and row labels (TextSecondary on Surface)", { it.textSecondary }, { it.surface }),
+                Pairing("an unselected choice (TextSecondary on ChoiceTrack)", { it.textSecondary }, { it.choiceTrack }),
+                Pairing("the selected choice (Accent on SuccessBackground)", { it.accent }, { it.successBackground }),
+                Pairing("the subtitle and the note above Import (TextSecondary on Background)", { it.textSecondary }, { it.background }),
+                Pairing("'Set all' (Accent on Background)", { it.accent }, { it.background }),
+                Pairing("'Import' (AccentOnDark on Accent)", { it.accentOnDark }, { it.accent }),
+            ),
+        )
+    }
+
+    @Test
+    fun theImportChoicesScreensDimmedColumn_isTheOnlyTextBelowFullContrast_andIsMeantToBe() {
+        // Since version 59 of the design (`s10`) the column headers and the note above the button
+        // are in the secondary text colour (`#93a0b0`), which the test above holds to 4.5:1 in
+        // both themes; they were in the tertiary one (`#5c6877`), about 3.3:1 on a dark card.
+        // The tertiary colour is left for one thing: the column the choice would not keep,
+        // which is dimmed to say exactly that. It stays readable as large text or a graphic
+        // (3:1), and a screen reader is told the choice, not the dimming.
+        assertAtLeast(3.0, listOf(Pairing("the column not kept (TextTertiary on Surface)", { it.textTertiary }, { it.surface })))
+        assertEquals(3.29, contrast(DarkFerrumColors.textTertiary, DarkFerrumColors.surface), 0.05)
+
+        // The track is the design's, one step lighter than the card it sits on.
+        assertEquals(Color(0xFF141B24), DarkFerrumColors.choiceTrack)
+    }
+
+    @Test
     fun glyphs_areVisible_onTheFillTheySitOn_inBothThemes() {
         assertAtLeast(
             3.0,

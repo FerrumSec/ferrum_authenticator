@@ -60,6 +60,13 @@
 //  over a keyboard, and they go back to the end of the form, reached by
 //  scrolling, as before.
 //
+//  2026-12-12, an export the core refuses to write: when accounts in the
+//  vault are the reason, they are named in a box of their own at the end
+//  of the form (`ExportBlockersNotice`) — up to five, each on one line
+//  however long its name, with why under it — and the form scrolls to it.
+//  It is in the form and not above the pinned button with the other
+//  messages because it can be a dozen lines long.
+//
 //  And so that the sentence is not itself left under those buttons on an
 //  iPhone 13-size screen, the Format and Encryption rows are now drawn as
 //  `s8` has them — two plain rows 28 pt apart — and no longer in a card
@@ -71,6 +78,7 @@
 //
 
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct ExportView: View {
@@ -80,6 +88,8 @@ struct ExportView: View {
     @StateObject private var passphrase = SecretText()
     @StateObject private var repeatPassphrase = SecretText()
     @State private var exportErrorMessage: String?
+    /// The accounts that kept the last export from being written.
+    @State private var exportBlockers: ExportBlockersNotice?
     @State private var isExporting = false
     @State private var exportedData: Data?
     @State private var showFileExporter = false
@@ -126,7 +136,25 @@ struct ExportView: View {
 
     // MARK: The `s8` form
 
+    private static let blockersAnchor = "export-blockers"
+
     private var formContent: some View {
+        ScrollViewReader { scroller in
+            scrollingForm
+                .onChange(of: exportBlockers) { _, notice in
+                    guard let notice else { return }
+                    // It appears at the end of the form, which may be out
+                    // of sight: bring it into view — once it has been laid
+                    // out — and say it.
+                    Task { @MainActor in
+                        withAnimation { scroller.scrollTo(Self.blockersAnchor, anchor: .bottom) }
+                    }
+                    UIAccessibility.post(notification: .announcement, argument: notice.headline)
+                }
+        }
+    }
+
+    private var scrollingForm: some View {
         ScrollView {
             VStack(spacing: 24) {
                 VStack(spacing: 8) {
@@ -154,6 +182,11 @@ struct ExportView: View {
                     .foregroundStyle(FerrumTheme.secondaryText)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
+
+                if let exportBlockers {
+                    ExportBlockersBox(notice: exportBlockers)
+                        .id(Self.blockersAnchor)
+                }
 
                 if !keepsActionsOnScreen {
                     exportActions
@@ -335,6 +368,7 @@ struct ExportView: View {
 
         isExporting = true
         exportErrorMessage = nil
+        exportBlockers = nil
         saveConfirmationMessage = nil
         // This task's own copy, for the one call below; it goes when the
         // task ends.
@@ -357,8 +391,21 @@ struct ExportView: View {
                 exportedData = data
                 showFileExporter = true
             } catch {
-                // `nil` — nothing shown — if the vault locked meanwhile.
-                exportErrorMessage = ExportFailureMessage.message(for: error)
+                // Nothing shown if the vault locked meanwhile. An export
+                // the core refused to write is asked about straight away,
+                // in this same step: the vault is still the one it refused.
+                switch ExportFailureMessage.failure(
+                    for: error,
+                    blockers: { session.entriesBlockingExport() },
+                    entries: session.entries
+                ) {
+                case .nothing:
+                    break
+                case .message(let message):
+                    exportErrorMessage = message
+                case .blockedByAccounts(let notice):
+                    exportBlockers = notice
+                }
             }
         }
     }

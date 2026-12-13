@@ -129,9 +129,29 @@
 		B4D0455C23BB95C01E5E4E2E /* EntryFieldLimitCoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FEE9D4EC68F7730BD671CBA /* EntryFieldLimitCoreTests.swift */; };
 		2B7D83DC37B7168D58EF6313 /* OverLimitVaultFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9526DAB088D6F79C8E2CD63C /* OverLimitVaultFixture.swift */; };
 		524D8D360E94DC652757A9A6 /* ScreenLockNoticeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9799A41075E97E52D6B3860 /* ScreenLockNoticeTests.swift */; };
+		0B2C5CFBCE33BDEFFEA544F7 /* SheetDismissalLockTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D8494E2B18C1AE09043D195 /* SheetDismissalLockTests.swift */; };
+		83506B28D1BE9951A77269A6 /* ImportStartGateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E3EB885CE4B598CB6FC91A9 /* ImportStartGateTests.swift */; };
+		52456BF98D96A03A988C6F5E /* ImportChoicesPathTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BF60A180252593D8B4D9704 /* ImportChoicesPathTests.swift */; };
+		5D4C0633BE5E471CEFA4F627 /* ImportChoicesContrastTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7DCC5109A268B467AD12C26E /* ImportChoicesContrastTests.swift */; };
+		12C1E41BE9523629C944916D /* ImportSameEntryCoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C60B28A22B7614459FC620F5 /* ImportSameEntryCoreTests.swift */; };
+		E2AB2DE2665059C86D90D165 /* LongNameLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E9B670843F2845B5C52983A /* LongNameLayoutTests.swift */; };
+		6F28E1E979A8A691003972CF /* MigrationScanTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 657ED424658D174F7A4561C2 /* MigrationScanTests.swift */; };
+		19BC850B97636694891181E0 /* ImportTestFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2F5C451ED628655B72ADD8B /* ImportTestFixtures.swift */; };
+		EBB13C6EC7C2D552E11EAD86 /* ImportChoicesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A956C3AE44A9642F844E5CE /* ImportChoicesTests.swift */; };
+		244BA734FA15F23A14BB3715 /* ImportChoicesCoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34347AB87018113129C03D15 /* ImportChoicesCoreTests.swift */; };
+		208FBBABD8AFE500754682BB /* ExportBlockersTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6232D31BF10FBADF7C1D395F /* ExportBlockersTests.swift */; };
 		E566DF1A74AAD889A131406E /* AddAccount/PendingEntryDrafts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43C172D2D7BE90D7CB0398B0 /* AddAccount/PendingEntryDrafts.swift */; };
 		B41FC9B227FC5C2C8E56E044 /* Vault/EntryFieldLimit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61AA041E52EF760D33EDB727 /* Vault/EntryFieldLimit.swift */; };
 		EC2E9926D02A01D1C8088440 /* Export/ExportCopy.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C899165045066B3F752673 /* Export/ExportCopy.swift */; };
+		C7BCF3A4AE2354EF2CC79A64 /* Import/SheetDismissalLock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EBFA69CBC88130B9639BCB9 /* Import/SheetDismissalLock.swift */; };
+		A328F9636CD59AFC09F0318B /* Import/ImportRoutes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63337288C135C648692583DA /* Import/ImportRoutes.swift */; };
+		F7BB54FF75BFC699C2FDEF76 /* Import/ImportChoicesPath.swift in Sources */ = {isa = PBXBuildFile; fileRef = D081AAC8F8391F4CAE03297B /* Import/ImportChoicesPath.swift */; };
+		A201578E5A5E608A32406B5D /* Import/ImportStartGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81FC91AAA8E46E2B8B85DE79 /* Import/ImportStartGate.swift */; };
+		70004075C3BC018F5F54AACB /* Export/ExportBlockersBox.swift in Sources */ = {isa = PBXBuildFile; fileRef = B49C54ADF9C935077500F30F /* Export/ExportBlockersBox.swift */; };
+		613001AD962BED080A0DDCFA /* Import/ImportConflictCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84ADA600F0EB6765C32F7295 /* Import/ImportConflictCard.swift */; };
+		610C724297E7035FAB548F8C /* Import/ImportChoices.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5FE6243776D625BB18522A3 /* Import/ImportChoices.swift */; };
+		2E2F1AC2426AF5876DF9CAE4 /* Import/ImportChoicesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F90A3418134B454AC932A152 /* Import/ImportChoicesView.swift */; };
+		CADED8FA72A38B66F34968BB /* Import/MigrationScan.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEF969171FCA7AF441FF9B52 /* Import/MigrationScan.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -274,9 +294,29 @@
 		9FEE9D4EC68F7730BD671CBA /* EntryFieldLimitCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntryFieldLimitCoreTests.swift; sourceTree = "<group>"; };
 		9526DAB088D6F79C8E2CD63C /* OverLimitVaultFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverLimitVaultFixture.swift; sourceTree = "<group>"; };
 		C9799A41075E97E52D6B3860 /* ScreenLockNoticeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenLockNoticeTests.swift; sourceTree = "<group>"; };
+		6D8494E2B18C1AE09043D195 /* SheetDismissalLockTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SheetDismissalLockTests.swift; sourceTree = "<group>"; };
+		5E3EB885CE4B598CB6FC91A9 /* ImportStartGateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportStartGateTests.swift; sourceTree = "<group>"; };
+		7BF60A180252593D8B4D9704 /* ImportChoicesPathTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportChoicesPathTests.swift; sourceTree = "<group>"; };
+		7DCC5109A268B467AD12C26E /* ImportChoicesContrastTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportChoicesContrastTests.swift; sourceTree = "<group>"; };
+		C60B28A22B7614459FC620F5 /* ImportSameEntryCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportSameEntryCoreTests.swift; sourceTree = "<group>"; };
+		3E9B670843F2845B5C52983A /* LongNameLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LongNameLayoutTests.swift; sourceTree = "<group>"; };
+		657ED424658D174F7A4561C2 /* MigrationScanTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MigrationScanTests.swift; sourceTree = "<group>"; };
+		B2F5C451ED628655B72ADD8B /* ImportTestFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportTestFixtures.swift; sourceTree = "<group>"; };
+		9A956C3AE44A9642F844E5CE /* ImportChoicesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportChoicesTests.swift; sourceTree = "<group>"; };
+		34347AB87018113129C03D15 /* ImportChoicesCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportChoicesCoreTests.swift; sourceTree = "<group>"; };
+		6232D31BF10FBADF7C1D395F /* ExportBlockersTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportBlockersTests.swift; sourceTree = "<group>"; };
 		43C172D2D7BE90D7CB0398B0 /* AddAccount/PendingEntryDrafts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddAccount/PendingEntryDrafts.swift; sourceTree = "<group>"; };
 		61AA041E52EF760D33EDB727 /* Vault/EntryFieldLimit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Vault/EntryFieldLimit.swift; sourceTree = "<group>"; };
 		E9C899165045066B3F752673 /* Export/ExportCopy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Export/ExportCopy.swift; sourceTree = "<group>"; };
+		4EBFA69CBC88130B9639BCB9 /* Import/SheetDismissalLock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Import/SheetDismissalLock.swift; sourceTree = "<group>"; };
+		63337288C135C648692583DA /* Import/ImportRoutes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Import/ImportRoutes.swift; sourceTree = "<group>"; };
+		D081AAC8F8391F4CAE03297B /* Import/ImportChoicesPath.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Import/ImportChoicesPath.swift; sourceTree = "<group>"; };
+		81FC91AAA8E46E2B8B85DE79 /* Import/ImportStartGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Import/ImportStartGate.swift; sourceTree = "<group>"; };
+		B49C54ADF9C935077500F30F /* Export/ExportBlockersBox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Export/ExportBlockersBox.swift; sourceTree = "<group>"; };
+		84ADA600F0EB6765C32F7295 /* Import/ImportConflictCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Import/ImportConflictCard.swift; sourceTree = "<group>"; };
+		A5FE6243776D625BB18522A3 /* Import/ImportChoices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Import/ImportChoices.swift; sourceTree = "<group>"; };
+		F90A3418134B454AC932A152 /* Import/ImportChoicesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Import/ImportChoicesView.swift; sourceTree = "<group>"; };
+		AEF969171FCA7AF441FF9B52 /* Import/MigrationScan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Import/MigrationScan.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -389,6 +429,17 @@
 				9FEE9D4EC68F7730BD671CBA /* EntryFieldLimitCoreTests.swift */,
 				9526DAB088D6F79C8E2CD63C /* OverLimitVaultFixture.swift */,
 				C9799A41075E97E52D6B3860 /* ScreenLockNoticeTests.swift */,
+				6D8494E2B18C1AE09043D195 /* SheetDismissalLockTests.swift */,
+				5E3EB885CE4B598CB6FC91A9 /* ImportStartGateTests.swift */,
+				7BF60A180252593D8B4D9704 /* ImportChoicesPathTests.swift */,
+				7DCC5109A268B467AD12C26E /* ImportChoicesContrastTests.swift */,
+				C60B28A22B7614459FC620F5 /* ImportSameEntryCoreTests.swift */,
+				3E9B670843F2845B5C52983A /* LongNameLayoutTests.swift */,
+				657ED424658D174F7A4561C2 /* MigrationScanTests.swift */,
+				B2F5C451ED628655B72ADD8B /* ImportTestFixtures.swift */,
+				9A956C3AE44A9642F844E5CE /* ImportChoicesTests.swift */,
+				34347AB87018113129C03D15 /* ImportChoicesCoreTests.swift */,
+				6232D31BF10FBADF7C1D395F /* ExportBlockersTests.swift */,
 			);
 			path = FerrumAuthenticatorTests;
 			sourceTree = "<group>";
@@ -463,6 +514,15 @@
 				43C172D2D7BE90D7CB0398B0 /* AddAccount/PendingEntryDrafts.swift */,
 				61AA041E52EF760D33EDB727 /* Vault/EntryFieldLimit.swift */,
 				E9C899165045066B3F752673 /* Export/ExportCopy.swift */,
+				4EBFA69CBC88130B9639BCB9 /* Import/SheetDismissalLock.swift */,
+				63337288C135C648692583DA /* Import/ImportRoutes.swift */,
+				D081AAC8F8391F4CAE03297B /* Import/ImportChoicesPath.swift */,
+				81FC91AAA8E46E2B8B85DE79 /* Import/ImportStartGate.swift */,
+				B49C54ADF9C935077500F30F /* Export/ExportBlockersBox.swift */,
+				84ADA600F0EB6765C32F7295 /* Import/ImportConflictCard.swift */,
+				A5FE6243776D625BB18522A3 /* Import/ImportChoices.swift */,
+				F90A3418134B454AC932A152 /* Import/ImportChoicesView.swift */,
+				AEF969171FCA7AF441FF9B52 /* Import/MigrationScan.swift */,
 			);
 			path = FerrumAuthenticator;
 			sourceTree = "<group>";
@@ -639,6 +699,15 @@
 				E566DF1A74AAD889A131406E /* AddAccount/PendingEntryDrafts.swift in Sources */,
 				B41FC9B227FC5C2C8E56E044 /* Vault/EntryFieldLimit.swift in Sources */,
 				EC2E9926D02A01D1C8088440 /* Export/ExportCopy.swift in Sources */,
+				C7BCF3A4AE2354EF2CC79A64 /* Import/SheetDismissalLock.swift in Sources */,
+				A328F9636CD59AFC09F0318B /* Import/ImportRoutes.swift in Sources */,
+				F7BB54FF75BFC699C2FDEF76 /* Import/ImportChoicesPath.swift in Sources */,
+				A201578E5A5E608A32406B5D /* Import/ImportStartGate.swift in Sources */,
+				70004075C3BC018F5F54AACB /* Export/ExportBlockersBox.swift in Sources */,
+				613001AD962BED080A0DDCFA /* Import/ImportConflictCard.swift in Sources */,
+				610C724297E7035FAB548F8C /* Import/ImportChoices.swift in Sources */,
+				2E2F1AC2426AF5876DF9CAE4 /* Import/ImportChoicesView.swift in Sources */,
+				CADED8FA72A38B66F34968BB /* Import/MigrationScan.swift in Sources */,
 				122483633F7EE0FD43093931 /* Export/PlainTextExportView.swift in Sources */,
 				C4C03CDC2F516D8C5843957F /* DeepLink/DeepLinkCoordinator.swift in Sources */,
 				2FE7F8CBB82FF3757D6343BE /* EntryDetail/EntryDetailView.swift in Sources */,
@@ -717,6 +786,17 @@
 				B4D0455C23BB95C01E5E4E2E /* EntryFieldLimitCoreTests.swift in Sources */,
 				2B7D83DC37B7168D58EF6313 /* OverLimitVaultFixture.swift in Sources */,
 				524D8D360E94DC652757A9A6 /* ScreenLockNoticeTests.swift in Sources */,
+				0B2C5CFBCE33BDEFFEA544F7 /* SheetDismissalLockTests.swift in Sources */,
+				83506B28D1BE9951A77269A6 /* ImportStartGateTests.swift in Sources */,
+				52456BF98D96A03A988C6F5E /* ImportChoicesPathTests.swift in Sources */,
+				5D4C0633BE5E471CEFA4F627 /* ImportChoicesContrastTests.swift in Sources */,
+				12C1E41BE9523629C944916D /* ImportSameEntryCoreTests.swift in Sources */,
+				E2AB2DE2665059C86D90D165 /* LongNameLayoutTests.swift in Sources */,
+				6F28E1E979A8A691003972CF /* MigrationScanTests.swift in Sources */,
+				19BC850B97636694891181E0 /* ImportTestFixtures.swift in Sources */,
+				EBB13C6EC7C2D552E11EAD86 /* ImportChoicesTests.swift in Sources */,
+				244BA734FA15F23A14BB3715 /* ImportChoicesCoreTests.swift in Sources */,
+				208FBBABD8AFE500754682BB /* ExportBlockersTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

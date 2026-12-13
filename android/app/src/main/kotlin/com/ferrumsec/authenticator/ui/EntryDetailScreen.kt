@@ -49,6 +49,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
@@ -56,6 +57,7 @@ import com.ferrumsec.authenticator.CodeAccessibility
 import com.ferrumsec.authenticator.EntryDetailActions
 import com.ferrumsec.authenticator.FfiErrorMessages
 import com.ferrumsec.authenticator.FieldLimits
+import com.ferrumsec.authenticator.displayName
 import com.ferrumsec.authenticator.HotpGenerateGate
 import com.ferrumsec.authenticator.QrCodeGenerator
 import com.ferrumsec.authenticator.SensitiveActionAuth
@@ -168,13 +170,18 @@ fun EntryDetailScreen(
             // title truly centered on the row regardless of how wide "Edit"/the back icon are,
             // rather than approximating it with matched-width spacers.
             Box(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+                // One line, cut at the end, and kept clear of Back and Edit on either side: a
+                // name may be 255 characters, and it used to wrap under both. The whole of it
+                // is in the DETAILS card below, and a screen reader is given all of it here.
                 Text(
                     text = title,
                     color = FerrumColors.TextPrimary,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().align(Alignment.Center),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().align(Alignment.Center).padding(horizontal = 72.dp),
                 )
                 IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart)) {
                     Icon(
@@ -351,11 +358,14 @@ fun EntryDetailScreen(
                 containerColor = FerrumColors.Surface,
                 title = { Text(text = "Delete this account?", color = FerrumColors.TextPrimary) },
                 text = {
+                    // Scrolls: the name in it may be 255 characters, and a dialog cuts off what
+                    // it cannot fit rather than scrolling it.
                     Text(
                         text = "Deleting $title can lock you out of it permanently if you haven't saved its setup key " +
                             "or a backup elsewhere. This can't be undone.",
                         color = FerrumColors.TextSecondary,
                         fontSize = 13.5.sp,
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
                     )
                 },
                 confirmButton = {
@@ -577,11 +587,7 @@ private fun AdvancedCard(entry: FfiEntry, enabled: Boolean, onShowQr: () -> Unit
             Text(text = "〉", color = FerrumColors.TextTertiary, fontSize = 14.sp)
         }
         HorizontalDivider()
-        val algorithmLabel = when (entry.algorithm) {
-            uniffi.ferrum_ffi.FfiAlgorithm.SHA1 -> "SHA-1"
-            uniffi.ferrum_ffi.FfiAlgorithm.SHA256 -> "SHA-256"
-            uniffi.ferrum_ffi.FfiAlgorithm.SHA512 -> "SHA-512"
-        }
+        val algorithmLabel = entry.algorithm.displayName
         val parameters = if (entry.otpType == FfiOtpType.TOTP) {
             "$algorithmLabel, ${entry.digits} digits, ${entry.periodSecs ?: 30u} s"
         } else {

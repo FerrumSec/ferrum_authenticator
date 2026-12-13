@@ -145,21 +145,7 @@ object FieldLimits {
      * (`CharacterCodingException`, from `FfiConverterString`) before the core is called. Half
      * of an emoji can arrive by paste; it must not reach a Save button.
      */
-    fun isWellFormed(text: String): Boolean {
-        var index = 0
-        while (index < text.length) {
-            val unit = text[index]
-            when {
-                Character.isHighSurrogate(unit) -> {
-                    if (index + 1 >= text.length || !Character.isLowSurrogate(text[index + 1])) return false
-                    index += 2
-                }
-                Character.isLowSurrogate(unit) -> return false
-                else -> index += 1
-            }
-        }
-        return true
-    }
+    fun isWellFormed(text: String): Boolean = UsableText.isWellFormed(text)
 
     private fun countsInSecret(codePoint: Int): Boolean = codePoint != '='.code && !isCoreWhitespace(codePoint)
 

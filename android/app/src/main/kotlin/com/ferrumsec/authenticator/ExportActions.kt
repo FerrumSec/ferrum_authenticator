@@ -2,7 +2,7 @@ package com.ferrumsec.authenticator
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import uniffi.ferrum_ffi.VaultHandle
+import uniffi.ferrum_ffi.VaultHandleInterface
 
 /**
  * FR-LK-5 for export: **every export is authorised by its own authentication**, asked for at the
@@ -28,7 +28,7 @@ object ExportActions {
 
     /** FR-EX-1: the encrypted `.ferrumvault` backup, sealed under [passphrase]. */
     suspend fun sealEncrypted(
-        handle: VaultHandle,
+        handle: VaultHandleInterface,
         passphrase: String,
         authenticate: suspend () -> Boolean,
     ): ByteArray? {
@@ -37,13 +37,13 @@ object ExportActions {
     }
 
     /** FR-EX-3: every account as an `otpauth://` line — every seed, in the clear. */
-    suspend fun plainOtpauthList(handle: VaultHandle, authenticate: suspend () -> Boolean): ByteArray? {
+    suspend fun plainOtpauthList(handle: VaultHandleInterface, authenticate: suspend () -> Boolean): ByteArray? {
         if (!authenticate()) return null
         return withContext(Dispatchers.IO) { handle.exportOtpauthList() }.toByteArray(Charsets.UTF_8)
     }
 
     /** FR-EX-3: the Credential Exchange (CXF 1.0) file — likewise unprotected. */
-    suspend fun plainCxf(handle: VaultHandle, authenticate: suspend () -> Boolean): ByteArray? {
+    suspend fun plainCxf(handle: VaultHandleInterface, authenticate: suspend () -> Boolean): ByteArray? {
         if (!authenticate()) return null
         return withContext(Dispatchers.IO) { handle.exportCxf() }.data
     }

@@ -137,12 +137,17 @@ struct CodeRowView: View {
     /// full-width line now, instead of sharing a column squeezed beside
     /// the avatar and code block — a long issuer/account name used to
     /// truncate with an ellipsis well before it ran out of the row's
-    /// actual width. No line limit at all now that each has the full row
-    /// width to itself, so nothing is ever truncated regardless of
-    /// Dynamic Type size (this also made the old accessibility-size-only
-    /// stacked layout unnecessary — it's unconditional now). Avatar, the
+    /// actual width. (This also made the old accessibility-size-only
+    /// stacked layout unnecessary — it's unconditional now.) Avatar, the
     /// code block, and the trailing controls (ring/copy/chevron) sit
     /// together in the row below this text.
+    ///
+    /// 2026-12-12: each of the two is **one line, truncated at the end**.
+    /// They had no line limit at all, which was fine while a name was a
+    /// few words; an issuer or an account name may now be 255 characters
+    /// (`FORMAT.md` §3a), and one such account made its row a dozen lines
+    /// tall. The whole name is on the Entry detail screen, and VoiceOver
+    /// is given all of it here (`accessibilityText`).
     @ViewBuilder
     private var rowContent: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -161,10 +166,14 @@ struct CodeRowView: View {
             Text(entry.issuer?.isEmpty == false ? entry.issuer! : entry.account)
                 .font(.body.weight(.semibold))
                 .foregroundStyle(FerrumTheme.titleText)
+                .lineLimit(1)
+                .truncationMode(.tail)
             if entry.issuer?.isEmpty == false {
                 Text(entry.account)
                     .font(.footnote)
                     .foregroundStyle(FerrumTheme.secondaryText)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
         }
     }

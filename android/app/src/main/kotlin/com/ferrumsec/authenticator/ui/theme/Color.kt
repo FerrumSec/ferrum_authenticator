@@ -49,6 +49,7 @@ data class FerrumColorsPalette(
     val successBackground: Color,
     val successBorder: Color,
     val trackBackground: Color,
+    val choiceTrack: Color,
 )
 
 /** Dark palette — unchanged from before this pass; every value Quar-sourced (see each field's old home in this file's history). */
@@ -80,6 +81,9 @@ val DarkFerrumColors = FerrumColorsPalette(
     // The unfilled track behind Entry detail's time-left bar — the literal that used to sit
     // inline in EntryDetailScreen. Matches FerrumTheme.swift's `trackBackground` dark value.
     trackBackground = Color(0xFF1D2A21),
+    // The track behind a three-way choice — `s10_c1_track` on the "10 Import choices" artboard
+    // ("Rectangle 294x40 ... fill #141b24"), one step lighter than the card it sits on.
+    choiceTrack = Color(0xFF141B24),
 )
 
 /**
@@ -137,6 +141,11 @@ val LightFerrumColors = FerrumColorsPalette(
     successBorder = Color(0xFF7BC08C),
     // Matches FerrumTheme.swift's `trackBackground` light value exactly (a pale sage).
     trackBackground = Color(0xFFDCE8E0),
+    // No light artboard exists for `s10`. The role is "a recessed strip on a card", which on the
+    // light theme's white cards is what `surfaceVariant` already is; the same value, so the
+    // selected pill (`successBackground`) and the unselected labels (`textSecondary`) sit on a
+    // fill they are already measured against elsewhere.
+    choiceTrack = Color(0xFFEDF0F3),
 )
 
 /**
@@ -187,6 +196,9 @@ object FerrumColors {
 
     /** The unfilled part of an [Accent] progress bar (Entry detail's time-left bar). */
     val TrackBackground: Color @Composable get() = LocalFerrumColors.current.trackBackground
+
+    /** The strip behind the import choices' "This phone | The file | Keep both". */
+    val ChoiceTrack: Color @Composable get() = LocalFerrumColors.current.choiceTrack
 }
 
 /**

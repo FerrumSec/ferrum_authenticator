@@ -155,9 +155,14 @@ struct EntryDetailView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
+                    // One line, truncated: a name can be 255 characters
+                    // long and must not wrap under Back and Edit. All of
+                    // it is in the DETAILS card below, where it may wrap.
                     Text(entry.map(displayTitle) ?? "")
                         .font(.headline)
                         .foregroundStyle(FerrumTheme.titleText)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("Edit") {
@@ -238,9 +243,13 @@ struct EntryDetailView: View {
                     code.map { Text(CodeFormatting.spelledOutAttributed($0.code)) } ?? Text("No code yet")
                 )
 
+            // One line here, under the code; the whole account name is in
+            // the DETAILS card.
             Text(entry.account)
                 .font(.subheadline)
                 .foregroundStyle(FerrumTheme.secondaryText)
+                .lineLimit(1)
+                .truncationMode(.tail)
 
             if entry.otpType == .totp,
                let secondsRemaining = secondsRemaining(code: code, now: now),
@@ -360,6 +369,10 @@ struct EntryDetailView: View {
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(FerrumTheme.cardStroke, lineWidth: 1))
     }
 
+    /// A label and its value. This is where a long issuer or account name
+    /// is shown whole (the title bar and the code card show one line of
+    /// it): the value has no line limit and wraps onto as many lines as it
+    /// needs.
     private func detailRow(label: String, value: String) -> some View {
         HStack {
             Text(label)
@@ -795,9 +808,15 @@ private struct EntryQrSheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 20) {
+                // Two lines at most: this sheet does not scroll, and a
+                // 255-character name would push the QR code off it.
                 Text(title)
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(FerrumTheme.titleText)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+                    .padding(.horizontal, 24)
 
                 if isScreenCaptured {
                     screenRecordingWarning

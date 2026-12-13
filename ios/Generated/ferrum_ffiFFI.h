@@ -263,6 +263,11 @@ uint64_t uniffi_ferrum_ffi_fn_constructor_vaulthandle_new(RustBuffer path, RustB
 RustBuffer uniffi_ferrum_ffi_fn_method_vaulthandle_add_entry(uint64_t ptr, RustBuffer draft, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_CANCEL_IMPORT
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_CANCEL_IMPORT
+void uniffi_ferrum_ffi_fn_method_vaulthandle_cancel_import(uint64_t ptr, uint64_t import_id, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_CURRENT_CODE
 #define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_CURRENT_CODE
 RustBuffer uniffi_ferrum_ffi_fn_method_vaulthandle_current_code(uint64_t ptr, RustBuffer entry_id, RustCallStatus *_Nonnull out_status
@@ -271,6 +276,11 @@ RustBuffer uniffi_ferrum_ffi_fn_method_vaulthandle_current_code(uint64_t ptr, Ru
 #ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_DELETE_ENTRY
 #define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_DELETE_ENTRY
 void uniffi_ferrum_ffi_fn_method_vaulthandle_delete_entry(uint64_t ptr, RustBuffer id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_ENTRIES_BLOCKING_EXPORT
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_ENTRIES_BLOCKING_EXPORT
+RustBuffer uniffi_ferrum_ffi_fn_method_vaulthandle_entries_blocking_export(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_ENTRY_OTPAUTH_URI
@@ -366,6 +376,11 @@ RustBuffer uniffi_ferrum_ffi_fn_method_vaulthandle_next_code(uint64_t ptr, RustB
 #ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_REORDER
 #define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_REORDER
 void uniffi_ferrum_ffi_fn_method_vaulthandle_reorder(uint64_t ptr, RustBuffer ordered_ids, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_RESOLVE_IMPORT
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_RESOLVE_IMPORT
+RustBuffer uniffi_ferrum_ffi_fn_method_vaulthandle_resolve_import(uint64_t ptr, uint64_t import_id, RustBuffer choices, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_FN_METHOD_VAULTHANDLE_SET_FAVORITE
@@ -700,6 +715,12 @@ uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_add_entry(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_CANCEL_IMPORT
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_CANCEL_IMPORT
+uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_cancel_import(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_CURRENT_CODE
 #define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_CURRENT_CODE
 uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_current_code(void
@@ -709,6 +730,12 @@ uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_current_code(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_DELETE_ENTRY
 #define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_DELETE_ENTRY
 uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_delete_entry(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_ENTRIES_BLOCKING_EXPORT
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_ENTRIES_BLOCKING_EXPORT
+uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_entries_blocking_export(void
     
 );
 #endif
@@ -823,6 +850,12 @@ uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_next_code(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_REORDER
 #define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_REORDER
 uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_reorder(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_RESOLVE_IMPORT
+#define UNIFFI_FFIDEF_UNIFFI_FERRUM_FFI_CHECKSUM_METHOD_VAULTHANDLE_RESOLVE_IMPORT
+uint16_t uniffi_ferrum_ffi_checksum_method_vaulthandle_resolve_import(void
     
 );
 #endif

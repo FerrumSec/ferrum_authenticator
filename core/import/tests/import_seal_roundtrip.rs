@@ -5,7 +5,7 @@
 //! `VaultHandle` merges the entries into the vault, seals it, writes the
 //! file — and on the next launch has to *open* that file again. These tests
 //! take each importer's output through that same path
-//! (`vault::merge_entries` -> `vault::seal_vault` -> `vault::open_vault`)
+//! (`vault::prepare_import` -> `vault::seal_vault` -> `vault::open_vault`)
 //! and require that it opens, with every entry exactly as it was imported.
 //!
 //! The `*_colliding_keys.json` fixtures are the regression cases for a bug
@@ -37,7 +37,12 @@ fn save_and_reopen(imported: &[vault::Entry]) -> Vec<vault::Entry> {
     let key = crypto::VaultKey::from_bytes([0x42; crypto::KEY_LEN]);
 
     let empty = vault::VaultContents::new(uuid::Uuid::new_v4());
-    let (merged, report) = vault::merge_entries(&empty, imported, UNIX_TIME);
+    // Nothing in an empty vault for an entry to be a duplicate of, and the
+    // entries of one file are never duplicates of each other: the import
+    // asks nothing, and every entry comes in.
+    let prepared = vault::prepare_import(&empty, imported.to_vec());
+    assert!(prepared.conflicts().is_empty(), "an import into an empty vault has nothing to ask");
+    let (merged, report) = prepared.apply(&empty, &[], UNIX_TIME).expect("an import that asks nothing needs no choices");
     assert_eq!(report.added, imported.len(), "every imported entry is new to an empty vault");
     assert_eq!(merged.entries, imported, "and is merged in exactly as it was imported");
 

@@ -33,6 +33,14 @@
 //
 //  Shared by every test file that drives a real `VaultSession`.
 //
+//  2026-12-12: every import now answers with an outcome — carried out, or
+//  waiting for the user's choices. `FakeVaultHandle` can be told to answer
+//  either (`importAsks`), holds a waiting import the way the core does —
+//  one at a time, ended by anything that changes the vault — and can hold
+//  a resolve "inside the core" like the other slow calls.
+//  `FfiImportOutcome.report()` is for the many tests that import something
+//  no question can arise about.
+//
 
 import Foundation
 import XCTest
@@ -283,10 +291,20 @@ final class FakeVaultHandle: VaultHandleProtocol, @unchecked Sendable {
     private var _holdsSlowCalls = false
     private var _heldCallEnding = HeldCallEnding.stoppedByTheLock
     private var _insideSlowCall = 0
+    private var _importAsks: [FfiImportConflict]?
+    private var _waitingImportId: UInt64?
+    private var _importsStarted: UInt64 = 0
+    private var _resolveFailure: FfiVaultError?
+    private var _resolvedChoices: [[FfiConflictChoice]] = []
+    private var _blockers: [FfiExportBlocker] = []
 
     let label: String
     let entry: FfiEntry
     let importReport = FfiMergeReport(added: 3, updated: 1, skipped: 0)
+    /// What a resolve reports: not the same numbers as `importReport`, so
+    /// that a test can tell which of the two it was handed.
+    let resolveReport = FfiMergeReport(added: 5, updated: 2, skipped: 1)
+    let importForecast = FfiImportForecast(toAdd: 4, toSkip: 0)
     let exportedFile = Data("FAKE-FERRUMVAULT-FILE".utf8)
     static let link = "otpauth://totp/Example:fake?secret=JBSWY3DPEHPK3PXP&issuer=Example"
 
@@ -329,6 +347,43 @@ final class FakeVaultHandle: VaultHandleProtocol, @unchecked Sendable {
     var heldCallEnding: HeldCallEnding {
         get { synchronized { _heldCallEnding } }
         set { synchronized { _heldCallEnding = newValue } }
+    }
+
+    /// When set, every import answers that it needs choices about these
+    /// accounts and leaves an import waiting, instead of importing.
+    var importAsks: [FfiImportConflict]? {
+        get { synchronized { _importAsks } }
+        set { synchronized { _importAsks = newValue } }
+    }
+
+    /// The id of the import that is waiting, if one is.
+    var waitingImportId: UInt64? { synchronized { _waitingImportId } }
+
+    /// When set, a resolve of the waiting import fails with this — and,
+    /// as in the core, uses the import up (except for the wrong number of
+    /// choices, which leaves it waiting).
+    var resolveFailure: FfiVaultError? {
+        get { synchronized { _resolveFailure } }
+        set { synchronized { _resolveFailure = newValue } }
+    }
+
+    /// The choices each resolve that reached the vault was given.
+    var resolvedChoices: [[FfiConflictChoice]] { synchronized { _resolvedChoices } }
+
+    /// What `entriesBlockingExport` answers.
+    var blockers: [FfiExportBlocker] {
+        get { synchronized { _blockers } }
+        set { synchronized { _blockers = newValue } }
+    }
+
+    /// A conflict to ask about: enough of one for a screen to draw.
+    static func conflict(account: String = "asked@example.com") -> FfiImportConflict {
+        let phone = FfiConflictSettings(otpType: .totp, algorithm: .sha1, digits: 6, periodSecs: 30, counter: nil)
+        let file = FfiConflictSettings(otpType: .totp, algorithm: .sha1, digits: 8, periodSecs: 30, counter: nil)
+        return FfiImportConflict(
+            entryId: "entry-asked-about", issuer: "Example", account: account,
+            onPhone: phone, inFile: file, differs: [.digits], fileNote: nil
+        )
     }
 
     /// Whether a slow call is, right now, stopped inside the handle.
@@ -377,6 +432,27 @@ final class FakeVaultHandle: VaultHandleProtocol, @unchecked Sendable {
         return result
     }
 
+    /// A call that changes the vault ends an import that was waiting, as
+    /// in the core.
+    private func change(_ name: String) throws {
+        try begin(name)
+        synchronized { _waitingImportId = nil }
+    }
+
+    /// How every import ends: carried out, or — if a test said so — left
+    /// waiting for choices, in the place of whichever was waiting before.
+    private func importOutcome() -> FfiImportOutcome {
+        synchronized {
+            _waitingImportId = nil
+            guard let conflicts = _importAsks else {
+                return .imported(report: importReport)
+            }
+            _importsStarted += 1
+            _waitingImportId = _importsStarted
+            return .needsChoices(importId: _importsStarted, conflicts: conflicts, rest: importForecast)
+        }
+    }
+
     // MARK: VaultHandleProtocol
 
     func lock() {
@@ -393,7 +469,7 @@ final class FakeVaultHandle: VaultHandleProtocol, @unchecked Sendable {
     }
 
     func addEntry(draft: FfiEntryDraft) throws -> FfiEntry {
-        try begin("addEntry")
+        try change("addEntry")
         return entry
     }
 
@@ -408,12 +484,12 @@ final class FakeVaultHandle: VaultHandleProtocol, @unchecked Sendable {
     }
 
     func generateHotpCode(entryId: String) throws -> FfiCode {
-        try begin("generateHotpCode")
+        try change("generateHotpCode")
         return FfiCode(code: "123456", validUntil: UInt64.max)
     }
 
     func deleteEntry(id: String) throws {
-        try begin("deleteEntry")
+        try change("deleteEntry")
     }
 
     func entryOtpauthUri(id: String) throws -> String {
@@ -445,59 +521,104 @@ final class FakeVaultHandle: VaultHandleProtocol, @unchecked Sendable {
         return true
     }
 
-    func importFerrumvault(bytes: Data, passphrase: String) throws -> FfiMergeReport {
-        try slow("importFerrumvault", importReport)
+    func importFerrumvault(bytes: Data, passphrase: String) throws -> FfiFerrumVaultImportResult {
+        _ = try slow("importFerrumvault", ())
+        return FfiFerrumVaultImportResult(outcome: importOutcome(), total: 4, skipped: [])
     }
 
     func importGoogleMigration(migrationUri: String) throws -> FfiGoogleMigrationImportResult {
         try begin("importGoogleMigration")
         return FfiGoogleMigrationImportResult(
-            report: importReport, total: 4, unsupported: 0, batchSize: nil, batchIndex: nil
+            outcome: importOutcome(), total: 4, unsupported: 0, batchSize: nil, batchIndex: nil
         )
     }
 
     func importPlainOtpauthList(text: String) throws -> FfiPlainListImportResult {
         try begin("importPlainOtpauthList")
-        return FfiPlainListImportResult(report: importReport, badLines: [])
+        return FfiPlainListImportResult(outcome: importOutcome(), badLines: [])
     }
 
     func importEnte(text: String) throws -> FfiPlainListImportResult {
         try begin("importEnte")
-        return FfiPlainListImportResult(report: importReport, badLines: [])
+        return FfiPlainListImportResult(outcome: importOutcome(), badLines: [])
     }
 
     func importAegis(text: String) throws -> FfiThirdPartyImportResult {
         try begin("importAegis")
-        return FfiThirdPartyImportResult(report: importReport, total: 4, skipped: [])
+        return FfiThirdPartyImportResult(outcome: importOutcome(), total: 4, skipped: [])
     }
 
     func importCxf(text: String) throws -> FfiThirdPartyImportResult {
         try begin("importCxf")
-        return FfiThirdPartyImportResult(report: importReport, total: 4, skipped: [])
+        return FfiThirdPartyImportResult(outcome: importOutcome(), total: 4, skipped: [])
     }
 
     func importProton(text: String) throws -> FfiThirdPartyImportResult {
         try begin("importProton")
-        return FfiThirdPartyImportResult(report: importReport, total: 4, skipped: [])
+        return FfiThirdPartyImportResult(outcome: importOutcome(), total: 4, skipped: [])
     }
 
     func importTwofas(text: String) throws -> FfiThirdPartyImportResult {
         try begin("importTwofas")
-        return FfiThirdPartyImportResult(report: importReport, total: 4, skipped: [])
+        return FfiThirdPartyImportResult(outcome: importOutcome(), total: 4, skipped: [])
+    }
+
+    /// As the core's: slow (it saves), refused on a locked handle, and —
+    /// once it reaches the vault — it uses the waiting import up whether
+    /// or not it then succeeds, except when the number of choices is wrong.
+    func resolveImport(importId: UInt64, choices: [FfiConflictChoice]) throws -> FfiMergeReport {
+        _ = try slow("resolveImport", ())
+        return try synchronized {
+            guard _waitingImportId == importId else { throw FfiVaultError.NoImportWaiting }
+            if case .WrongNumberOfChoices? = _resolveFailure {
+                throw _resolveFailure!
+            }
+            _waitingImportId = nil
+            _resolvedChoices.append(choices)
+            if let failure = _resolveFailure { throw failure }
+            return resolveReport
+        }
+    }
+
+    func cancelImport(importId: UInt64) throws {
+        try begin("cancelImport")
+        synchronized {
+            if _waitingImportId == importId { _waitingImportId = nil }
+        }
+    }
+
+    func entriesBlockingExport() throws -> [FfiExportBlocker] {
+        try begin("entriesBlockingExport")
+        return blockers
     }
 
     func reorder(orderedIds: [String]) throws {
-        try begin("reorder")
+        try change("reorder")
     }
 
     func setFavorite(id: String, favorite: Bool) throws -> FfiEntry {
-        try begin("setFavorite")
+        try change("setFavorite")
         return entry
     }
 
     func updateEntry(id: String, issuer: String?, account: String, note: String?) throws -> FfiEntry {
-        try begin("updateEntry")
+        try change("updateEntry")
         return entry
+    }
+}
+
+struct ImportAskedForChoices: Error {}
+
+extension FfiImportOutcome {
+    /// The report of an import that was carried out. For a test that
+    /// imports something no question can arise about: an import that asks
+    /// instead fails it.
+    func report(file: StaticString = #filePath, line: UInt = #line) throws -> FfiMergeReport {
+        guard case .imported(let report) = self else {
+            XCTFail("the import asked for choices instead of being carried out", file: file, line: line)
+            throw ImportAskedForChoices()
+        }
+        return report
     }
 }
 

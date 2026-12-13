@@ -31,27 +31,36 @@
 //  source screens below can pop all the way back to this root in one step
 //  after a finished import, regardless of which one the user picked.
 //
+//  2026-12-12 (the import that asks): every source can now answer "this
+//  file holds accounts you already have — which do you keep?" instead of
+//  importing (`ImportChoices.swift`). This screen owns what the shell
+//  holds while such an import waits (`WaitingImports`, dropped by
+//  `VaultSession.lock()`) and the one destination all six sources push for
+//  it (`ImportChoicesView`). The holder is handed to each source screen
+//  directly: a navigation destination does not inherit environment objects
+//  from the screen that declared it.
+//
+//  Owning the holder is also what bounds how long the core can be left
+//  holding such an import (it is a file's worth of decrypted seeds). The
+//  holder tells the core to drop whatever it lets go of unresolved, and
+//  this screen makes sure it does let go, in the two ways that do not
+//  depend on the choices screen ever having appeared: whenever the path
+//  changes, and whenever what the holder holds changes, every import held
+//  is settled against the path (`settlingImports` — one whose screen has
+//  been covered, or whose route is not in the path, is dropped in the core
+//  there and then; the screens an import is started from do the same,
+//  since a view is only sure to hear of a change while it is the one on
+//  screen); and when this screen itself goes away, the holder goes with it
+//  and drops what is left (`WaitingImports`' `deinit`).
+//
+//  The "Last import finished" card's extra lines are now three different
+//  things, said differently: accounts of a scanned Google code that could
+//  not be imported, lines of a list that could not be read, and entries of
+//  a file that were left out. The last used to borrow the first's wording
+//  ("use an unsupported algorithm"), which was not true of them.
+//
 
 import SwiftUI
-
-/// What the "Last import finished" card (`s7_result`) shows — the shared
-/// `FfiMergeReport` counts every import source produces, plus the two
-/// source-specific callouts (`s7` itself has no room for these, so they're
-/// appended as extra lines, not squeezed into the three-column layout).
-struct ImportOutcome: Equatable {
-    var sourceTitle: String
-    var report: FfiMergeReport
-    var unsupportedCount: UInt32 = 0
-    var badLineCount: Int = 0
-}
-
-private enum ImportRoute: Hashable {
-    case ferrumVault
-    case googleMigration
-    case otherApps
-    case cxf
-    case plainList
-}
 
 struct ImportView: View {
     // Real bug this session's live testing found and root-caused: this used
@@ -71,7 +80,17 @@ struct ImportView: View {
     // the *shared* path to empty would also pop past Import, back to
     // whatever screen was behind it).
     @Binding var path: NavigationPath
+    /// The lock of the sheet this screen is in, when it is in one
+    /// (Settings): handed on to the two screens that have an import out
+    /// for a moment, which hold it meanwhile. `nil` on the code list's own
+    /// stack, where there is no sheet to keep.
+    var sheetLock: SheetDismissalLock?
     @State private var lastOutcome: ImportOutcome?
+    /// The shell's half of an import that is waiting for the user's
+    /// choices. Wiped by `VaultSession.lock()`; `path` only ever holds its
+    /// token (`ImportChoicesRoute`). When this screen goes, it goes, and
+    /// tells the core to drop whatever it still held.
+    @StateObject private var waitingImports = WaitingImports()
 
     var body: some View {
         ScrollView {
@@ -138,27 +157,36 @@ struct ImportView: View {
             .navigationDestination(for: ImportRoute.self) { route in
                 switch route {
                 case .ferrumVault:
-                    FerrumVaultImportView(path: $path) { report in
-                        lastOutcome = ImportOutcome(sourceTitle: "Ferrum vault file", report: report)
+                    FerrumVaultImportView(path: $path, waitingImports: waitingImports, sheetLock: sheetLock) { outcome in
+                        lastOutcome = outcome
                     }
                 case .googleMigration:
-                    GoogleMigrationImportView(path: $path) { outcome in
+                    GoogleMigrationImportView(path: $path, waitingImports: waitingImports) { outcome in
                         lastOutcome = outcome
                     }
                 case .otherApps:
-                    ThirdPartyImportView(path: $path) { outcome in
+                    ThirdPartyImportView(path: $path, waitingImports: waitingImports) { outcome in
                         lastOutcome = outcome
                     }
                 case .cxf:
-                    CxfImportView(path: $path) { outcome in
+                    CxfImportView(path: $path, waitingImports: waitingImports) { outcome in
                         lastOutcome = outcome
                     }
                 case .plainList:
-                    PlainListImportView(path: $path) { outcome in
+                    PlainListImportView(path: $path, waitingImports: waitingImports) { outcome in
                         lastOutcome = outcome
                     }
                 }
             }
+            .navigationDestination(for: ImportChoicesRoute.self) { route in
+                ImportChoicesView(
+                    token: route.token, path: $path, waitingImports: waitingImports, sheetLock: sheetLock
+                )
+            }
+            // Not left to the choices screen: it may never appear (see the
+            // note at the top). Whenever the path changes — and whenever
+            // what the holder holds does.
+            .settlingImports(waitingImports, in: $path)
     }
 }
 
@@ -236,14 +264,8 @@ private struct ImportResultCard: View {
                 statColumn(value: outcome.report.skipped, label: "skipped")
             }
 
-            if let unsupportedCallout = ImportSummaryText.unsupportedCallout(count: outcome.unsupportedCount) {
-                Text(unsupportedCallout)
-                    .font(.footnote)
-                    .foregroundStyle(FerrumTheme.warningText)
-            }
-
-            if let badLinesCallout = ImportSummaryText.badLinesCallout(count: outcome.badLineCount) {
-                Text("\(badLinesCallout) and were skipped.")
+            ForEach(outcome.callouts, id: \.self) { callout in
+                Text(callout)
                     .font(.footnote)
                     .foregroundStyle(FerrumTheme.warningText)
             }
@@ -254,8 +276,11 @@ private struct ImportResultCard: View {
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(FerrumTheme.successBorder, lineWidth: 1))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(
-            "Last import from \(outcome.sourceTitle) finished: "
-                + "\(outcome.report.added) added, \(outcome.report.updated) updated, \(outcome.report.skipped) skipped."
+            // The lines under the numbers are part of what happened: they
+            // are read out too.
+            (["Last import from \(outcome.sourceTitle) finished: "
+                + "\(outcome.report.added) added, \(outcome.report.updated) updated, \(outcome.report.skipped) skipped."]
+                + outcome.callouts).joined(separator: " ")
         )
     }
 

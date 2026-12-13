@@ -62,6 +62,41 @@ class ScannedCodeLedgerInstrumentedTest {
     }
 
     @Test
+    fun aCodeTheUserBackedOutOf_isNotOfferedAgain_doesNotCountAsImported_andHoldsNothingElseUp() {
+        val ledger = ScannedCodeLedger(retryCooldownMillis = 1_500L)
+
+        // The code asked which accounts to keep, and the user backed out of the questions.
+        assertTrue(ledger.tryBegin(codeOne, nowMillis = 0L))
+        ledger.finishDeclined()
+
+        assertEquals("nothing was imported", 0, ledger.importedCount)
+        // The camera is very likely still on it: it is not offered again — not at once, and not
+        // after the wait a failed code gets either. A code the user said no to is not a failure
+        // to retry.
+        for (later in listOf(1L, 1_499L, 1_500L, 60_000L)) {
+            assertFalse("offered again after $later ms", ledger.tryBegin(codeOne, nowMillis = later))
+        }
+        // It took no cooldown with it: the next code can be scanned straight away...
+        assertTrue(ledger.tryBegin(codeTwo, nowMillis = 2L))
+        ledger.finishImported()
+        assertEquals(1, ledger.importedCount)
+        // ...and the declined one is still declined afterwards.
+        assertFalse(ledger.tryBegin(codeOne, nowMillis = 3L))
+    }
+
+    @Test
+    fun decliningWithNothingInFlight_declinesNothing() {
+        val ledger = ScannedCodeLedger()
+
+        ledger.finishDeclined()
+
+        assertTrue(ledger.tryBegin(codeOne, nowMillis = 0L))
+        ledger.finishFailed(nowMillis = 0L)
+        // A failure, unlike a refusal, may be tried again once the cooldown is over.
+        assertTrue(ledger.tryBegin(codeOne, nowMillis = 1_500L))
+    }
+
+    @Test
     fun aFailedImport_canBeRetried_butNotBeforeTheCooldown() {
         val ledger = ScannedCodeLedger(retryCooldownMillis = 1_500L)
 

@@ -33,6 +33,17 @@
 //! see those two methods' doc comments for the shell's re-authentication
 //! and warning responsibility.
 //!
+//! An import does not guess when the file holds something the vault
+//! already has — the same entry, or the same account under another `id` —
+//! with something the vault's has not got: it asks (the owner's decisions
+//! of 2026-12-12; what "has not got" means was chosen while implementing
+//! them — `FORMAT.md` §10). Every
+//! `import_*` method either carries the import out or returns the accounts
+//! to ask about ([`FfiImportOutcome`]), having changed nothing, and
+//! [`VaultHandle`]'s `resolve_import` / `cancel_import` finish it.
+//! `entries_blocking_export` names the accounts that keep a vault from
+//! being exported.
+//!
 //! [`VaultHandle`]'s `lock` is what a shell calls when the app locks: it
 //! wipes the vault key and every seed the handle holds, and every later
 //! call on that handle fails with [`FfiVaultError`]'s `Locked`. What the
@@ -50,7 +61,9 @@ pub use entry::{
     FfiParseError,
 };
 pub use import_export::{
-    passphrase_strength, FfiBadLine, FfiCxfExportResult, FfiGoogleMigrationImportResult,
+    passphrase_strength, FfiBadLine, FfiConflictChoice, FfiConflictField, FfiConflictSettings,
+    FfiCxfExportResult, FfiExportBlockReason, FfiExportBlocker, FfiFerrumVaultImportResult,
+    FfiGoogleMigrationImportResult, FfiImportConflict, FfiImportForecast, FfiImportOutcome,
     FfiImportWarning, FfiMergeReport, FfiPassphraseStrength, FfiPlainListImportResult,
     FfiThirdPartyImportResult,
 };

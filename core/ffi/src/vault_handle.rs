@@ -105,15 +105,88 @@
 //! file, and none can return anything from the vault — whether it started
 //! before the lock or after.
 //!
+//! # An import that has to ask
+//!
+//! An import adds what is new and skips what the vault already has. When
+//! the file holds something the vault already has — the same entry, under
+//! the same `id`, or the same account (secret, issuer and account name)
+//! under another — and the two differ, neither is right without the user,
+//! and the import asks which to keep. It changes an entry of the vault in
+//! no other way: nothing is replaced because it was changed later.
+//!
+//! Whose rule that is, in two parts. **That the import asks** is the
+//! owner's decision of 2026-12-12 — first of an account under another
+//! `id` (three decisions), then of an entry under the same `id` as well
+//! (a fourth, the same day); `FORMAT.md` §10 records them. **When two
+//! entries "differ"** — only when the file's entry offers something the
+//! vault's has not got — **what "use the file's" then changes, and how an
+//! entry found by its `id` is dealt with** were chosen while those
+//! decisions were being implemented, and are the owner's to revise
+//! (`FORMAT.md` §6 rules 1 and 2, and §10 where each choice is listed).
+//!
+//! An import that asks takes two calls:
+//!
+//! 1. the `import_*` call reads the file and decides what it would do
+//!    (`vault::prepare_import`). If there is a question it **changes
+//!    nothing**: it leaves the prepared import in the handle
+//!    ([`WaitingImport`]) and returns the questions;
+//! 2. [`VaultHandle::resolve_import`] takes one answer for each question
+//!    and carries the whole import out in one save — all of it or none of
+//!    it; [`VaultHandle::cancel_import`] drops it.
+//!
+//! An import with no question is carried out by the first call, as every
+//! import was before.
+//!
+//! **A waiting import holds the file's seeds**, so it is kept where the
+//! vault's own are: in the [`VaultState`], behind the handle's mutex, where
+//! [`VaultHandle::lock`] overwrites it in place with everything else. There
+//! is at most one. Its seeds are overwritten where they are, and it is
+//! dropped, when it is resolved — whether the save succeeds, fails, or is
+//! broken off by a panic ([`UsingUpTheWaitingImport`]) — when it is
+//! cancelled, when another import starts, when any call that changes the
+//! vault is made, and when the handle is locked; dropping the handle wipes
+//! it as it wipes the vault.
+//!
+//! **Answers are applied to the import they name, against the vault its
+//! questions were about.** What an import decided is about the vault as it
+//! was when the file was read, so two things have to hold when the answers
+//! arrive. Each has its own guard:
+//!
+//! - *The vault has not changed.* A call that changes the vault reaches
+//!   it through [`unlocked_to_change`], which discards a waiting import
+//!   before it hands the vault out. Reading goes through [`unlocked`],
+//!   which gives a shared reference nothing can be changed through, so a
+//!   method that changes the vault cannot be written against it. (The one
+//!   other way in, [`unlocked_with_its_waiting_import`], is for the two
+//!   calls that end an import. A test drives every exported method there
+//!   is against a waiting import, and a method added later fails it until
+//!   it has been said whether it reads or changes.) **This is the
+//!   guarantee.** `vault::PreparedImport::apply` has a check of its own —
+//!   the number of live entries, the number of tombstones, and the `id`
+//!   at each position the import names — and that is a backstop, not a
+//!   second guarantee: an entry changed where it stands would pass it.
+//! - *The answers name the import that is waiting.* Each waiting import
+//!   has a number of its own, which `resolve_import` must be given.
+//!   Answers that name an import another has since displaced are refused,
+//!   not applied to the other. No number is used twice in one run of the
+//!   app, and each run starts counting at a random point
+//!   ([`NEXT_IMPORT_ID`] says what that does and does not give).
+//!
+//! What the core cannot check is that the choices it is handed were made
+//! looking at those questions: it sees a number and a count. That is the
+//! shell's to get right — it sends the `import_id` that came with the
+//! conflicts it showed, and keeps none across a run of the app.
+//!
 //! # What is wiped, and when
 //!
-//! Besides the vault itself (above), every secret a call receives or makes
-//! is overwritten when the call returns, on success and on every error:
-//! the key bytes the shell passed to [`VaultHandle::new`], a passphrase and
-//! its normalized form, the text of a plain-text import, a link, a seed
-//! decoded to generate one code, an import's accounts before they are
-//! merged. An entry's seed is also wiped when the entry is deleted or
-//! replaced. All of it by type (`crypto::Secret`), not by remembering to.
+//! Besides the vault itself and a waiting import (above), every secret a
+//! call receives or makes is overwritten when the call returns, on success
+//! and on every error: the key bytes the shell passed to
+//! [`VaultHandle::new`], a passphrase and its normalized form, the text of
+//! a plain-text import, a link, a seed decoded to generate one code, an
+//! import's accounts once they are merged (or were not). An entry's seed is
+//! also wiped when the entry is deleted or replaced. All of it by type
+//! (`crypto::Secret`), not by remembering to.
 //!
 //! What cannot be wiped here is whatever is *returned* to the shell — a
 //! code, a link for a QR code, a plain-text export, a draft's secret — and
@@ -131,38 +204,16 @@
 //! therefore an interface change like any other: `core/generate-bindings.sh`
 //! has to be run and both bindings recommitted in the same change.
 //!
-//! **Doc comments being held back for that reason** (the interface was
-//! frozen while both shells were being wired to it, 2026-12-11). Each says
-//! nothing false, but less than is now true; the missing part is in a `//`
-//! comment beside the item, and belongs in its doc comment the next time
-//! the bindings are regenerated:
-//!
-//! - [`VaultHandle::import_ferrumvault`]: an entry of the file that could
-//!   not be an account here — or that carries more than 64 KiB of unknown
-//!   fields — is left out and counted in `skipped`; a time later than the
-//!   import is taken as the time of the import (`FORMAT.md` §6, rules 6
-//!   and 7);
-//! - [`VaultHandle::export_to_passphrase`]: the export is opened again and
-//!   compared with the vault before it is returned, and a vault holding an
-//!   account with more than 64 KiB of unknown fields is not exported;
-//! - [`FfiVaultError::UnsupportedVersion`] is also what a payload `schema`
-//!   other than 1 is reported as (`FORMAT.md` §3);
-//! - `FfiMergeReport::skipped` also counts the entries left out above;
-//! - the length limits of `FORMAT.md` §3a (issuer and account 255
-//!   characters, note 4,096, secret 1,024 as stored — 640 bytes; Unicode
-//!   scalar values) are in no doc comment yet. They are refused by `crate::parse_otpauth` and
-//!   `crate::validate_manual_entry` (`FfiParseError::Malformed`, a fixed
-//!   text), by [`VaultHandle::add_entry`] and [`VaultHandle::update_entry`]
-//!   ([`FfiVaultError::Malformed`], a fixed text; an edit only for a field
-//!   it changes), and by every `import_*` method, which skips the record;
-//!   and [`VaultHandle::export_to_passphrase`] refuses a vault that holds
-//!   an over-limit text from before the limits;
-//! - [`VaultHandle::add_entry`] refuses a draft no code could come from (a
-//!   secret that does not decode, digits outside 6 to 8, a period outside
-//!   15 to 300 seconds) — the check an imported entry passes.
+//! No doc comment is being held back at present. While the interface was
+//! frozen (2026-12-11, with both shells being wired to it) several exported
+//! doc comments said less than was true, with the rest in a `//` note
+//! beside the item; those notes were folded into the doc comments with the
+//! interface change of 2026-12-12. If the interface is frozen again, write
+//! such a note the same way — and list it here.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crypto::{SecretBytes, SecretString};
@@ -171,7 +222,8 @@ use uuid::Uuid;
 use crate::codegen::{compute_code, FfiCode, FfiOtpError};
 use crate::entry::{FfiAlgorithm, FfiEntry, FfiEntryDraft};
 use crate::import_export::{
-    FfiBadLine, FfiCxfExportResult, FfiGoogleMigrationImportResult, FfiImportWarning, FfiMergeReport,
+    FfiBadLine, FfiConflictChoice, FfiCxfExportResult, FfiExportBlocker, FfiFerrumVaultImportResult,
+    FfiGoogleMigrationImportResult, FfiImportConflict, FfiImportOutcome, FfiImportWarning, FfiMergeReport,
     FfiPlainListImportResult, FfiThirdPartyImportResult,
 };
 
@@ -186,6 +238,37 @@ pub const MIN_EXPORT_PASSPHRASE_LEN: usize = 12;
 /// malformed vault-key argument, an unknown entry id) — kept as `ffi`'s own
 /// type rather than exposing `vault::VaultError` directly across the
 /// boundary.
+///
+/// **Nothing in an `FfiVaultError` is taken from an input** — a file, a
+/// link, a pasted text — **or from the vault.** The `String` payloads are
+/// the interface's shape; what is in them:
+///
+/// - `Io`: the operating system's own description of the failure (never a
+///   path, never file contents);
+/// - `Malformed`, `Kdf`, `CodeGeneration`, `MigrationMalformed`,
+///   `MigrationInvalidProtobuf`, `CxfMalformed`, `AegisMalformed`,
+///   `TwoFasMalformed`, `ProtonMalformed`: a reason written in the core —
+///   fixed text with, at most, a line and a column, a position, or a number
+///   no larger than 100,000 ("100000 or more" beyond that). Never a
+///   parser's own message, which can quote a value;
+/// - `UnsupportedFormat`, `UnsupportedCipher`, `MigrationWrongScheme`,
+///   `MigrationInvalidBase64`: **always empty**. They used to hold what the
+///   input had in that place;
+/// - the numbers: `UnsupportedVersion` and `ProtonUnsupportedVersion` are
+///   what the file said, up to 100,000, and that for anything larger.
+///   `InvalidKeyLength` is the length of the key the shell passed.
+///   `PassphraseTooShort` is the shortest length allowed — a constant —
+///   and the length of the passphrase the shell passed, in characters.
+///   `WrongNumberOfChoices` is how many questions the waiting import has
+///   (`expected`: the length of the `conflicts` the import returned, so
+///   nothing the shell was not already given) and how many choices the
+///   shell passed (`got`). Lengths and counts, never contents.
+///
+/// `Malformed` is also what a refusal that is not about a file's shape is
+/// reported as, each with a fixed text: an issuer, account name, note or
+/// secret over its length limit (`add_entry`, `update_entry`), a draft no
+/// code could come from (`add_entry`), an import over a size or count
+/// limit, and a vault that cannot be exported.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum FfiVaultError {
     #[error("I/O error: {0}")]
@@ -194,6 +277,16 @@ pub enum FfiVaultError {
     Malformed(String),
     #[error("unsupported vault format")]
     UnsupportedFormat(String),
+    /// The file was made by a newer version of Ferrum than this one reads.
+    /// This is what **both** of the format's version numbers are reported
+    /// as: the file's `version` and the payload's `schema` (`FORMAT.md`
+    /// §3). They mean the same thing to the person holding the phone. For
+    /// a schema the number is the one the payload gave, or 0 if it gave
+    /// none or something that is not a whole number.
+    ///
+    /// It is never [`FfiVaultError::Tampered`], which for the on-device
+    /// vault is what leads to the offer to erase it: a vault this version
+    /// is too old to read is not a vault that is lost.
     #[error(
         "unsupported vault version or payload schema: {} (this build only reads the current ones)",
         uri::ReportedNumber(u64::from(*.0))
@@ -257,44 +350,29 @@ pub enum FfiVaultError {
     /// one once the user has unlocked the app again.
     #[error("the vault is locked")]
     Locked,
+    /// [`VaultHandle::resolve_import`] was asked to carry out an import
+    /// that is not waiting in this handle: none is, or the one that is has
+    /// another `import_id`. The import it was meant for has been ended —
+    /// by a change to the vault, by another import, by `cancel_import`, or
+    /// by an earlier `resolve_import` (which uses an import up whether or
+    /// not its save succeeds) — or the number never named an import in
+    /// this run of the app. Nothing was changed by this call, and an
+    /// import that *is* waiting is still waiting. To go on, import the
+    /// file again.
+    #[error("no such import is waiting for choices here; import the file again")]
+    NoImportWaiting,
+    /// [`VaultHandle::resolve_import`] was given a different number of
+    /// choices than the import has questions: one is needed for each
+    /// conflict, in their order. Nothing was changed, and the import is
+    /// still waiting.
+    #[error("the import asks about {expected} accounts and was given {got} choices")]
+    WrongNumberOfChoices { expected: u32, got: u32 },
 }
 
-// NOT IN `FfiVaultError`'S DOC COMMENT, which is part of the generated
-// bindings and is left as it was: **nothing in an `FfiVaultError` is taken
-// from an input** — a file, a link, a pasted text. The `String` payloads
-// are the interface's shape and stay. What is in them since 2026-12-11:
-//
-// - `Io`: the operating system's own description of the failure (never a
-//   path, never file contents);
-// - `Malformed`, `Kdf`, `CodeGeneration`, `MigrationMalformed`,
-//   `MigrationInvalidProtobuf`, `CxfMalformed`, `AegisMalformed`,
-//   `TwoFasMalformed`, `ProtonMalformed`: a reason written in the core —
-//   fixed text with, at most, a line and a column, a position, or a number
-//   bounded by `uri::reported_number`. Never a parser's own message:
-//   `serde_json` describes a value of the wrong type by quoting it;
-// - `UnsupportedFormat`, `UnsupportedCipher`, `MigrationWrongScheme`,
-//   `MigrationInvalidBase64`: **always empty**. They used to hold what the
-//   input had in that place, or the decoder's remark about it;
-// - the numbers: `UnsupportedVersion` and `ProtonUnsupportedVersion` are
-//   what the file said, up to `uri::REPORTED_NUMBER_CAP`, and that cap for
-//   anything larger. `InvalidKeyLength` and `PassphraseTooShort` are counts
-//   of what the shell passed in, not contents.
-//
-// ALSO NOT IN THE DOC COMMENT, for the same reason: `UnsupportedVersion` is
-// what **both** of the format's version numbers are reported as — the
-// file's `version` and the payload's `schema` (`FORMAT.md` §3; the owner's
-// decision of 2026-12-11). They mean the same thing to the person holding
-// the phone — "this was made by a newer Ferrum" — and that is what both
-// shells say for this variant. It is never `Tampered`, which on the
-// on-device vault is what leads to the offer to erase it: a vault this
-// version is too old to read is not a vault that is lost. For a schema the
-// number is the one the payload gave, bounded like every reported number,
-// or 0 if it gave none (or something that is not a whole number).
-//
 // The conversions below pass on only what the inner error types can hold,
 // and those are built so that they cannot hold input (`&'static str`
 // payloads in `uri` and `import::GoogleMigrationError`; `import`'s `Reason`
-// for a skipped record).
+// for a skipped record; `uri::REPORTED_NUMBER_CAP` for a number).
 
 impl From<import::GoogleMigrationError> for FfiVaultError {
     fn from(err: import::GoogleMigrationError) -> Self {
@@ -385,6 +463,97 @@ impl From<FfiOtpError> for FfiVaultError {
     }
 }
 
+/// Why a prepared import was not carried out. Two counts — how many
+/// questions the import has, and how many answers came — or nothing at
+/// all: no text of the file or of the vault in either.
+impl From<vault::ImportError> for FfiVaultError {
+    fn from(err: vault::ImportError) -> Self {
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        match err {
+            vault::ImportError::WrongChoiceCount { expected, got } => {
+                FfiVaultError::WrongNumberOfChoices { expected: count(expected), got: count(got) }
+            }
+            // The vault is not the one the import was read against. No call
+            // of this crate can bring that about (see "An import that has
+            // to ask" in this module's documentation); if one ever does,
+            // the import is not carried out, and has to be started again.
+            vault::ImportError::VaultChanged => FfiVaultError::NoImportWaiting,
+        }
+    }
+}
+
+/// An import that has been read and has questions for the user: what a
+/// [`VaultState`] holds between an `import_*` call that returned
+/// [`FfiImportOutcome::NeedsChoices`] and the
+/// [`VaultHandle::resolve_import`] or [`VaultHandle::cancel_import`] that
+/// ends it.
+///
+/// **It holds the file's seeds** — `prepared` owns every entry of the
+/// import. None of them is inline here: an entry's secret is a
+/// `crypto::SecretString`, whose text is in a heap allocation of its own,
+/// so moving this struct copies pointers and never a secret.
+/// [`WaitingImport::wipe`] overwrites them where they are; dropping it
+/// wipes them too.
+struct WaitingImport {
+    /// What the shell must name to resolve or cancel this import.
+    id: u64,
+    /// When the file was read, in Unix seconds: the import is never taken
+    /// to have happened earlier than that, whatever the clock says when it
+    /// is resolved.
+    read_at: i64,
+    /// The file's entries, and what was decided about each.
+    prepared: vault::PreparedImport,
+}
+
+impl WaitingImport {
+    /// Overwrites the seed of every entry of the file, in place.
+    fn wipe(&mut self) {
+        self.prepared.wipe_secrets();
+    }
+}
+
+/// The number the next waiting import gets: one sequence for the whole
+/// process, counting up from a point drawn at random when the process
+/// first needs one ([`first_import_id`]).
+///
+/// What that gives, and what it does not:
+///
+/// - **Within one run of the app, no two imports have the same number** —
+///   whichever handle each waited in. (One sequence, not one for each
+///   handle: a number handed out by a handle that has since been locked
+///   does not name an import waiting in the handle that replaced it.)
+/// - **A number from another run of the app names nothing in this one,
+///   short of a coincidence nobody will see.** Until 2026-12-12 the
+///   sequence began at 1 in every process, so the first import to wait in
+///   each run was number 1: a shell that had kept a list of questions
+///   across the death of its process, and then sent its answers, would
+///   have had them applied to whatever import was first to wait in the new
+///   one, if that had as many questions. Now the two runs count from
+///   unrelated points among 2⁶², and a number kept from one names a
+///   waiting import of the other only if it falls among the numbers that
+///   run has handed out: at most that many chances in 2⁶².
+///
+/// Neither makes the answers right: the core checks which import an answer
+/// names and how many choices it brings, never what the user was looking
+/// at when they chose. A shell sends the number it was given with the
+/// questions it showed, and does not keep one across a run.
+static NEXT_IMPORT_ID: LazyLock<AtomicU64> = LazyLock::new(|| AtomicU64::new(first_import_id()));
+
+/// Where a process's import numbers start: 62 bits from the operating
+/// system's random source, through `crypto` — the bytes of a
+/// `crypto::random_nonce`, which is that source and nothing else. Nothing
+/// is encrypted with them and they are no secret.
+///
+/// Below 2⁶², so that every number a process can hand out is below 2⁶³:
+/// the same number in the signed 64-bit types the shells' languages have
+/// (`Long`, `Int`) as in the unsigned one it crosses the interface in.
+fn first_import_id() -> u64 {
+    let drawn = crypto::random_nonce();
+    let mut eight = [0u8; 8];
+    eight.copy_from_slice(&drawn[..8]);
+    u64::from_le_bytes(eight) >> 2
+}
+
 /// An open vault: what a [`VaultHandle`] holds until it is locked.
 ///
 /// **[`VaultState::wipe`] overwrites its secrets where they are**, and that
@@ -407,10 +576,16 @@ impl From<FfiOtpError> for FfiVaultError {
 /// untouched from open to save — whatever a later version left in the file
 /// that this one does not understand (`vault::Carried`). Every save writes
 /// all of it back; nothing is re-created from the entries alone.
+///
+/// `waiting_import` is an import that has been read and not carried out,
+/// because it has questions for the user ([`WaitingImport`]). It is here —
+/// and not in the handle beside the vault — so that it is wiped by the
+/// same call, at the same moment, as the vault it would have gone into.
 struct VaultState {
     path: PathBuf,
     vault_key: crypto::VaultKey,
     contents: vault::VaultContents,
+    waiting_import: Option<WaitingImport>,
     /// Test builds only: lets a test see that this state has been dropped
     /// (and with it, wiped) without looking at freed memory — the test
     /// keeps a `Weak` to this, which dies with the state.
@@ -419,8 +594,9 @@ struct VaultState {
 }
 
 impl VaultState {
-    /// Overwrites the vault key and every entry's seed **in place**: the
-    /// bytes this state's key and secrets occupy, not those of a copy.
+    /// Overwrites the vault key, every entry's seed, and the seeds of an
+    /// import that is waiting, **in place**: the bytes this state's key and
+    /// secrets occupy, not those of a copy.
     ///
     /// Takes `&mut self` and nothing by value on purpose — there is no move
     /// in here for the compiler to turn into a copy. Afterwards the key is
@@ -431,6 +607,48 @@ impl VaultState {
         use crypto::Zeroize as _;
         self.vault_key.zeroize();
         self.contents.wipe_secrets();
+        if let Some(waiting) = self.waiting_import.as_mut() {
+            waiting.wipe();
+        }
+    }
+
+    /// Ends the import that is waiting for the user's choices, if there is
+    /// one: its seeds are overwritten where they are, and then it is
+    /// dropped. Nothing of it was ever in the vault or in the file, so
+    /// nothing else changes.
+    fn discard_waiting_import(&mut self) {
+        if let Some(waiting) = self.waiting_import.as_mut() {
+            waiting.wipe();
+            #[cfg(test)]
+            tests::import_wiped_and_still_in_the_handle(waiting);
+        }
+        self.waiting_import = None;
+    }
+}
+
+/// Ends the import that is waiting in a [`VaultState`] when it goes out of
+/// scope — **however** the scope is left: by its end, by an early return,
+/// or by a panic unwinding through it. [`VaultHandle::resolve_import`]
+/// does its work under one of these, so that "the import is used up by
+/// this call" does not depend on that work returning.
+///
+/// The ending is [`VaultState::discard_waiting_import`], run on the state
+/// itself: the import's seeds are overwritten where they are, and then it
+/// is dropped. Nothing is taken out of the state to be wiped elsewhere —
+/// this holds a reference to the state, not the import.
+///
+/// (No panic is known in a merge, a seal or a read-back. But a panic in an
+/// exported call does not end the process — UniFFI catches it at the
+/// boundary and the shell gets an error — and the handle's mutex is
+/// recovered from its poisoning ([`VaultHandle::guard`]), so the handle
+/// lives on. Without this, the import would have lived on in it: answered,
+/// not carried out, and still holding the file's seeds until the next
+/// change or lock.)
+struct UsingUpTheWaitingImport<'state>(&'state mut VaultState);
+
+impl Drop for UsingUpTheWaitingImport<'_> {
+    fn drop(&mut self) {
+        self.0.discard_waiting_import();
     }
 }
 
@@ -702,30 +920,107 @@ fn entry_to_uri_draft(e: &vault::Entry) -> uri::EntryDraft {
     }
 }
 
-/// Merges `incoming` — an import's live entries — into `state.contents`,
-/// persists the merged vault, and only then commits it to `state.contents`
-/// — so a write failure (disk full, permissions) never leaves memory ahead
-/// of disk, matching [`persist`]'s own failure handling in
-/// [`VaultHandle::add_entry`].
+/// Carries a prepared import out against `state`'s vault with `choices`,
+/// and seals and writes the result — **without committing it**: the merged
+/// vault is returned for the caller to put in `state.contents`, which it
+/// does only once this has succeeded. So a write failure (disk full,
+/// permissions) never leaves memory ahead of disk, matching [`persist`]'s
+/// own failure handling in [`VaultHandle::add_entry`], and an import is
+/// never partially applied: all of it is in the one file that replaces the
+/// old one, or none of it is anywhere.
 ///
 /// Entries are all an import ever brings in (`FORMAT.md` §6 and §10): an
 /// imported file's tombstones delete nothing here and are not kept, and
 /// its unknown fields above the entries are not this vault's to adopt. An
 /// entry that was deleted here and is in the imported file comes back.
 ///
-/// `state` can only have come out of the handle's mutex, which the caller
-/// is therefore still holding: the merge, the write and the commit are one
-/// step as far as [`VaultHandle::lock`] is concerned. The vault as it was
-/// before the merge — entries an import replaced included — is dropped, and
-/// so wiped, by the assignment.
-fn merge_and_persist(
-    state: &mut VaultState,
-    incoming: &[vault::Entry],
-) -> Result<vault::MergeReport, FfiVaultError> {
-    let (merged, report) = vault::merge_entries(&state.contents, incoming, now_unix());
+/// The time of the import is now — or `read_at`, the time the file was
+/// read, should the clock have been set back since: no entry the import
+/// brought in is then dated later than the import itself.
+fn apply_and_write(
+    state: &VaultState,
+    prepared: &vault::PreparedImport,
+    choices: &[vault::ConflictChoice],
+    read_at: i64,
+) -> Result<(vault::VaultContents, vault::MergeReport), FfiVaultError> {
+    let (merged, report) = prepared.apply(&state.contents, choices, now_unix().max(read_at))?;
     seal_and_write(state, &merged)?;
-    state.contents = merged;
-    Ok(report)
+    Ok((merged, report))
+}
+
+/// What an import shows of one of its questions: the account by its names,
+/// how each side makes its codes, what the file's entry offers, and — if a
+/// note is part of that — the file's note. No secret, and nothing of the
+/// vault's entry but its id and its settings. The names are the file's:
+/// the vault's too where the pair is two entries of one account; where it
+/// is two copies of one entry they can differ — `differs` names a name
+/// the file has that is not the vault's, and a name the file's entry
+/// lacks is blank here whatever the vault's is — and the shell has the
+/// vault's on the entry it lists, which is what a question is to be
+/// titled with. The vault's note
+/// is not copied either: a list of questions is then never larger than
+/// the file that raised them, however long the names and notes in the
+/// vault are.
+///
+/// The file's note is given only where it is on offer — where "use the
+/// file's" would take it. A note that would not be taken is not handed
+/// over to be shown as if it would.
+fn describe(prepared: &vault::PreparedImport, conflict: &vault::ImportConflict) -> FfiImportConflict {
+    let in_the_file = prepared.incoming_of(conflict);
+    let note_is_offered = conflict.differs.contains(&vault::Setting::Note);
+    FfiImportConflict {
+        entry_id: conflict.existing_id.to_string(),
+        issuer: in_the_file.issuer.clone(),
+        account: in_the_file.account.clone(),
+        on_phone: conflict.existing.into(),
+        in_file: conflict.incoming.into(),
+        differs: conflict.differs.iter().copied().map(Into::into).collect(),
+        file_note: in_the_file.note.clone().filter(|_| note_is_offered),
+    }
+}
+
+/// The second half of every import, with the vault in hand: decides what
+/// the import does with each of `incoming` — the file's live entries —
+/// and then either does it or asks.
+///
+/// - **Nothing to ask:** the entries are merged into the vault, the merged
+///   vault is sealed, read back and written, and only then committed to
+///   `state.contents`. The vault as it was before is dropped, and so
+///   wiped, by that assignment.
+/// - **Something to ask:** nothing is merged and nothing is written. The
+///   prepared import, which owns `incoming`, is left in `state` for
+///   [`VaultHandle::resolve_import`] or [`VaultHandle::cancel_import`].
+///
+/// `state` can only have come out of the handle's mutex, which the caller
+/// is therefore still holding: deciding, and then the merge, the write and
+/// the commit, are one step as far as [`VaultHandle::lock`] is concerned.
+fn import_or_ask(
+    state: &mut VaultState,
+    incoming: Vec<vault::Entry>,
+    read_at: i64,
+) -> Result<FfiImportOutcome, FfiVaultError> {
+    // No copy of the file's entries is made to decide: `prepared` owns the
+    // ones it was given, and whichever way this goes they are overwritten
+    // when it is dropped — here, or when the import that waits is ended.
+    let mut prepared = vault::prepare_import(&state.contents, incoming);
+
+    if prepared.conflicts().is_empty() {
+        let applied = apply_and_write(state, &prepared, &[], read_at);
+        // The vault has its own copies of what was merged; the file's are
+        // done with, whether or not the save went through.
+        prepared.wipe_secrets();
+        let (merged, report) = applied?;
+        state.contents = merged;
+        return Ok(FfiImportOutcome::Imported { report: report.into() });
+    }
+
+    let conflicts = prepared.conflicts().iter().map(|conflict| describe(&prepared, conflict)).collect();
+    let rest = prepared.forecast().into();
+    let import_id = NEXT_IMPORT_ID.fetch_add(1, Ordering::Relaxed);
+    // (Whatever import was waiting before has been ended already: the
+    // caller got `state` from `unlocked_to_change`.)
+    state.waiting_import = Some(WaitingImport { id: import_id, read_at, prepared });
+    Ok(FfiImportOutcome::NeedsChoices { import_id, conflicts, rest })
 }
 
 /// A UniFFI object: the shell holds one `Arc<VaultHandle>` per unlocked
@@ -740,11 +1035,42 @@ pub struct VaultHandle {
     inner: Mutex<Option<VaultState>>,
 }
 
-/// The open vault behind a handle's mutex, or [`FfiVaultError::Locked`] if
-/// the handle has been locked. The only way any code in this module gets at
-/// a [`VaultState`]: what it returns borrows the guard, so the vault cannot
-/// be used after the mutex is let go.
-fn unlocked<'guard>(
+// There are three ways to the open vault behind a handle's mutex, and no
+// code in this module gets at a `VaultState` any other way. What each
+// returns borrows the guard, so the vault cannot be used after the mutex is
+// let go; and each fails with `Locked` if the handle has been locked.
+
+/// The open vault, **to read**. A shared reference: nothing of the vault
+/// can be changed through it, so a call that only looks leaves an import
+/// that is waiting for the user's choices exactly as it is.
+fn unlocked<'guard>(guard: &'guard MutexGuard<'_, Option<VaultState>>) -> Result<&'guard VaultState, FfiVaultError> {
+    guard.as_ref().ok_or(FfiVaultError::Locked)
+}
+
+/// The open vault, **to change** — the only way a call that changes the
+/// vault gets at it. It ends whatever import was waiting for the user's
+/// choices before it hands the vault out
+/// ([`VaultState::discard_waiting_import`]): what that import decided was
+/// about the vault as it was, and the answers the user is about to give
+/// were to questions about that vault. A call that takes this and then
+/// changes nothing after all — its arguments were refused, its save failed
+/// — has ended the waiting import all the same; the file is still there to
+/// be imported again.
+fn unlocked_to_change<'guard>(
+    guard: &'guard mut MutexGuard<'_, Option<VaultState>>,
+) -> Result<&'guard mut VaultState, FfiVaultError> {
+    let state = guard.as_mut().ok_or(FfiVaultError::Locked)?;
+    state.discard_waiting_import();
+    Ok(state)
+}
+
+/// The open vault **together with the import that is waiting in it**, for
+/// the two calls whose business that import is:
+/// [`VaultHandle::resolve_import`] and [`VaultHandle::cancel_import`].
+/// Nothing else may use this — a call that changes the vault without
+/// ending the waiting import is what [`unlocked_to_change`] exists to make
+/// impossible.
+fn unlocked_with_its_waiting_import<'guard>(
     guard: &'guard mut MutexGuard<'_, Option<VaultState>>,
 ) -> Result<&'guard mut VaultState, FfiVaultError> {
     guard.as_mut().ok_or(FfiVaultError::Locked)
@@ -761,26 +1087,40 @@ impl VaultHandle {
 
     /// Fails with [`FfiVaultError::Locked`] if the handle is locked now.
     ///
-    /// The first thing an operation does when its slow or untrusted work
-    /// comes *before* it takes the mutex to touch the vault (every import,
-    /// and the export), so that a call on a locked handle does none of that
-    /// work — no parsing, no key derivation. It decides nothing about the
-    /// rest of the call: the handle can be locked a moment later, and the
-    /// operation finds that out when it takes the mutex for real.
+    /// The first thing the export does, whose slow work comes *before* it
+    /// takes the mutex to touch the vault, so that a call on a locked
+    /// handle does none of that work — no key derivation. It decides
+    /// nothing about the rest of the call: the handle can be locked a
+    /// moment later, and the operation finds that out when it takes the
+    /// mutex for real.
     fn ensure_unlocked(&self) -> Result<(), FfiVaultError> {
-        unlocked(&mut self.guard()).map(|_| ())
+        unlocked(&self.guard()).map(|_| ())
+    }
+
+    /// The first thing every import does, before it reads a byte of its
+    /// input: fails with [`FfiVaultError::Locked`] if the handle is locked
+    /// now — so that a call on a locked handle does none of the slow or
+    /// untrusted work, no parsing and no key derivation — and ends
+    /// whatever import was waiting for the user's choices. A new import has
+    /// started; at most one is ever held, and it is never the one before.
+    /// (That holds even if this import then fails to read its file.)
+    fn begin_import(&self) -> Result<(), FfiVaultError> {
+        unlocked_to_change(&mut self.guard()).map(|_| ())
     }
 
     /// The second half of every import: takes the mutex and merges
     /// `incoming` — which the caller read from the imported file without
-    /// holding it — into the vault. If the handle was locked while the
-    /// caller was reading, this is where the import ends: `Locked`, with
-    /// nothing merged and nothing written.
-    fn merge_import(&self, incoming: &[vault::Entry]) -> Result<vault::MergeReport, FfiVaultError> {
+    /// holding it, at `read_at` — into the vault, or leaves it waiting for
+    /// the user's choices ([`import_or_ask`]). If the handle was locked
+    /// while the caller was reading, this is where the import ends:
+    /// `Locked`, with nothing merged, nothing written and nothing left
+    /// waiting — `incoming` is dropped, and its seeds overwritten, as this
+    /// returns.
+    fn merge_import(&self, incoming: Vec<vault::Entry>, read_at: i64) -> Result<FfiImportOutcome, FfiVaultError> {
         checkpoint(Checkpoint::ImportRead);
         let mut guard = self.guard();
-        let state = unlocked(&mut guard)?;
-        merge_and_persist(state, incoming)
+        let state = unlocked_to_change(&mut guard)?;
+        import_or_ask(state, incoming, read_at)
     }
 }
 
@@ -844,6 +1184,7 @@ impl VaultHandle {
                 path: path_buf,
                 vault_key,
                 contents,
+                waiting_import: None,
                 #[cfg(test)]
                 alive: std::sync::Arc::new(()),
             })),
@@ -858,7 +1199,10 @@ impl VaultHandle {
     /// When this returns:
     ///
     /// - the vault key and every entry's secret held by this handle have
-    ///   been overwritten in memory;
+    ///   been overwritten in memory — and so have the secrets of an import
+    ///   that was waiting for the user's choices, which is gone: it is not
+    ///   resolved and cannot be, and the file has to be imported again
+    ///   after unlocking;
     /// - every later call on this handle fails with
     ///   [`FfiVaultError::Locked`], having read nothing and written
     ///   nothing. There is no unlocking it: after the user unlocks the app
@@ -891,11 +1235,12 @@ impl VaultHandle {
         let mut guard = self.guard();
 
         // First: overwrite the key and every seed WHERE THEY ARE, through
-        // the guard. Not `drop(guard.take())`, which is what this was until
-        // 2026-12-11: `take` moves the state out of the handle, the drop
-        // wipes what was moved, and whatever the state held inline stays
-        // behind in the handle — then, the vault key. See "Locking" in this
-        // module's documentation.
+        // the guard — the vault's, and those of an import that is waiting
+        // for the user's choices. Not `drop(guard.take())`, which is what
+        // this was until 2026-12-11: `take` moves the state out of the
+        // handle, the drop wipes what was moved, and whatever the state
+        // held inline stays behind in the handle — then, the vault key. See
+        // "Locking" in this module's documentation.
         if let Some(state) = guard.as_mut() {
             state.wipe();
             #[cfg(test)]
@@ -910,6 +1255,21 @@ impl VaultHandle {
     /// Assigns `id`/`created_at`/`updated_at`, appends `draft` as a new
     /// entry, reseals, and rewrites the file (FR-AC-5: nothing is written
     /// until this is called, i.e. until the user confirms).
+    ///
+    /// A draft is held to what an entry of an imported backup is held to
+    /// (`FORMAT.md` §6 rule 6): a secret that is Base32 and decodes to at
+    /// least one byte, 6 to 8 digits, a TOTP period of 15 to 300 seconds,
+    /// an issuer and an account name of at most 255 characters each and a
+    /// secret of at most 1,024 as it is spelled (640 bytes) — a character
+    /// being one Unicode scalar value. One that is not is refused with
+    /// [`FfiVaultError::Malformed`] and a fixed text, and nothing is
+    /// changed; nothing is ever shortened to fit. A draft that
+    /// [`crate::parse_otpauth`] or [`crate::validate_manual_entry`]
+    /// returned has passed all of it already. So an account that can be
+    /// added here is one this app's own backup brings back.
+    ///
+    /// Adding is not refused for an account the vault already has — that
+    /// is what [`Self::find_duplicate`] is for, and the user may keep both.
     pub fn add_entry(&self, draft: FfiEntryDraft) -> Result<FfiEntry, FfiVaultError> {
         // The draft's secret goes into the wiping type before anything can
         // fail: from here it is either in the vault or overwritten.
@@ -931,16 +1291,9 @@ impl VaultHandle {
             updated_at: now,
             ext: Default::default(),
         };
-        // NOT IN THE DOC COMMENT ABOVE (frozen interface): a draft is held
-        // to what an entry of an imported backup is held to
-        // (`import::ferrumvault`; `FORMAT.md` §6 rule 6) — a secret that
-        // decodes, 6 to 8 digits, a period of 15 to 300 seconds, an issuer
-        // and a name of at most 255 characters — and refused, with that
-        // rule's fixed text, if it is not. Both shells only ever pass a
-        // draft that `parse_otpauth` or `validate_manual_entry` returned,
-        // which has passed all of it already; this is what makes it true
-        // whatever is passed: an account that can be added here is one that
-        // rule takes from this app's own backup. (`entry` is dropped, and
+        // The check an imported entry passes, by the same code
+        // (`import::ferrumvault`), so that what can be added is what a
+        // backup returns whatever draft is passed. (`entry` is dropped, and
         // its secret wiped, on the way out.)
         if let Some(why) = import::ferrumvault::why_not_an_account(&entry) {
             return Err(FfiVaultError::Malformed(why));
@@ -948,7 +1301,7 @@ impl VaultHandle {
         let added = FfiEntry::from(&entry);
 
         let mut guard = self.guard();
-        let state = unlocked(&mut guard)?;
+        let state = unlocked_to_change(&mut guard)?;
 
         // Moved in, not copied: the vault's is the only copy of the secret.
         state.contents.entries.push(entry);
@@ -976,8 +1329,8 @@ impl VaultHandle {
     /// handle has been locked: a locked vault has no list, which is not the
     /// same as an empty one.
     pub fn list_entries(&self) -> Result<Vec<FfiEntry>, FfiVaultError> {
-        let mut guard = self.guard();
-        let state = unlocked(&mut guard)?;
+        let guard = self.guard();
+        let state = unlocked(&guard)?;
         let mut entries: Vec<&vault::Entry> = state
             .contents
             .entries
@@ -1003,6 +1356,15 @@ impl VaultHandle {
     /// through. Changing the secret an entry was created with is not a
     /// supported operation at all (`FORMAT.md`: "never editable after
     /// creation").
+    ///
+    /// An edit cannot make an issuer or an account name longer than 255
+    /// characters, or a note longer than 4,096 (`FORMAT.md` §3a; a
+    /// character is one Unicode scalar value): it is refused with
+    /// [`FfiVaultError::Malformed`] and a fixed text, and nothing is
+    /// changed. A field passed back exactly as it is stored is not
+    /// measured, so an entry that already holds a longer text — from
+    /// before the limits, or from a later version — can still have its
+    /// other fields edited, and that text shortened.
     pub fn update_entry(
         &self,
         id: String,
@@ -1011,7 +1373,7 @@ impl VaultHandle {
         note: Option<String>,
     ) -> Result<FfiEntry, FfiVaultError> {
         let mut guard = self.guard();
-        let state = unlocked(&mut guard)?;
+        let state = unlocked_to_change(&mut guard)?;
         let uuid = Uuid::parse_str(&id).map_err(|_| FfiVaultError::EntryNotFound)?;
         let idx = state
             .contents
@@ -1020,13 +1382,7 @@ impl VaultHandle {
             .position(|e| e.id == uuid)
             .ok_or(FfiVaultError::EntryNotFound)?;
 
-        // NOT IN THE DOC COMMENT ABOVE (frozen interface): an edit cannot
-        // make an issuer or a name longer than 255 characters, or a note
-        // longer than 4,096 (`FORMAT.md` §3a); it is refused with a fixed
-        // text and nothing is changed. A field that is passed back exactly
-        // as it is stored is not looked at: an entry that already has a
-        // longer one (from before the limits, or from a later version) can
-        // still have its other fields edited — and that one shortened.
+        // Only a field the edit changes is measured.
         let stored = &state.contents.entries[idx];
         let made_too_long = [
             (vault::TextField::Issuer, issuer.as_deref(), stored.issuer.as_deref()),
@@ -1058,7 +1414,7 @@ impl VaultHandle {
     /// display order.
     pub fn set_favorite(&self, id: String, favorite: bool) -> Result<FfiEntry, FfiVaultError> {
         let mut guard = self.guard();
-        let state = unlocked(&mut guard)?;
+        let state = unlocked_to_change(&mut guard)?;
         let uuid = Uuid::parse_str(&id).map_err(|_| FfiVaultError::EntryNotFound)?;
         let idx = state
             .contents
@@ -1093,7 +1449,7 @@ impl VaultHandle {
     /// follows.
     pub fn reorder(&self, ordered_ids: Vec<String>) -> Result<(), FfiVaultError> {
         let mut guard = self.guard();
-        let state = unlocked(&mut guard)?;
+        let state = unlocked_to_change(&mut guard)?;
 
         let mut uuids = Vec::with_capacity(ordered_ids.len());
         for id in &ordered_ids {
@@ -1137,7 +1493,7 @@ impl VaultHandle {
     /// file and still in the list.
     pub fn delete_entry(&self, id: String) -> Result<(), FfiVaultError> {
         let mut guard = self.guard();
-        let state = unlocked(&mut guard)?;
+        let state = unlocked_to_change(&mut guard)?;
         let uuid = Uuid::parse_str(&id).map_err(|_| FfiVaultError::EntryNotFound)?;
         let idx = state
             .contents
@@ -1179,8 +1535,8 @@ impl VaultHandle {
     /// re-authentication first — FR-OR-5's "re-authenticated" requirement
     /// is enforced by the shell, before it calls this, not by this crate.
     pub fn entry_otpauth_uri(&self, id: String) -> Result<String, FfiVaultError> {
-        let mut guard = self.guard();
-        let state = unlocked(&mut guard)?;
+        let guard = self.guard();
+        let state = unlocked(&guard)?;
         let uuid = Uuid::parse_str(&id).map_err(|_| FfiVaultError::EntryNotFound)?;
         let entry = state
             .contents
@@ -1199,9 +1555,9 @@ impl VaultHandle {
     /// same account as one already in this vault (FR-AC-6), per
     /// `FORMAT.md` merge rule 2 (same `secret` + `issuer` + `account`).
     ///
-    /// The comparison happens entirely inside Rust (`vault::find_duplicate`,
-    /// the exact comparator `vault::merge_entries` already uses for bulk
-    /// import, not a second one written here); only a match/no-match and
+    /// The comparison happens entirely inside Rust (`vault::find_duplicate`:
+    /// the three fields an import also takes to mean "the same account",
+    /// not a second rule written here); only a match/no-match and
     /// the matched *existing* entry's non-secret fields — [`FfiEntry`] has
     /// no `secret` field at all — ever cross back out. The shell never sees
     /// any existing entry's secret through this call, even on a match.
@@ -1213,8 +1569,8 @@ impl VaultHandle {
         // The core's copy of the draft's secret: wiped when this returns.
         let secret = SecretString::new(draft.secret_base32);
 
-        let mut guard = self.guard();
-        let state = unlocked(&mut guard)?;
+        let guard = self.guard();
+        let state = unlocked(&guard)?;
         Ok(
             vault::find_duplicate(&state.contents.entries, secret.expose(), draft.issuer.as_deref(), &draft.account)
                 .map(FfiEntry::from),
@@ -1225,8 +1581,8 @@ impl VaultHandle {
     /// the system time (`ffi`'s job to read, per `otp`'s "never read the
     /// clock" design — see `codegen` module docs).
     pub fn current_code(&self, entry_id: String) -> Result<FfiCode, FfiVaultError> {
-        let mut guard = self.guard();
-        let state = unlocked(&mut guard)?;
+        let guard = self.guard();
+        let state = unlocked(&guard)?;
         let id = Uuid::parse_str(&entry_id).map_err(|_| FfiVaultError::EntryNotFound)?;
         let entry = state
             .contents
@@ -1264,8 +1620,8 @@ impl VaultHandle {
     /// rather than silently returning a counter-advanced code the shell
     /// never asked to commit.
     pub fn next_code(&self, entry_id: String) -> Result<FfiCode, FfiVaultError> {
-        let mut guard = self.guard();
-        let state = unlocked(&mut guard)?;
+        let guard = self.guard();
+        let state = unlocked(&guard)?;
         let id = Uuid::parse_str(&entry_id).map_err(|_| FfiVaultError::EntryNotFound)?;
         let entry = state
             .contents
@@ -1320,7 +1676,7 @@ impl VaultHandle {
     /// never left ahead of what's actually on disk.
     pub fn generate_hotp_code(&self, entry_id: String) -> Result<FfiCode, FfiVaultError> {
         let mut guard = self.guard();
-        let state = unlocked(&mut guard)?;
+        let state = unlocked_to_change(&mut guard)?;
         let id = Uuid::parse_str(&entry_id).map_err(|_| FfiVaultError::EntryNotFound)?;
         let idx = state
             .contents
@@ -1377,9 +1733,27 @@ impl VaultHandle {
     ///
     /// The file is sealed under a key generated for this one export; the
     /// device's vault key is not in it in any form. It holds the live
-    /// entries (no tombstones). A vault this version's own import would
-    /// refuse — more than 5,000 accounts, or a file over 8 MiB — is not
-    /// exported: [`FfiVaultError::Malformed`] with a fixed text.
+    /// entries (no tombstones).
+    ///
+    /// **A backup this returns is one this version restores in full.**
+    /// Before the bytes are returned they are opened again — the passphrase
+    /// slot unwrapped as the person restoring it will unwrap it — and
+    /// compared with the vault, entry by entry and field by field; an
+    /// export that does not read back is an error, never a file. And a
+    /// vault this version's own import would refuse, or bring back short,
+    /// is not exported at all — [`FfiVaultError::Malformed`] with a fixed
+    /// text, before any key is derived or (for the size) once it is sealed:
+    ///
+    /// - more than 5,000 accounts, or a file over 8 MiB;
+    /// - an account with an issuer or a name longer than 255 characters, a
+    ///   note longer than 4,096 or a secret longer than 1,024 — which only
+    ///   a vault from before those limits, or from a later version, can
+    ///   hold;
+    /// - an account carrying more than 64 KiB of data this version does not
+    ///   recognise — which only a later version can have stored.
+    ///
+    /// [`Self::entries_blocking_export`] says which accounts those last two
+    /// are, and why.
     ///
     /// Slow (one Argon2id derivation, about a second): call it off the main
     /// thread. The vault is not held while the key is derived, so codes
@@ -1401,7 +1775,7 @@ impl VaultHandle {
 
         // Refuse what cannot be exported before spending a second on a key
         // for it.
-        unlocked(&mut self.guard())?.contents.check_exportable()?;
+        unlocked(&self.guard())?.contents.check_exportable()?;
 
         // The slow part, with the mutex let go — holding it across Argon2id
         // (64 MiB, several hundred milliseconds or more) would stall every
@@ -1422,89 +1796,174 @@ impl VaultHandle {
         // was being derived there is no vault here any more: `Locked`, and
         // no file.
         checkpoint(Checkpoint::ExportKeyDerived);
-        let mut guard = self.guard();
-        let state = unlocked(&mut guard)?;
+        let guard = self.guard();
+        let state = unlocked(&guard)?;
 
         // An export takes the live entries and the payload-level fields
         // this version does not understand. It leaves out the tombstones,
         // the device file's slots and its unknown top-level fields — see
-        // `vault::seal_vault_for_export`.
-        //
-        // NOT IN THE DOC COMMENT ABOVE (frozen interface): before the bytes
-        // are returned they are opened again — the passphrase slot
-        // unwrapped as the person restoring it will unwrap it — and
-        // compared with the vault, entry by entry and field by field. An
-        // export that does not read back is `Malformed` with a fixed text,
-        // never a file (`vault::ExportKey::seal`). And a vault in which
-        // some account carries more than 64 KiB of unknown fields — which
-        // only a later version of the app can have written — is refused
-        // the same way, before anything is sealed: this version's own
-        // import would leave that account out, and a backup that does not
-        // restore everything must not be handed over as one.
+        // `vault::seal_vault_for_export`. The read-back, and the refusal of
+        // a vault that would come back short, are `vault::ExportKey::seal`'s.
         let bytes = export_key.seal(&state.contents)?;
         Ok(bytes)
     }
 
+    /// The accounts that keep this vault from being exported as a
+    /// `.ferrumvault` backup, each with every reason it does — so that the
+    /// app can name them, which [`Self::export_to_passphrase`]'s refusal
+    /// (one fixed text for the whole vault) cannot.
+    ///
+    /// An account is listed if its issuer or name is longer than 255
+    /// characters, its note longer than 4,096, its secret longer than 1,024
+    /// (640 bytes), or it carries more than 64 KiB of data this version
+    /// does not recognise: this version's own import would leave such an
+    /// account out, so a backup holding it is not written. No account this
+    /// version adds, edits or imports is one — only a vault from before
+    /// those limits, or last saved by a later version, holds any — so the
+    /// list is empty for almost every vault. A long issuer, name or note is
+    /// put right by an edit that shortens it; an account with a long
+    /// secret, or with too much unrecognised data, has to be removed here
+    /// (or exported by the version that stored that data).
+    ///
+    /// The accounts are in the vault's stored order, which is not the order
+    /// of [`Self::list_entries`]: match them by `entry_id`. No secret is
+    /// returned, and no text.
+    ///
+    /// An empty list does not promise that an export will succeed: a vault
+    /// of more than 5,000 accounts, or one whose backup would be larger
+    /// than 8 MiB, is refused too, and that is no one account's doing.
+    ///
+    /// Reads only: an import waiting for the user's choices is left as it
+    /// is. Fails with [`FfiVaultError::Locked`] — and only with that —
+    /// once the handle has been locked.
+    pub fn entries_blocking_export(&self) -> Result<Vec<FfiExportBlocker>, FfiVaultError> {
+        let guard = self.guard();
+        let state = unlocked(&guard)?;
+        Ok(state
+            .contents
+            .entries_blocking_export()
+            .into_iter()
+            .map(|(id, blocks)| FfiExportBlocker {
+                entry_id: id.to_string(),
+                reasons: blocks.into_iter().map(Into::into).collect(),
+            })
+            .collect())
+    }
+
     /// Imports a `.ferrumvault` export file (FR-IM-1): opens `bytes` with
     /// `passphrase`, then merges the result into this handle's existing
-    /// entries (`vault::merge_entries`, matched by `id` — these entries
-    /// came from another Ferrum vault, so their ids are meaningful and are
-    /// *not* replaced, unlike the third-party importers below).
+    /// entries (`FORMAT.md` §6; matched by `id` — these entries came from
+    /// another Ferrum vault, so their ids are meaningful and are *not*
+    /// replaced, unlike the third-party importers below).
     ///
     /// Only the file's live entries are merged in. An entry that was
-    /// deleted here and is in the file is restored; nothing here is ever
-    /// deleted by an import.
+    /// deleted here and is in the file comes back if the import brings it
+    /// in under its own `id` — not if the phone already has that account
+    /// with nothing to choose (it is skipped), or the answer about it is
+    /// to keep the phone's or to use the file's. Nothing here is ever
+    /// deleted by an import. Two entries of one file are never taken for
+    /// duplicates of each other: a backup of a vault in which the same
+    /// account was kept twice brings back both.
+    ///
+    /// **An entry of the file with the `id` of an entry here** — which
+    /// only a `.ferrumvault` file can have — **is that entry if it has the
+    /// same secret**, and is then set beside it like any other pair
+    /// (below): skipped if it offers nothing the phone's has not got, or
+    /// if the phone has that version of the account elsewhere, and asked
+    /// about otherwise. Which of the two was changed later decides
+    /// nothing, and nothing of the file's copy is taken without an answer
+    /// — not its favourite mark, its place in the list or its dates. With
+    /// another secret it is another entry (`FORMAT.md` §6 rule 1): it
+    /// never touches the one here, and if it comes in, it comes in under
+    /// a new `id`. No import takes a secret out of the vault.
+    ///
+    /// **What the result says** — and the same holds for every `import_*`
+    /// method. Its `outcome` is one of two things:
+    ///
+    /// - [`FfiImportOutcome::Imported`]: the import has been merged, read
+    ///   back and saved, and `report` is what it did;
+    /// - [`FfiImportOutcome::NeedsChoices`]: the file holds entries this
+    ///   vault already has — under the same `id`, or as the same account
+    ///   (secret, issuer and account name) under another — and offers
+    ///   something the vault's entry has not got,
+    ///   and **nothing has been imported or changed**. The import waits in
+    ///   this handle. Show `conflicts`, then call [`Self::resolve_import`]
+    ///   with one choice for each, or [`Self::cancel_import`].
+    ///
+    /// Of such a pair, the app asks only when the file offers something
+    /// the phone does not have. An entry of the file that offers nothing
+    /// is skipped without a question: the same type, algorithm, digits
+    /// and period as the phone's entry, a counter that is not ahead of
+    /// the phone's, no note or the phone's own — and, for a copy of the
+    /// same entry, no issuer or account name or the phone's own. (So a
+    /// file from an app that keeps no notes asks
+    /// nothing about accounts annotated on the phone, and an old export
+    /// does not offer to wind an HOTP counter back.) And a phone entry
+    /// whose version the file itself holds is not what the file's other
+    /// entries of that account are measured against: those are the file's
+    /// other accounts of that name, and come in without a question.
+    ///
+    /// Either way the result also lists what the file held that could not
+    /// be used at all — here, `skipped`: each entry that could not be an
+    /// account in this vault, with its position in the file, its name and
+    /// the reason (no secret a code could come from, digits outside 6 to
+    /// 8, a TOTP period outside 15 to 300 seconds, an issuer, account
+    /// name, note or secret over its length limit, or more than 64 KiB of
+    /// data this version does not recognise). Such an entry is left out
+    /// whole: it replaces nothing, restores nothing, is never asked about,
+    /// and is in none of the outcome's counts. `total` is every live entry
+    /// the file held. A `created_at`/`updated_at` later than the import is
+    /// taken as the time of the import.
     ///
     /// A wrong passphrase (or a corrupted file) fails via
     /// [`vault::open_vault_with_passphrase`]'s own error *before* this
-    /// method touches `self`'s state at all — nothing already in the
-    /// vault is ever mutated by a failed import. So does a file over the
-    /// limits every import is held to (`FORMAT.md` §10): more than 8 MiB or
-    /// more than 5,000 entries is [`FfiVaultError::Malformed`], and a
-    /// passphrase slot asking for Argon2id parameters above 256 MiB, 10
-    /// passes or 16 lanes is [`FfiVaultError::Kdf`], refused before any key
-    /// is derived. Each carries a fixed text. The other `import_*` methods
-    /// apply the same size and count limits to their own formats, reported
-    /// through each format's own `…Malformed` variant.
+    /// method touches the vault at all — nothing already in the vault is
+    /// ever mutated by a failed import. So does a file over the limits
+    /// every import is held to (`FORMAT.md` §10): more than 8 MiB or more
+    /// than 5,000 entries is [`FfiVaultError::Malformed`], and a passphrase
+    /// slot asking for Argon2id parameters above 256 MiB, 10 passes or 16
+    /// lanes is [`FfiVaultError::Kdf`], refused before any key is derived.
+    /// Each carries a fixed text. The other `import_*` methods apply the
+    /// same size and count limits to their own formats, reported through
+    /// each format's own `…Malformed` variant.
+    ///
+    /// **Starting an import ends one that was waiting**, whether or not the
+    /// new one succeeds: at most one waits, and it is never the one before.
     ///
     /// Slow (one Argon2id derivation): call it off the main thread. The
     /// vault is not held while the file is opened; if the handle is locked
     /// meanwhile, the import fails with [`FfiVaultError::Locked`] and
-    /// nothing is merged or written. The same holds for every `import_*`
-    /// method. The core's copy of `passphrase` is overwritten before this
-    /// returns.
-    pub fn import_ferrumvault(&self, bytes: Vec<u8>, passphrase: String) -> Result<FfiMergeReport, FfiVaultError> {
+    /// nothing is merged, written or left waiting. The same holds for every
+    /// `import_*` method. The core's copy of `passphrase` is overwritten
+    /// before this returns.
+    pub fn import_ferrumvault(
+        &self,
+        bytes: Vec<u8>,
+        passphrase: String,
+    ) -> Result<FfiFerrumVaultImportResult, FfiVaultError> {
         // Wiped when this function returns, whichever way.
         let passphrase = SecretString::new(passphrase);
-        self.ensure_unlocked()?;
-
-        // NOT IN THE DOC COMMENT ABOVE (it is part of the frozen interface;
-        // see this module's documentation): what the file holds is checked
-        // before any of it is merged — `import::check_ferrumvault_entries`,
-        // `FORMAT.md` §6 rules 6 and 7. An entry that could not be an
-        // account here (no usable secret, a digit count or period out of
-        // range, no account name, an HOTP entry with no counter), or that
-        // carries more than 64 KiB of fields this version does not know, is
-        // left out — whole: it replaces nothing, restores nothing, and is
-        // counted in the report's `skipped`. The rest of the file is
-        // imported. A `created_at`/`updated_at` later than now is taken as
-        // now.
-        //
-        // The report this method returns has three counts and no rows, so
-        // *which* entries were left out and why — which the check does
-        // work out, as it does for every other format — goes no further
-        // than here until the interface can change.
+        self.begin_import()?;
 
         // Without the mutex: this is the key derivation. What comes back is
-        // the file's accounts, decrypted — dropped, and so wiped, when this
-        // function returns, whether or not they were merged.
+        // the file's accounts, decrypted. From here each of them is either
+        // merged into the vault, left waiting in the handle, or overwritten
+        // as it is dropped.
         let mut incoming = vault::open_vault_with_passphrase(&bytes, passphrase.expose())?;
-        let checked = import::check_ferrumvault_entries(std::mem::take(&mut incoming.entries), now_unix());
 
-        let report = self.merge_import(&checked.entries)?;
-        let mut report = FfiMergeReport::from(report);
-        report.skipped = report.skipped.saturating_add(u32::try_from(checked.skipped.len()).unwrap_or(u32::MAX));
-        Ok(report)
+        // That the file decrypts says its passphrase is known, not that
+        // this app wrote what is in it: every entry is checked before any
+        // is merged (`import::check_ferrumvault_entries`; `FORMAT.md` §6,
+        // rules 6 and 7).
+        let now = now_unix();
+        let checked = import::check_ferrumvault_entries(std::mem::take(&mut incoming.entries), now);
+
+        let outcome = self.merge_import(checked.entries, now)?;
+        Ok(FfiFerrumVaultImportResult {
+            outcome,
+            total: checked.total as u32,
+            skipped: checked.skipped.into_iter().map(FfiImportWarning::from).collect(),
+        })
     }
 
     /// Imports one scanned Google Authenticator migration QR code
@@ -1512,19 +1971,29 @@ impl VaultHandle {
     /// complete, independently-decodable batch; call this once per
     /// scanned code and use the returned `batch_index`/`batch_size` (when
     /// present) to show "n of m" progress across several scans.
+    ///
+    /// The result's `outcome` is as for [`Self::import_ferrumvault`]: the
+    /// batch is imported, or it waits for the user's choices and nothing
+    /// has changed. A batch that waits has to be resolved or cancelled
+    /// before the next code is imported — importing the next one ends it.
+    ///
+    /// `unsupported` is how many of the code's accounts were left out, for
+    /// any reason: a type, algorithm or digit count this app does not
+    /// support, no secret, or a name or secret over its length limit. It is
+    /// not only "an unsupported algorithm".
     pub fn import_google_migration(
         &self,
         migration_uri: String,
     ) -> Result<FfiGoogleMigrationImportResult, FfiVaultError> {
         // The link is every account's seed: wiped when this returns.
         let migration_uri = SecretString::new(migration_uri);
-        self.ensure_unlocked()?;
+        self.begin_import()?;
 
         let now = now_unix();
         let batch = import::parse_migration_uri(migration_uri.expose(), now)?;
-        let report = self.merge_import(&batch.entries)?;
+        let outcome = self.merge_import(batch.entries, now)?;
         Ok(FfiGoogleMigrationImportResult {
-            report: report.into(),
+            outcome,
             total: batch.total as u32,
             unsupported: batch.unsupported as u32,
             batch_size: batch.batch_size,
@@ -1534,8 +2003,14 @@ impl VaultHandle {
 
     /// Imports a plain `otpauth://` list, one URI per line (FR-IM-3). Bad
     /// lines never fail the whole batch — every good line is still
-    /// parsed, merged, and persisted; bad lines come back separately with
-    /// their line number and the specific parse failure.
+    /// parsed and imported; bad lines come back separately with their line
+    /// number and the specific parse failure. A line whose issuer or
+    /// account name is longer than 255 characters, or whose secret is
+    /// longer than 640 bytes, is a bad line: nothing is cut to fit.
+    ///
+    /// The result's `outcome` is as for [`Self::import_ferrumvault`]: the
+    /// good lines are imported, or they wait for the user's choices and
+    /// nothing has changed. `bad_lines` is the same either way.
     ///
     /// The one way the whole list is refused is the import limits: more
     /// than 8 MiB of text, more than 5,000 accounts, or more than 5,000 bad
@@ -1547,13 +2022,13 @@ impl VaultHandle {
     /// passed to every other plain-text `import_*` method.
     pub fn import_plain_otpauth_list(&self, text: String) -> Result<FfiPlainListImportResult, FfiVaultError> {
         let text = SecretString::new(text);
-        self.ensure_unlocked()?;
+        self.begin_import()?;
 
         let now = now_unix();
         let batch = import::parse_plain_otpauth_list(text.expose(), now)?;
-        let report = self.merge_import(&batch.entries)?;
+        let outcome = self.merge_import(batch.entries, now)?;
         Ok(FfiPlainListImportResult {
-            report: report.into(),
+            outcome,
             bad_lines: batch.bad_lines.into_iter().map(FfiBadLine::from).collect(),
         })
     }
@@ -1561,19 +2036,27 @@ impl VaultHandle {
     // ---- S6: CXF/Aegis/2FAS/Ente/Proton import, plaintext export --------
 
     /// Imports a CXF 1.0 JSON export (FR-IM-4). CXF has no HOTP credential
-    /// type — any HOTP-shaped credential is skipped and counted (via
+    /// type — any HOTP-shaped credential is skipped and listed (in
     /// `skipped`), never silently dropped, same as every unsupported
-    /// credential type/algorithm/out-of-range field in this format.
+    /// credential type/algorithm/out-of-range field in this format, and
+    /// every record with a text over its length limit.
+    ///
+    /// The result's `outcome` is as for [`Self::import_ferrumvault`]: the
+    /// usable records are imported, or they wait for the user's choices
+    /// and nothing has changed. `total` and `skipped` are the same either
+    /// way, and a record in `skipped` is in none of the outcome's counts.
+    /// The same holds for [`Self::import_aegis`], [`Self::import_twofas`]
+    /// and [`Self::import_proton`].
     pub fn import_cxf(&self, text: String) -> Result<FfiThirdPartyImportResult, FfiVaultError> {
         // The file's text holds every seed in it: wiped when this returns.
         let text = SecretString::new(text);
-        self.ensure_unlocked()?;
+        self.begin_import()?;
 
         let now = now_unix();
         let batch = import::parse_cxf(text.expose(), now)?;
-        let report = self.merge_import(&batch.entries)?;
+        let outcome = self.merge_import(batch.entries, now)?;
         Ok(FfiThirdPartyImportResult {
-            report: report.into(),
+            outcome,
             total: batch.total as u32,
             skipped: batch.skipped.into_iter().map(FfiImportWarning::from).collect(),
         })
@@ -1584,16 +2067,18 @@ impl VaultHandle {
     /// build deliberately does not implement Aegis's own scrypt+AES-GCM-256
     /// scheme (invariant I4: no second, hastily-added crypto primitive);
     /// the user is expected to re-export from Aegis without encryption.
+    ///
+    /// The result is as for [`Self::import_cxf`].
     pub fn import_aegis(&self, text: String) -> Result<FfiThirdPartyImportResult, FfiVaultError> {
         // The file's text holds every seed in it: wiped when this returns.
         let text = SecretString::new(text);
-        self.ensure_unlocked()?;
+        self.begin_import()?;
 
         let now = now_unix();
         let batch = import::parse_aegis_export(text.expose(), now)?;
-        let report = self.merge_import(&batch.entries)?;
+        let outcome = self.merge_import(batch.entries, now)?;
         Ok(FfiThirdPartyImportResult {
-            report: report.into(),
+            outcome,
             total: batch.total as u32,
             skipped: batch.skipped.into_iter().map(FfiImportWarning::from).collect(),
         })
@@ -1603,16 +2088,18 @@ impl VaultHandle {
     /// (password-protected) 2FAS backup fails with
     /// [`FfiVaultError::TwoFasEncrypted`] for the same reason as
     /// [`Self::import_aegis`] — no second KDF/cipher scheme added here.
+    ///
+    /// The result is as for [`Self::import_cxf`].
     pub fn import_twofas(&self, text: String) -> Result<FfiThirdPartyImportResult, FfiVaultError> {
         // The file's text holds every seed in it: wiped when this returns.
         let text = SecretString::new(text);
-        self.ensure_unlocked()?;
+        self.begin_import()?;
 
         let now = now_unix();
         let batch = import::parse_twofas_export(text.expose(), now)?;
-        let report = self.merge_import(&batch.entries)?;
+        let outcome = self.merge_import(batch.entries, now)?;
         Ok(FfiThirdPartyImportResult {
-            report: report.into(),
+            outcome,
             total: batch.total as u32,
             skipped: batch.skipped.into_iter().map(FfiImportWarning::from).collect(),
         })
@@ -1622,16 +2109,18 @@ impl VaultHandle {
     /// password-protected Proton Authenticator export fails with
     /// [`FfiVaultError::ProtonPasswordProtected`], for the same reason as
     /// [`Self::import_aegis`]/[`Self::import_twofas`].
+    ///
+    /// The result is as for [`Self::import_cxf`].
     pub fn import_proton(&self, text: String) -> Result<FfiThirdPartyImportResult, FfiVaultError> {
         // The file's text holds every seed in it: wiped when this returns.
         let text = SecretString::new(text);
-        self.ensure_unlocked()?;
+        self.begin_import()?;
 
         let now = now_unix();
         let batch = import::parse_proton_export(text.expose(), now)?;
-        let report = self.merge_import(&batch.entries)?;
+        let outcome = self.merge_import(batch.entries, now)?;
         Ok(FfiThirdPartyImportResult {
-            report: report.into(),
+            outcome,
             total: batch.total as u32,
             skipped: batch.skipped.into_iter().map(FfiImportWarning::from).collect(),
         })
@@ -1643,20 +2132,140 @@ impl VaultHandle {
     /// isn't a second parser), exposed under its own name so a shell can
     /// label the Ente Auth import flow without the caller needing to know
     /// the two formats happen to coincide.
+    ///
+    /// The result is as for [`Self::import_plain_otpauth_list`].
     pub fn import_ente(&self, text: String) -> Result<FfiPlainListImportResult, FfiVaultError> {
         // The file's text holds every seed in it: wiped when this returns.
         let text = SecretString::new(text);
-        self.ensure_unlocked()?;
+        self.begin_import()?;
 
         let now = now_unix();
         // The only error an Ente export can have is being over the import
         // limits, as for `import_plain_otpauth_list`.
         let batch = import::parse_ente_export(text.expose(), now)?;
-        let report = self.merge_import(&batch.entries)?;
+        let outcome = self.merge_import(batch.entries, now)?;
         Ok(FfiPlainListImportResult {
-            report: report.into(),
+            outcome,
             bad_lines: batch.bad_lines.into_iter().map(FfiBadLine::from).collect(),
         })
+    }
+
+    /// Carries out the import that is waiting in this handle — the one an
+    /// `import_*` call returned [`FfiImportOutcome::NeedsChoices`] for,
+    /// with that `import_id` — using `choices`: one for each of its
+    /// `conflicts`, in the same order.
+    ///
+    /// Everything the import does happens here, in one save: the entries
+    /// it had no question about are added and skipped as its
+    /// `rest` said, each account that was asked about is dealt with as
+    /// chosen ([`FfiConflictChoice`] — `UseFile` changes on the phone's
+    /// entry exactly what that conflict's `differs` named), the result is
+    /// read back, and the vault file is replaced. All of it, or — if the save fails — none of
+    /// it: the file and the vault in memory are then exactly as they were.
+    /// The report returned is for the whole import.
+    ///
+    /// **The import is used up by this call, whether or not the save
+    /// succeeds** — and also if the call is broken off by a panic, which
+    /// reaches the shell as UniFFI's own internal error and not as an
+    /// [`FfiVaultError`]. Its copy of the file's secrets is overwritten
+    /// before this returns. After a failure, import the file again.
+    ///
+    /// Errors, none of which has changed the vault or its file:
+    ///
+    /// - [`FfiVaultError::Locked`]: the handle is locked. The import is
+    ///   gone, wiped with the rest.
+    /// - [`FfiVaultError::NoImportWaiting`]: no import with this
+    ///   `import_id` is waiting. It was ended by a call that changes the
+    ///   vault (adding, editing, deleting, reordering, marking a favourite,
+    ///   generating an HOTP code), by another import having been started,
+    ///   by [`Self::cancel_import`], or by an earlier call of this method —
+    ///   or the number is not one this run of the app gave out.
+    /// - [`FfiVaultError::WrongNumberOfChoices`]: `choices` is not as long
+    ///   as `conflicts` was. The import is **still waiting**; call again
+    ///   with the right number, or cancel.
+    /// - [`FfiVaultError::Io`] or [`FfiVaultError::Malformed`]: the save
+    ///   failed (the disk, or the read-back of what was sealed). The
+    ///   import is gone.
+    ///
+    /// **What ties the choices to the questions, and what does not.** The
+    /// choices are applied only to the import `import_id` names, and only
+    /// while the vault is as it was when that import's questions were
+    /// made: any change to the vault since has ended it. The core cannot
+    /// check that they are the choices the user made *for those
+    /// questions* — it sees a number and a count — so pass the
+    /// `import_id` that came with the `conflicts` that were shown, and
+    /// never keep one across a run of the app. (No number is used twice
+    /// in one run, and each run starts at a random point: a number kept
+    /// from an earlier run names an import here only by a coincidence of,
+    /// at most, one in 2⁶² for each import this run has asked about. It
+    /// is still not a number to send.)
+    ///
+    /// Reading the vault — the list, a code, an export — does not end a
+    /// waiting import.
+    pub fn resolve_import(
+        &self,
+        import_id: u64,
+        choices: Vec<FfiConflictChoice>,
+    ) -> Result<FfiMergeReport, FfiVaultError> {
+        let mut guard = self.guard();
+        let state = unlocked_with_its_waiting_import(&mut guard)?;
+
+        // Which import, and how many answers it needs — settled before
+        // anything is touched. Answers to another import's questions, or
+        // not one for each question, change nothing at all: whatever is
+        // waiting goes on waiting.
+        let questions = match state.waiting_import.as_ref() {
+            Some(waiting) if waiting.id == import_id => waiting.prepared.conflicts().len(),
+            _ => return Err(FfiVaultError::NoImportWaiting),
+        };
+        if choices.len() != questions {
+            return Err(vault::ImportError::WrongChoiceCount { expected: questions, got: choices.len() }.into());
+        }
+        let choices: Vec<vault::ConflictChoice> = choices.into_iter().map(Into::into).collect();
+
+        // From here on the import is used up, whichever way this goes — the
+        // save succeeds, it fails, or something in it panics: when
+        // `using_up` goes, the import's seeds are overwritten in place and
+        // it is dropped. On success the vault has its own copies of what
+        // was merged; otherwise nothing of the import is kept anywhere, and
+        // the user starts again from the file.
+        let using_up = UsingUpTheWaitingImport(&mut *state);
+
+        // The merge, the read-back and the write — with the import still
+        // where it is, in the state.
+        let outcome = match using_up.0.waiting_import.as_ref() {
+            Some(waiting) => apply_and_write(using_up.0, &waiting.prepared, &choices, waiting.read_at),
+            None => Err(FfiVaultError::NoImportWaiting),
+        };
+        drop(using_up);
+
+        // Only now, and only if the file was replaced, is the vault in
+        // memory replaced too. (The vault as it was — entries an answer
+        // edited included — is dropped, and so wiped, by the assignment.)
+        let (merged, report) = outcome?;
+        state.contents = merged;
+        Ok(report.into())
+    }
+
+    /// Drops the import that is waiting in this handle under `import_id`,
+    /// without importing anything: the vault and its file are as they were
+    /// before the `import_*` call, and the import's copy of the file's
+    /// secrets is overwritten before this returns.
+    ///
+    /// Does nothing — and is not an error — if no import with that
+    /// `import_id` is waiting: it has been ended already, which is all a
+    /// cancel asks for. An import waiting under another `import_id` is
+    /// left alone.
+    ///
+    /// Fails only with [`FfiVaultError::Locked`], on a handle that has been
+    /// locked (the import was wiped by the lock).
+    pub fn cancel_import(&self, import_id: u64) -> Result<(), FfiVaultError> {
+        let mut guard = self.guard();
+        let state = unlocked_with_its_waiting_import(&mut guard)?;
+        if state.waiting_import.as_ref().is_some_and(|waiting| waiting.id == import_id) {
+            state.discard_waiting_import();
+        }
+        Ok(())
     }
 
     /// Exports this handle's current in-memory entries as a plaintext
@@ -1678,8 +2287,8 @@ impl VaultHandle {
     /// handle has been locked. The text returned is the shell's from then
     /// on: the core keeps no copy, and cannot clear the shell's.
     pub fn export_otpauth_list(&self) -> Result<String, FfiVaultError> {
-        let mut guard = self.guard();
-        let state = unlocked(&mut guard)?;
+        let guard = self.guard();
+        let state = unlocked(&guard)?;
 
         // Each line is a seed; each is wiped when `lines` is dropped.
         let lines: Vec<SecretString> =
@@ -1711,8 +2320,8 @@ impl VaultHandle {
     /// Fails with [`FfiVaultError::Locked`] — and only with that — once the
     /// handle has been locked.
     pub fn export_cxf(&self) -> Result<FfiCxfExportResult, FfiVaultError> {
-        let mut guard = self.guard();
-        let state = unlocked(&mut guard)?;
+        let guard = self.guard();
+        let state = unlocked(&guard)?;
         let now = now_unix();
         let export = import::write_cxf(&state.contents.entries, "Ferrum Authenticator", now.max(0) as u64);
         Ok(FfiCxfExportResult {
@@ -1732,13 +2341,22 @@ impl VaultHandle {
     /// itself. A delete counts too — it also means the last export is
     /// stale.
     ///
+    /// **An account an import adds from a `.ferrumvault` file does not
+    /// count unless its own `updated_at` is later**: it keeps the file's
+    /// dates, also when it comes in under a new `id`. (An account from
+    /// another app's file is dated at its import, and one restored over
+    /// its deletion, or edited by an answer, is dated then: those count.)
+    /// Whether the reminder should speak after such an import is open
+    /// (`docs/FIXPLAN.md`, 2026-12-12).
+    ///
     /// Fails with [`FfiVaultError::Locked`] — and only with that — once the
     /// handle has been locked: a locked handle cannot say.
     pub fn has_changed_since(&self, unix_time: i64) -> Result<bool, FfiVaultError> {
-        let mut guard = self.guard();
-        let state = unlocked(&mut guard)?;
-        // A change is an entry touched since then — added, edited, restored
-        // by an import — or one deleted since then.
+        let guard = self.guard();
+        let state = unlocked(&guard)?;
+        // A change is an entry dated since then — added here, edited,
+        // restored or edited by an import — or one deleted since then. Not
+        // an entry an import added with older dates of its own.
         Ok(state.contents.entries.iter().any(|e| e.updated_at > unix_time)
             || state.contents.tombstones.iter().any(|t| t.deleted_at > unix_time))
     }
@@ -1748,10 +2366,54 @@ impl VaultHandle {
 mod tests {
     use super::*;
     use crate::entry::{FfiAlgorithm, FfiOtpType};
+    use crate::import_export::{FfiConflictField, FfiConflictSettings, FfiExportBlockReason, FfiImportForecast};
 
     /// The markers of deleted entries an unlocked handle holds.
     fn tombstones_of(handle: &VaultHandle) -> Vec<vault::Tombstone> {
-        unlocked(&mut handle.guard()).unwrap().contents.tombstones.clone()
+        unlocked(&handle.guard()).unwrap().contents.tombstones.clone()
+    }
+
+    /// What an import did, for the tests of imports that have nothing to
+    /// ask: the report of an import that was carried out by the call that
+    /// started it. An import that is waiting for choices instead has no
+    /// report, and the test that asked for one fails.
+    trait CarriedOut {
+        fn report(&self) -> FfiMergeReport;
+    }
+
+    impl CarriedOut for FfiImportOutcome {
+        fn report(&self) -> FfiMergeReport {
+            match self {
+                FfiImportOutcome::Imported { report } => *report,
+                FfiImportOutcome::NeedsChoices { .. } => {
+                    panic!("the import was expected to ask nothing, and is waiting for choices: {self:?}")
+                }
+            }
+        }
+    }
+
+    impl CarriedOut for FfiFerrumVaultImportResult {
+        fn report(&self) -> FfiMergeReport {
+            self.outcome.report()
+        }
+    }
+
+    impl CarriedOut for FfiGoogleMigrationImportResult {
+        fn report(&self) -> FfiMergeReport {
+            self.outcome.report()
+        }
+    }
+
+    impl CarriedOut for FfiPlainListImportResult {
+        fn report(&self) -> FfiMergeReport {
+            self.outcome.report()
+        }
+    }
+
+    impl CarriedOut for FfiThirdPartyImportResult {
+        fn report(&self) -> FfiMergeReport {
+            self.outcome.report()
+        }
     }
 
     fn unique_temp_path(name: &str) -> PathBuf {
@@ -2182,7 +2844,7 @@ mod tests {
         let report = target
             .import_ferrumvault(exported_bytes, "correct horse battery staple".to_string())
             .unwrap();
-        assert_eq!(report, FfiMergeReport { added: 1, updated: 0, skipped: 0 });
+        assert_eq!(report.report(), FfiMergeReport { added: 1, updated: 0, skipped: 0 });
 
         let listed = target.list_entries().unwrap();
         assert_eq!(listed.len(), 1);
@@ -2251,16 +2913,16 @@ mod tests {
         let first_report = target
             .import_ferrumvault(exported_bytes.clone(), "correct horse battery staple".to_string())
             .unwrap();
-        assert_eq!(first_report, FfiMergeReport { added: 1, updated: 0, skipped: 0 });
+        assert_eq!(first_report.report(), FfiMergeReport { added: 1, updated: 0, skipped: 0 });
         assert_eq!(target.list_entries().unwrap().len(), 1);
 
         // Importing the exact same export file again must not duplicate
-        // the entry: same id, same updated_at -> "not newer" -> skipped
-        // (FORMAT.md merge rule 1).
+        // the entry: the same id and secret, with nothing the vault's
+        // copy has not got -> skipped (FORMAT.md merge rule 1).
         let second_report = target
             .import_ferrumvault(exported_bytes, "correct horse battery staple".to_string())
             .unwrap();
-        assert_eq!(second_report, FfiMergeReport { added: 0, updated: 0, skipped: 1 });
+        assert_eq!(second_report.report(), FfiMergeReport { added: 0, updated: 0, skipped: 1 });
         assert_eq!(target.list_entries().unwrap().len(), 1, "must not duplicate on reimport");
 
         let _ = std::fs::remove_file(&export_path);
@@ -2287,7 +2949,7 @@ mod tests {
         let result = handle.import_google_migration(migration_uri).unwrap();
         assert_eq!(result.total, 4);
         assert_eq!(result.unsupported, 1, "the MD5 account must be skipped, not crashed on");
-        assert_eq!(result.report, FfiMergeReport { added: 3, updated: 0, skipped: 0 });
+        assert_eq!(result.report(), FfiMergeReport { added: 3, updated: 0, skipped: 0 });
         assert_eq!(result.batch_size, Some(1));
         assert_eq!(result.batch_index, Some(0));
 
@@ -2324,7 +2986,7 @@ mod tests {
         let text = std::fs::read_to_string(PLAIN_LIST_FIXTURE).unwrap();
         let result = handle.import_plain_otpauth_list(text).unwrap();
 
-        assert_eq!(result.report, FfiMergeReport { added: 3, updated: 0, skipped: 0 });
+        assert_eq!(result.report(), FfiMergeReport { added: 3, updated: 0, skipped: 0 });
         assert_eq!(result.bad_lines.len(), 3);
         for bad in &result.bad_lines {
             assert!(!bad.reason.is_empty());
@@ -2370,7 +3032,7 @@ mod tests {
         let result = handle.import_cxf(text).unwrap();
 
         assert_eq!(result.total, 3);
-        assert_eq!(result.report, FfiMergeReport { added: 2, updated: 0, skipped: 0 });
+        assert_eq!(result.report(), FfiMergeReport { added: 2, updated: 0, skipped: 0 });
         assert_eq!(result.skipped.len(), 1);
         assert!(result.skipped[0].reason.to_lowercase().contains("hotp"));
 
@@ -2402,7 +3064,7 @@ mod tests {
         let result = handle.import_aegis(text).unwrap();
 
         assert_eq!(result.total, 4);
-        assert_eq!(result.report, FfiMergeReport { added: 2, updated: 0, skipped: 0 });
+        assert_eq!(result.report(), FfiMergeReport { added: 2, updated: 0, skipped: 0 });
         assert_eq!(result.skipped.len(), 2);
 
         let listed = handle.list_entries().unwrap();
@@ -2440,7 +3102,7 @@ mod tests {
         let result = handle.import_twofas(text).unwrap();
 
         assert_eq!(result.total, 4);
-        assert_eq!(result.report, FfiMergeReport { added: 2, updated: 0, skipped: 0 });
+        assert_eq!(result.report(), FfiMergeReport { added: 2, updated: 0, skipped: 0 });
         assert_eq!(result.skipped.len(), 2);
 
         let _ = std::fs::remove_file(&path);
@@ -2472,7 +3134,7 @@ mod tests {
         let result = handle.import_proton(text).unwrap();
 
         assert_eq!(result.total, 3);
-        assert_eq!(result.report, FfiMergeReport { added: 2, updated: 0, skipped: 0 });
+        assert_eq!(result.report(), FfiMergeReport { added: 2, updated: 0, skipped: 0 });
         assert_eq!(result.skipped.len(), 1);
         assert!(result.skipped[0].reason.to_lowercase().contains("steam"));
 
@@ -2499,7 +3161,7 @@ mod tests {
         let text = std::fs::read_to_string(ENTE_FIXTURE).unwrap();
         let result = handle.import_ente(text).unwrap();
 
-        assert_eq!(result.report, FfiMergeReport { added: 2, updated: 0, skipped: 0 });
+        assert_eq!(result.report(), FfiMergeReport { added: 2, updated: 0, skipped: 0 });
         assert_eq!(result.bad_lines.len(), 1);
         assert!(result.bad_lines[0].reason.to_lowercase().contains("counter"));
 
@@ -2526,7 +3188,7 @@ mod tests {
 
         let target = VaultHandle::new(target_path.to_string_lossy().to_string(), vec![0x1au8; 32]).unwrap();
         let result = target.import_plain_otpauth_list(text).unwrap();
-        assert_eq!(result.report, FfiMergeReport { added: 2, updated: 0, skipped: 0 });
+        assert_eq!(result.report(), FfiMergeReport { added: 2, updated: 0, skipped: 0 });
         assert!(result.bad_lines.is_empty());
 
         let listed = target.list_entries().unwrap();
@@ -2568,7 +3230,7 @@ mod tests {
         let target = VaultHandle::new(target_path.to_string_lossy().to_string(), vec![0x1du8; 32]).unwrap();
         let text = String::from_utf8(export.data).unwrap();
         let result = target.import_cxf(text).unwrap();
-        assert_eq!(result.report, FfiMergeReport { added: 1, updated: 0, skipped: 0 });
+        assert_eq!(result.report(), FfiMergeReport { added: 1, updated: 0, skipped: 0 });
 
         let listed = target.list_entries().unwrap();
         assert_eq!(listed.len(), 1);
@@ -2971,7 +3633,7 @@ mod tests {
             let handle = open_handle(&path, &key);
             let text = std::fs::read_to_string(fixture_path).unwrap();
             let result = import(&handle, text).expect("the import itself must succeed");
-            assert_eq!(result.report, FfiMergeReport { added: 2, updated: 0, skipped: 0 });
+            assert_eq!(result.report(), FfiMergeReport { added: 2, updated: 0, skipped: 0 });
             assert!(result.skipped.is_empty());
             handle.list_entries().unwrap()
             // `handle` is dropped here: the session ends.
@@ -3631,7 +4293,7 @@ mod tests {
             // name came back as a second account ("added: 1").
             let result = handle.import_plain_otpauth_list(exported).unwrap();
             assert_eq!(
-                result.report,
+                result.report(),
                 FfiMergeReport { added: 0, updated: 0, skipped: 1 },
                 "issuer {issuer:?}, account {account:?}"
             );
@@ -3675,7 +4337,7 @@ mod tests {
 
         // Into the vault it came from: every line is an account it has.
         let again = handle.import_plain_otpauth_list(exported.clone()).unwrap();
-        assert_eq!(again.report, FfiMergeReport { added: 0, updated: 0, skipped: total });
+        assert_eq!(again.report(), FfiMergeReport { added: 0, updated: 0, skipped: total });
         assert!(again.bad_lines.is_empty());
         assert_eq!(handle.list_entries().unwrap(), stored);
 
@@ -3685,7 +4347,7 @@ mod tests {
         let fresh_path = unique_temp_path("otpauth-roundtrip-all-fresh");
         let fresh = open_handle(&fresh_path, &[0x72u8; 32]);
         let first = fresh.import_plain_otpauth_list(exported.clone()).unwrap();
-        assert_eq!(first.report, FfiMergeReport { added: total, updated: 0, skipped: 0 });
+        assert_eq!(first.report(), FfiMergeReport { added: total, updated: 0, skipped: 0 });
         assert!(first.bad_lines.is_empty());
 
         let what_matters = |e: &FfiEntry| {
@@ -3710,7 +4372,7 @@ mod tests {
                     otpauth://totp/Example:bob?secret=JBSWY3DPEHPK3PXP";
         let result = handle.import_plain_otpauth_list(text.to_string()).unwrap();
 
-        assert_eq!(result.report, FfiMergeReport { added: 1, updated: 0, skipped: 0 });
+        assert_eq!(result.report(), FfiMergeReport { added: 1, updated: 0, skipped: 0 });
         assert_eq!(result.bad_lines.len(), 1);
         assert_eq!(result.bad_lines[0].line_number, 1);
         assert_eq!(
@@ -3834,7 +4496,7 @@ mod tests {
         assert_eq!(text.len(), MIB_8);
 
         let result = vault.handle.import_plain_otpauth_list(text).unwrap();
-        assert_eq!(result.report, FfiMergeReport { added: 2, updated: 0, skipped: 0 });
+        assert_eq!(result.report(), FfiMergeReport { added: 2, updated: 0, skipped: 0 });
         assert!(result.bad_lines.is_empty());
         assert_eq!(vault.handle.list_entries().unwrap().len(), 3);
     }
@@ -3865,7 +4527,7 @@ mod tests {
         // Exactly at the limit: all of them, on top of the one already
         // there.
         let result = handle.import_plain_otpauth_list(plain_list_of(5_000)).unwrap();
-        assert_eq!(result.report, FfiMergeReport { added: 5_000, updated: 0, skipped: 0 });
+        assert_eq!(result.report(), FfiMergeReport { added: 5_000, updated: 0, skipped: 0 });
         assert_eq!(handle.list_entries().unwrap().len(), 5_001);
         // And what was saved reopens with all of them.
         assert_eq!(open_handle(&vault.path, &[0x74u8; 32]).list_entries().unwrap().len(), 5_001);
@@ -3883,7 +4545,7 @@ mod tests {
         vault.assert_untouched("5,001 bad lines");
 
         let result = vault.handle.import_plain_otpauth_list(lines(5_000)).unwrap();
-        assert_eq!(result.report, FfiMergeReport { added: 0, updated: 0, skipped: 0 });
+        assert_eq!(result.report(), FfiMergeReport { added: 0, updated: 0, skipped: 0 });
         assert_eq!(result.bad_lines.len(), 5_000);
     }
 
@@ -4031,7 +4693,7 @@ mod tests {
         let target_path = unique_temp_path("limit-export-count-target");
         let target = open_handle(&target_path, &[0x79u8; 32]);
         let report = target.import_ferrumvault(export, EXPORT_PASSPHRASE.to_string()).unwrap();
-        assert_eq!(report, FfiMergeReport { added: 5_000, updated: 0, skipped: 0 });
+        assert_eq!(report.report(), FfiMergeReport { added: 5_000, updated: 0, skipped: 0 });
 
         let _ = std::fs::remove_file(&source_path);
         let _ = std::fs::remove_file(&target_path);
@@ -4397,7 +5059,7 @@ mod tests {
         );
 
         let report = handle.import_ferrumvault(their_backup, EXPORT_PASSPHRASE.to_string()).unwrap();
-        assert_eq!(report, FfiMergeReport { added: 1, updated: 0, skipped: 0 });
+        assert_eq!(report.report(), FfiMergeReport { added: 1, updated: 0, skipped: 0 });
 
         // This vault's own fields: exactly as they were.
         assert_the_later_versions_fields_are_all_still_in_the_file(&path, id, "import_ferrumvault");
@@ -4500,8 +5162,8 @@ mod tests {
 
         // In memory: one live entry, one marker; no secret to be found.
         {
-            let mut guard = handle.guard();
-            let state = unlocked(&mut guard).unwrap();
+            let guard = handle.guard();
+            let state = unlocked(&guard).unwrap();
             assert_eq!(state.contents.entries.len(), 1);
             assert_eq!(state.contents.entries[0].id.to_string(), kept.id);
             assert_eq!(state.contents.tombstones.len(), 1);
@@ -4570,8 +5232,8 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), file_before);
         assert_eq!(handle.list_entries().unwrap(), listed_before);
         {
-            let mut guard = handle.guard();
-            let state = unlocked(&mut guard).unwrap();
+            let guard = handle.guard();
+            let state = unlocked(&guard).unwrap();
             assert!(state.contents.tombstones.is_empty(), "no marker for a delete that did not happen");
             let order: Vec<String> = state.contents.entries.iter().map(|e| e.id.to_string()).collect();
             assert_eq!(order, vec![first.id, second.id.clone(), third.id], "and it is back in its own place");
@@ -4637,7 +5299,7 @@ mod tests {
         // In memory there is already nothing of it but the marker. (The
         // marker is from 2023, past its 90 days, so opening purged it; what
         // matters here is that no entry holds the secret.)
-        assert!(unlocked(&mut handle.guard()).unwrap().contents.entries.iter().all(|e| e.secret != DELETED_SECRET));
+        assert!(unlocked(&handle.guard()).unwrap().contents.entries.iter().all(|e| e.secret != DELETED_SECRET));
 
         // The first save of any kind.
         let alice = listed.iter().find(|e| e.account == "alice@example.com").unwrap();
@@ -4666,7 +5328,7 @@ mod tests {
             .unwrap();
 
         // Two accounts; the file's tombstone is neither added nor counted.
-        assert_eq!(report, FfiMergeReport { added: 2, updated: 0, skipped: 0 });
+        assert_eq!(report.report(), FfiMergeReport { added: 2, updated: 0, skipped: 0 });
         assert_eq!(handle.list_entries().unwrap().len(), 2);
         let text = payload_text(&std::fs::read(&path).unwrap(), &KEY_B);
         for trace in [DELETED_SECRET, "carol@example.com", PRERELEASE_DELETED_ID, "deleted_at"] {
@@ -4696,7 +5358,7 @@ mod tests {
         let report = handle.import_ferrumvault(backup.clone(), EXPORT_PASSPHRASE.to_string()).unwrap();
         // The deleted account is added back; the other one is in the vault
         // already.
-        assert_eq!(report, FfiMergeReport { added: 1, updated: 0, skipped: 1 });
+        assert_eq!(report.report(), FfiMergeReport { added: 1, updated: 0, skipped: 1 });
 
         // Live everywhere: the list…
         let listed = handle.list_entries().unwrap();
@@ -4726,7 +5388,7 @@ mod tests {
 
         // Importing the same backup once more is two accounts already here.
         let again = handle.import_ferrumvault(backup, EXPORT_PASSPHRASE.to_string()).unwrap();
-        assert_eq!(again, FfiMergeReport { added: 0, updated: 0, skipped: 2 });
+        assert_eq!(again.report(), FfiMergeReport { added: 0, updated: 0, skipped: 2 });
 
         // And it can be deleted again, like any other.
         handle.delete_entry(account.id).unwrap();
@@ -4742,7 +5404,7 @@ mod tests {
         let list = "otpauth://totp/Example:alice@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Example";
 
         let first = handle.import_plain_otpauth_list(list.to_string()).unwrap();
-        assert_eq!(first.report, FfiMergeReport { added: 1, updated: 0, skipped: 0 });
+        assert_eq!(first.report(), FfiMergeReport { added: 1, updated: 0, skipped: 0 });
         let draft = crate::parse_otpauth(list.to_string()).unwrap();
         assert!(handle.find_duplicate(draft.clone()).unwrap().is_some(), "while it is there, scanning it again warns");
 
@@ -4754,7 +5416,7 @@ mod tests {
         // Importing the same list again: added. Before 2026-12-11 this was
         // "skipped: 1" and an empty list.
         let again = handle.import_plain_otpauth_list(list.to_string()).unwrap();
-        assert_eq!(again.report, FfiMergeReport { added: 1, updated: 0, skipped: 0 });
+        assert_eq!(again.report(), FfiMergeReport { added: 1, updated: 0, skipped: 0 });
         assert_eq!(handle.list_entries().unwrap().len(), 1);
         // And once it is back, it is a duplicate again.
         assert!(handle.find_duplicate(draft.clone()).unwrap().is_some());
@@ -4803,7 +5465,7 @@ mod tests {
 
         // The new account is added. The three tombstones do nothing and are
         // not counted.
-        assert_eq!(report, FfiMergeReport { added: 1, updated: 0, skipped: 0 });
+        assert_eq!(report.report(), FfiMergeReport { added: 1, updated: 0, skipped: 0 });
         let listed = handle.list_entries().unwrap();
         assert_eq!(listed.len(), 3);
         for before in &listed_before {
@@ -4905,7 +5567,7 @@ mod tests {
             let target = open_handle(&target_path, &[0x7eu8; 32]);
             // Before 2026-12-11: `WrongPassphrase`.
             let report = target.import_ferrumvault(backup.clone(), typed_at_import.to_string()).unwrap();
-            assert_eq!(report, FfiMergeReport { added: 1, updated: 0, skipped: 0 });
+            assert_eq!(report.report(), FfiMergeReport { added: 1, updated: 0, skipped: 0 });
 
             // A passphrase that really is different is still wrong.
             assert_eq!(
@@ -5006,7 +5668,7 @@ mod tests {
     /// A `Weak` that dies when the handle's `VaultState` is dropped — which
     /// is when its key and its seeds are wiped.
     fn state_of(handle: &VaultHandle) -> Weak<()> {
-        Arc::downgrade(&unlocked(&mut handle.guard()).unwrap().alive)
+        Arc::downgrade(&unlocked(&handle.guard()).unwrap().alive)
     }
 
     const LOCK_TEST_KEY: [u8; 32] = [0x4cu8; 32];
@@ -5122,6 +5784,27 @@ mod tests {
             ("export_otpauth_list", Box::new(|h| h.export_otpauth_list().map(drop))),
             ("export_cxf", Box::new(|h| h.export_cxf().map(drop))),
             ("export_to_passphrase", Box::new(|h| h.export_to_passphrase(BACKUP_PASSPHRASE.to_string()).map(drop))),
+            ("entries_blocking_export", Box::new(|h| h.entries_blocking_export().map(drop))),
+            // The two ends of an import that has to ask. Each first leaves
+            // one waiting — a list holding the vault's first account with
+            // eight digits — and then ends it. (Before the edit below
+            // renames that account.)
+            (
+                "resolve_import",
+                Box::new(|h| {
+                    let asked = h.import_plain_otpauth_list(asking_about(&sample_draft(), "&digits=8"))?;
+                    let (import_id, conflicts, _) = waiting(asked.outcome);
+                    h.resolve_import(import_id, vec![FfiConflictChoice::KeepPhone; conflicts.len()]).map(drop)
+                }),
+            ),
+            (
+                "cancel_import",
+                Box::new(|h| {
+                    let asked = h.import_plain_otpauth_list(asking_about(&sample_draft(), "&digits=8"))?;
+                    let (import_id, _, _) = waiting(asked.outcome);
+                    h.cancel_import(import_id)
+                }),
+            ),
             ("add_entry", Box::new(|h| h.add_entry(another_draft()).map(drop))),
             (
                 "update_entry",
@@ -5173,7 +5856,7 @@ mod tests {
         covered.sort();
 
         assert_eq!(covered, exported_method_names());
-        assert_eq!(covered.len(), 25);
+        assert_eq!(covered.len(), 28);
     }
 
     #[test]
@@ -5191,9 +5874,13 @@ mod tests {
             let expected: &[Checkpoint] = match name {
                 // Read-only: nothing derived, nothing written.
                 "list_entries" | "find_duplicate" | "current_code" | "next_code" | "entry_otpauth_uri"
-                | "has_changed_since" | "export_otpauth_list" | "export_cxf" => &[],
+                | "has_changed_since" | "export_otpauth_list" | "export_cxf" | "entries_blocking_export" => &[],
                 "export_to_passphrase" => &[Checkpoint::ExportKeyDerived],
                 _ if name.starts_with("import_") => &[Checkpoint::ImportRead, Checkpoint::ReplacingFile],
+                // An import that asks reads its file and writes nothing;
+                // resolving it is the one save, and cancelling it is none.
+                "resolve_import" => &[Checkpoint::ImportRead, Checkpoint::ReplacingFile],
+                "cancel_import" => &[Checkpoint::ImportRead],
                 _ => &[Checkpoint::ReplacingFile],
             };
             assert_eq!(reached, expected, "{name}");
@@ -5240,6 +5927,12 @@ mod tests {
             ("import, not Aegis", h.import_aegis(nonsense()).map(drop)),
             ("import, not 2FAS", h.import_twofas(nonsense()).map(drop)),
             ("import, not Proton", h.import_proton(nonsense()).map(drop)),
+            // Straight at the two ends of an import, with no import before
+            // them: a locked handle has none waiting, and says `Locked` —
+            // not "no such import".
+            ("resolve_import, nothing waiting", h.resolve_import(1, Vec::new()).map(drop)),
+            ("resolve_import, any number", h.resolve_import(u64::MAX, vec![FfiConflictChoice::KeepBoth; 3]).map(drop)),
+            ("cancel_import, nothing waiting", h.cancel_import(1)),
         ];
         for (what, result) in checks {
             assert_eq!(result, Err(FfiVaultError::Locked), "{what}");
@@ -5261,6 +5954,8 @@ mod tests {
         assert!(matches!(h.import_ferrumvault(b"nonsense".to_vec(), nonsense()).unwrap_err(), FfiVaultError::Malformed(_)));
         assert_eq!(h.import_ferrumvault(backup, nonsense()).unwrap_err(), FfiVaultError::WrongPassphrase);
         assert!(matches!(h.import_cxf(nonsense()).unwrap_err(), FfiVaultError::CxfMalformed(_)));
+        assert_eq!(h.resolve_import(1, Vec::new()).unwrap_err(), FfiVaultError::NoImportWaiting);
+        assert_eq!(h.cancel_import(1), Ok(()));
 
         // And the file the locked handle left behind is a vault a new
         // session opens, with what was in it.
@@ -5338,8 +6033,8 @@ mod tests {
     #[test]
     fn what_a_handle_holds_is_held_in_the_wiping_types() {
         let vault = LockTestVault::new("lock-types");
-        let mut guard = vault.handle.guard();
-        let state: &mut VaultState = unlocked(&mut guard).unwrap();
+        let guard = vault.handle.guard();
+        let state: &VaultState = unlocked(&guard).unwrap();
 
         let _: &crypto::VaultKey = &state.vault_key;
         let _: &crypto::SecretString = &state.contents.entries[0].secret;
@@ -5392,12 +6087,13 @@ mod tests {
             };
             assert_eq!(*mutex_held, expected, "{point:?}");
         }
-        // Eight imports, one export, and fourteen saves (the eight imports'
-        // and six other changes').
+        // Ten imports — the eight, and the two that were left waiting to be
+        // resolved and to be cancelled — one export, and fifteen saves (the
+        // eight imports', six other changes', and the resolved import's).
         let count = |wanted: Checkpoint| reached.iter().filter(|point| **point == wanted).count();
-        assert_eq!(count(Checkpoint::ImportRead), 8);
+        assert_eq!(count(Checkpoint::ImportRead), 10);
         assert_eq!(count(Checkpoint::ExportKeyDerived), 1);
-        assert_eq!(count(Checkpoint::ReplacingFile), 14);
+        assert_eq!(count(Checkpoint::ReplacingFile), 15);
     }
 
     #[test]
@@ -5407,8 +6103,10 @@ mod tests {
         // import has read its input and before it takes the mutex to merge.
         let backup = a_backup();
         let mut imports_interrupted = 0;
+        let calls_in_the_table = one_call_of_every_method(&LockTestVault::new("lock-mid-import-table"), &backup).len();
+        assert_eq!(calls_in_the_table, 26);
 
-        for index in 0..23 {
+        for index in 0..calls_in_the_table {
             let vault = LockTestVault::new("lock-mid-import");
             let (name, call) = one_call_of_every_method(&vault, &backup).swap_remove(index);
             if !name.starts_with("import_") {
@@ -5655,7 +6353,7 @@ mod tests {
                 succeeded: true,
                 apart_from_names: format!(
                     "{:?} {} {:?}",
-                    result.report,
+                    result.report(),
                     result.total,
                     result.skipped.iter().map(|w| w.reason.as_str()).collect::<Vec<_>>()
                 ),
@@ -6034,6 +6732,73 @@ mod tests {
         }
     }
 
+    type DiscardHook = Box<dyn FnMut(&WaitingImport)>;
+
+    thread_local! {
+        /// What to do when an import that was waiting has been wiped, on
+        /// this thread, and is still in the handle's state: the moment
+        /// between `VaultState::discard_waiting_import`'s wipe and its
+        /// letting go.
+        static AFTER_IMPORT_WIPED: RefCell<Option<DiscardHook>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn import_wiped_and_still_in_the_handle(waiting: &WaitingImport) {
+        let hook = AFTER_IMPORT_WIPED.with(|slot| slot.borrow_mut().take());
+        if let Some(mut hook) = hook {
+            hook(waiting);
+            AFTER_IMPORT_WIPED.with(|slot| *slot.borrow_mut() = Some(hook));
+        }
+    }
+
+    /// Runs `action`, which is expected to end the import waiting in
+    /// `handle`, and returns what it returned — having checked that the
+    /// import was discarded exactly once, that what was discarded is the
+    /// import that was in the handle, at the place it had there, and that
+    /// every seed it held was zero where it had been **while the import
+    /// was still in the handle**: overwritten in place, not moved out and
+    /// dropped.
+    ///
+    /// What the hook sees is written down and judged after `action` has
+    /// returned, not asserted inside the hook: the discard can run in a
+    /// destructor while a panic is unwinding (`UsingUpTheWaitingImport`),
+    /// where a failed assertion would end the whole test run instead of
+    /// failing one test.
+    fn while_watching_the_waiting_import_go<R>(what: &str, handle: &VaultHandle, action: impl FnOnce() -> R) -> R {
+        let (address, id, seeds) = {
+            let guard = handle.guard();
+            let waiting = unlocked(&guard).unwrap().waiting_import.as_ref().unwrap_or_else(|| panic!("{what}: an import is waiting"));
+            (std::ptr::from_ref(waiting) as usize, waiting.id, where_the_seeds_are(waiting.prepared.entries()))
+        };
+        assert!(!seeds.is_empty(), "{what}: the waiting import holds seeds");
+
+        // One line for each time an import was discarded: what was wrong
+        // with it, or nothing.
+        let seen: Rc<RefCell<Vec<Option<String>>>> = Rc::new(RefCell::new(Vec::new()));
+        let log = Rc::clone(&seen);
+        AFTER_IMPORT_WIPED.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |waiting: &WaitingImport| {
+                let fault = if std::ptr::from_ref(waiting) as usize != address {
+                    Some("what was wiped is not where the handle keeps it".to_string())
+                } else if waiting.id != id {
+                    Some("another import was wiped".to_string())
+                } else {
+                    fault_in_overwritten_seeds(waiting.prepared.entries(), &seeds)
+                };
+                log.borrow_mut().push(fault);
+            }));
+        });
+        let result = action();
+        AFTER_IMPORT_WIPED.with(|slot| slot.borrow_mut().take());
+
+        assert_eq!(*seen.borrow(), [None], "{what}: the waiting import was to be wiped in place, once, and nothing else");
+        // If the handle is still open, that import is not waiting in it
+        // now. (Another may be: the one that took its place.)
+        if let Ok(state) = unlocked(&handle.guard()) {
+            assert_ne!(state.waiting_import.as_ref().map(|waiting| waiting.id), Some(id), "{what}: the import is still waiting");
+        }
+        result
+    }
+
     /// Where a handle's secrets are, read from the open handle.
     #[derive(Debug, Clone, PartialEq)]
     struct WhereTheSecretsAre {
@@ -6044,18 +6809,62 @@ mod tests {
         key: usize,
         /// Each entry's secret: the address and the capacity of its text.
         seeds: Vec<(usize, usize)>,
+        /// The same for each entry of an import that is waiting for the
+        /// user's choices — every entry of the file, whatever the import
+        /// would do with it.
+        waiting_seeds: Vec<(usize, usize)>,
+    }
+
+    /// Where each of `entries` keeps its secret: the address and the
+    /// capacity of its text.
+    fn where_the_seeds_are(entries: &[vault::Entry]) -> Vec<(usize, usize)> {
+        entries.iter().map(|e| (e.secret.expose().as_ptr() as usize, e.secret.expose().capacity())).collect()
+    }
+
+    /// What is wrong with `entries` as seeds that have been overwritten in
+    /// place, if anything: every one of them must have an empty secret, in
+    /// the buffer `before` says it had, every byte of which is zero.
+    fn fault_in_overwritten_seeds(entries: &[vault::Entry], before: &[(usize, usize)]) -> Option<String> {
+        if where_the_seeds_are(entries) != before {
+            return Some("a seed's text has moved, or an entry has gone".to_string());
+        }
+        for (entry, (address, capacity)) in entries.iter().zip(before) {
+            if !entry.secret.expose().is_empty() {
+                return Some("a seed was not emptied".to_string());
+            }
+            if *capacity == 0 {
+                return Some("there was no seed here to overwrite".to_string());
+            }
+            // SAFETY: `address` and `capacity` are those of the `String`
+            // this live entry still owns (checked just above), and
+            // `zeroize` has written a zero to every one of its `capacity`
+            // bytes, so all of them are initialized.
+            let buffer = unsafe { std::slice::from_raw_parts(*address as *const u8, *capacity) };
+            if !buffer.iter().all(|byte| *byte == 0) {
+                return Some(format!("a seed was not overwritten: {buffer:?}"));
+            }
+        }
+        None
+    }
+
+    /// Fails unless every one of `entries` has an empty secret, in the
+    /// buffer `before` says it had, every byte of which is zero.
+    fn assert_seeds_overwritten_in_place(what: &str, entries: &[vault::Entry], before: &[(usize, usize)]) {
+        if let Some(fault) = fault_in_overwritten_seeds(entries, before) {
+            panic!("{what}: {fault}");
+        }
     }
 
     fn where_the_secrets_are(state: &VaultState) -> WhereTheSecretsAre {
         WhereTheSecretsAre {
             state: (std::ptr::from_ref(state) as usize, std::mem::size_of::<VaultState>()),
             key: state.vault_key.as_bytes().as_ptr() as usize,
-            seeds: state
-                .contents
-                .entries
-                .iter()
-                .map(|e| (e.secret.expose().as_ptr() as usize, e.secret.expose().capacity()))
-                .collect(),
+            seeds: where_the_seeds_are(&state.contents.entries),
+            waiting_seeds: state
+                .waiting_import
+                .as_ref()
+                .map(|waiting| where_the_seeds_are(waiting.prepared.entries()))
+                .unwrap_or_default(),
         }
     }
 
@@ -6083,16 +6892,14 @@ mod tests {
 
                 // Every seed: empty, in the buffer it always had, every
                 // byte of which is zero.
-                assert_eq!(now.seeds, before.seeds, "a seed's text has moved, or an entry has gone");
-                for (entry, (address, capacity)) in state.contents.entries.iter().zip(&before.seeds) {
-                    assert!(entry.secret.expose().is_empty(), "a seed was not emptied");
-                    // SAFETY: `address` and `capacity` are those of the
-                    // `String` this live entry still owns (checked just
-                    // above, by `now.seeds == before.seeds`), and `zeroize`
-                    // has written a zero to every one of its `capacity`
-                    // bytes, so all of them are initialized.
-                    let buffer = unsafe { std::slice::from_raw_parts(*address as *const u8, *capacity) };
-                    assert!(buffer.iter().all(|byte| *byte == 0), "a seed was not overwritten: {buffer:?}");
+                assert_seeds_overwritten_in_place("the vault", &state.contents.entries, &before.seeds);
+
+                // And every seed of an import that was waiting: the import
+                // is still in the state at this point, and so are its
+                // entries — wiped where they are, like the vault's.
+                assert_eq!(state.waiting_import.is_some(), !before.waiting_seeds.is_empty(), "the waiting import has gone");
+                if let Some(waiting) = state.waiting_import.as_ref() {
+                    assert_seeds_overwritten_in_place("the waiting import", waiting.prepared.entries(), &before.waiting_seeds);
                 }
             }));
         });
@@ -6117,8 +6924,8 @@ mod tests {
         let held_elsewhere = Arc::clone(&handle);
 
         let before = {
-            let mut guard = handle.guard();
-            let state = unlocked(&mut guard).unwrap();
+            let guard = handle.guard();
+            let state = unlocked(&guard).unwrap();
             assert_eq!(state.vault_key.as_bytes(), &LOCK_TEST_KEY);
             assert!(state.contents.entries.iter().all(|e| !e.secret.expose().is_empty()));
             where_the_secrets_are(state)
@@ -6126,24 +6933,35 @@ mod tests {
         assert_eq!(before.seeds.len(), 3);
 
         // The state is these fields and nothing else — and so is the vault
-        // inside it. A field added to either does not compile here, and
-        // does not add up below, until someone has been here: **a new
-        // field must not hold key material or a seed inline** (an array, an
-        // integer, a struct of them). `lock` wipes what it knows about, and
-        // a move of the state copies everything that is not behind a
-        // pointer.
+        // inside it, and so is an import that waits in it. A field added
+        // to any of them does not compile here, and does not add up below,
+        // until someone has been here: **a new field must not hold key
+        // material or a seed inline** (an array, an integer, a struct of
+        // them). `lock` wipes what it knows about, and a move of the state
+        // copies everything that is not behind a pointer.
         {
-            let mut guard = handle.guard();
-            let VaultState { path: _, vault_key: _, contents, alive: _ } = unlocked(&mut guard).unwrap();
+            let guard = handle.guard();
+            let VaultState { path: _, vault_key: _, contents, waiting_import, alive: _ } = unlocked(&guard).unwrap();
             let vault::VaultContents { vault_id: _, entries: _, tombstones: _, carried: _ } = contents;
+            // A waiting import is a number, a time, and the prepared
+            // import — whose seeds are its entries' secrets, each a
+            // `SecretString` in an allocation of its own (`vault`'s tests
+            // look at those).
+            if let Some(WaitingImport { id: _, read_at: _, prepared: _ }) = waiting_import {}
         }
         assert_eq!(
             std::mem::size_of::<VaultState>(),
             std::mem::size_of::<PathBuf>()
                 + std::mem::size_of::<crypto::VaultKey>()
                 + std::mem::size_of::<vault::VaultContents>()
+                + std::mem::size_of::<Option<WaitingImport>>()
                 + std::mem::size_of::<Arc<()>>(),
             "VaultState has grown: is what was added a secret, and is it inline?"
+        );
+        assert_eq!(
+            std::mem::size_of::<WaitingImport>(),
+            std::mem::size_of::<u64>() + std::mem::size_of::<i64>() + std::mem::size_of::<vault::PreparedImport>(),
+            "WaitingImport has grown: is what was added a secret, and is it inline?"
         );
 
         // No byte of the key is stored in the state itself — which is what
@@ -6169,7 +6987,7 @@ mod tests {
         // a file: there is still a key in it.
         let fresh_path = dir.join("never-saved.ferrumvault");
         let fresh = open_handle(&fresh_path, &LOCK_TEST_KEY);
-        let before = where_the_secrets_are(unlocked(&mut fresh.guard()).unwrap());
+        let before = where_the_secrets_are(unlocked(&fresh.guard()).unwrap());
         assert!(before.seeds.is_empty());
         assert_eq!(lock_and_look(&fresh, &before), 1);
         assert!(!fresh_path.exists());
@@ -6186,14 +7004,20 @@ mod tests {
         let path = unique_temp_path("state-wipe");
         let handle = open_handle(&path, &LOCK_TEST_KEY);
         handle.add_entry(sample_draft()).unwrap();
+        // …and an import waiting in it, to be wiped with the rest.
+        waiting_import_of(&handle, &asking_about(&sample_draft(), "&digits=8"));
         let mut guard = handle.guard();
-        let state = unlocked(&mut guard).unwrap();
+        let state = unlocked_with_its_waiting_import(&mut guard).unwrap();
         let names: Vec<String> = state.contents.entries.iter().map(|e| e.account.clone()).collect();
         let vault_id = state.contents.vault_id;
+        assert!(state.waiting_import.as_ref().unwrap().prepared.entries().iter().all(|e| !e.secret.expose().is_empty()));
 
         state.wipe();
         assert_eq!(state.vault_key.as_bytes(), &[0u8; crypto::KEY_LEN]);
         assert!(state.contents.entries.iter().all(|e| e.secret.expose().is_empty()));
+        let waiting = state.waiting_import.as_ref().expect("wiped where it is, not taken away");
+        assert_eq!(waiting.prepared.entries().len(), 1);
+        assert!(waiting.prepared.entries().iter().all(|e| e.secret.expose().is_empty()));
         // Names are not secrets, and the state is still a value.
         assert_eq!(state.contents.entries.iter().map(|e| e.account.clone()).collect::<Vec<_>>(), names);
         assert_eq!(state.contents.vault_id, vault_id);
@@ -6439,13 +7263,34 @@ mod tests {
         let path = dir.join(VAULT_FILE_NAME);
         let handle = open_handle(&path, &IMPORT_KEY);
         let before = now_unix();
-        let report = handle.import_ferrumvault(file, IMPORT_PASSPHRASE.to_string()).unwrap();
+        let result = handle.import_ferrumvault(file, IMPORT_PASSPHRASE.to_string()).unwrap();
         let after = now_unix();
 
-        // Six left out, five taken — and the six are counted. (The HOTP
-        // entry with no counter is taken: it is at counter 0, as it was on
-        // the device it came from.)
-        assert_eq!(report, FfiMergeReport { added: 5, updated: 0, skipped: 6 });
+        // Six left out, five taken. (The HOTP entry with no counter is
+        // taken: it is at counter 0, as it was on the device it came from.)
+        // The five are what the import did; the six are not in its counts
+        // — they are said one by one, each with where it was in the file,
+        // what it was called and what was wrong with it. Until 2026-12-12
+        // all that reached the app of them was the number 6, under
+        // "skipped", beside accounts that were skipped for being there
+        // already.
+        assert_eq!(result.report(), FfiMergeReport { added: 5, updated: 0, skipped: 0 });
+        assert_eq!(result.total, 11);
+        let said: Vec<(&str, &str)> = result.skipped.iter().map(|w| (w.context.as_str(), w.reason.as_str())).collect();
+        assert_eq!(
+            said,
+            [
+                ("entry 2 (\"Example: p0\")", "period must be between 15 and 300 seconds, got 0"),
+                ("entry 3 (\"Example: pmax\")", "period must be between 15 and 300 seconds, got 100000 or more"),
+                ("entry 4 (\"Example: d0\")", "digits must be between 6 and 8, got 0"),
+                ("entry 5 (\"Example: dmax\")", "digits must be between 6 and 8, got 100000 or more"),
+                (
+                    "entry 6 (\"Example: nb32\")",
+                    "invalid secret: invalid Base32 secret: a character that is not Base32 at position 0"
+                ),
+                ("entry 7 (\"Example: empty\")", "invalid secret: empty secret"),
+            ]
+        );
         let listed = handle.list_entries().unwrap();
         let mut accounts: Vec<&str> = listed.iter().map(|e| e.account.as_str()).collect();
         accounts.sort();
@@ -6488,22 +7333,25 @@ mod tests {
         assert_eq!((read_back.entries.len(), read_back.bad_lines.len()), (4, 1));
         let backup = handle.export_to_passphrase(IMPORT_PASSPHRASE.to_string()).unwrap();
         let restored = open_handle(&dir.join("restored.ferrumvault"), &IMPORT_KEY);
-        assert_eq!(
-            restored.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap(),
-            FfiMergeReport { added: 5, updated: 0, skipped: 0 }
-        );
+        let came_back = restored.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap();
+        assert_eq!(came_back.report(), FfiMergeReport { added: 5, updated: 0, skipped: 0 });
+        assert_eq!((came_back.total, came_back.skipped.len()), (5, 0));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn an_entry_dated_in_the_future_is_stored_as_changed_when_it_was_imported() {
-        // The same account, `id` and all, in the vault and in a file that
-        // dates its copy at the end of time. It replaces the one here — a
-        // file's entry that is the newer does — but what is stored is dated
-        // now: not a date nothing could ever be newer than. (What that
-        // buys, with times chosen rather than read from the clock:
-        // `import::ferrumvault`'s own tests.)
+        // An account in a file that dates it at the end of time. It comes
+        // in, and what is stored is dated now: nothing can have been
+        // changed later than the moment it is imported. (With times chosen
+        // rather than read from the clock: `import::ferrumvault`'s own
+        // tests.)
+        //
+        // The file gives it the `id` of an account here, with another
+        // secret. That makes it another entry, not a newer copy of this
+        // one — until 2026-12-12 it replaced the one here, seed and all:
+        // it comes in under a new `id`, and the one here is as it was.
         let dir = unique_temp_dir("import-future");
         let path = dir.join(VAULT_FILE_NAME);
         let id = Uuid::new_v4();
@@ -6516,11 +7364,14 @@ mod tests {
         let before = now_unix();
         let report = handle.import_ferrumvault(export_holding(vec![theirs]), IMPORT_PASSPHRASE.to_string()).unwrap();
         let after = now_unix();
-        assert_eq!(report, FfiMergeReport { added: 0, updated: 1, skipped: 0 });
+        assert_eq!(report.report(), FfiMergeReport { added: 1, updated: 0, skipped: 0 });
 
-        let stored = &entries_on_disk(&path, &IMPORT_KEY)[0];
-        assert_eq!(stored.account, "from the file");
-        assert!((before..=after).contains(&stored.updated_at), "stored as changed at {}", stored.updated_at);
+        let stored = entries_on_disk(&path, &IMPORT_KEY);
+        assert_eq!(stored.len(), 2);
+        assert_eq!((stored[0].id, stored[0].account.as_str(), stored[0].secret.expose().as_str()), (id, "mine", "JBSWY3DPEHPK3PXP"));
+        assert_eq!(stored[1].account, "from the file");
+        assert_ne!(stored[1].id, id);
+        assert!((before..=after).contains(&stored[1].updated_at), "stored as changed at {}", stored[1].updated_at);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -6557,9 +7408,18 @@ mod tests {
         assert!(hostile.len() < vault::MAX_IMPORT_BYTES, "within what an import reads: {}", hostile.len());
         let report = handle.import_ferrumvault(hostile, IMPORT_PASSPHRASE.to_string()).unwrap();
 
-        // Skipped, and counted: not imported, and not imported without its
+        // Left out, and said: not imported, and not imported without its
         // unknown fields either.
-        assert_eq!(report, FfiMergeReport { added: 0, updated: 0, skipped: 1 });
+        assert_eq!(report.report(), FfiMergeReport { added: 0, updated: 0, skipped: 0 });
+        assert_eq!(report.total, 1);
+        assert_eq!(
+            report.skipped,
+            [FfiImportWarning {
+                context: "entry 1 (\"Example: bloat\")".to_string(),
+                reason: "it carries more unrecognised data than Ferrum accepts (over 64 KiB, from a later version of the app)"
+                    .to_string(),
+            }]
+        );
         assert_eq!(std::fs::metadata(&path).unwrap().len(), size_before, "the vault file grew");
         assert_eq!(entries_on_disk(&path, &IMPORT_KEY), entries_before);
         assert!(handle.list_entries().unwrap().iter().all(|e| e.account != "bloat"));
@@ -6569,7 +7429,7 @@ mod tests {
         assert!(backup.len() < 64 * 1024, "{}", backup.len());
         let restored = open_handle(&dir.join("restored.ferrumvault"), &IMPORT_KEY);
         assert_eq!(
-            restored.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap(),
+            restored.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap().report(),
             FfiMergeReport { added: 10, updated: 0, skipped: 0 }
         );
 
@@ -6589,7 +7449,9 @@ mod tests {
             entry_json("plain@example.com", |e| e["later_field"] = json!({ "icon": "bank", "n": 42 })),
         ]);
         let report = handle.import_ferrumvault(file, IMPORT_PASSPHRASE.to_string()).unwrap();
-        assert_eq!(report, FfiMergeReport { added: 2, updated: 0, skipped: 1 });
+        assert_eq!(report.report(), FfiMergeReport { added: 2, updated: 0, skipped: 0 });
+        assert_eq!(report.total, 3);
+        assert_eq!(report.skipped.iter().map(|w| w.context.as_str()).collect::<Vec<_>>(), ["entry 2 (\"Example: over the cap\")"]);
 
         // Taken with everything it carried — on disk, and after a relaunch
         // and another save.
@@ -6611,7 +7473,7 @@ mod tests {
         let backup = handle.export_to_passphrase(IMPORT_PASSPHRASE.to_string()).unwrap();
         let restored = open_handle(&dir.join("restored.ferrumvault"), &IMPORT_KEY);
         assert_eq!(
-            restored.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap(),
+            restored.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap().report(),
             FfiMergeReport { added: 3, updated: 0, skipped: 0 }
         );
 
@@ -6622,8 +7484,7 @@ mod tests {
     fn an_entry_that_is_left_out_does_not_replace_restore_or_stand_in_for_anything() {
         let dir = unique_temp_dir("import-skipped-is-inert");
         let path = dir.join(VAULT_FILE_NAME);
-        // (Two accounts last changed long ago, so that "newer" below does
-        // not depend on how long this test takes to get there.)
+        // (Two accounts last changed long ago.)
         let (kept_id, deleted_id) = (Uuid::new_v4(), Uuid::new_v4());
         let old = json!({ "schema": 1, "entries": [
             live_entry_json(kept_id, "alice@example.com", "JBSWY3DPEHPK3PXP"),
@@ -6639,7 +7500,8 @@ mod tests {
         let before = on_disk(&path);
         assert_eq!((before.entries.len(), before.tombstones.len()), (1, 1));
 
-        // In the file, every one of them newer than anything here:
+        // In the file, every one of them changed later than anything here
+        // (which, since 2026-12-12, would decide nothing anyway):
         let newer = |mut entry: serde_json::Value| {
             entry["updated_at"] = json!(now_unix() - 1);
             entry
@@ -6662,7 +7524,20 @@ mod tests {
             newer(live_entry_json(twin_id, "twin@example.com", "JBSWY3DPEHPK3PXP")),
         ]);
         let report = handle.import_ferrumvault(file, IMPORT_PASSPHRASE.to_string()).unwrap();
-        assert_eq!(report, FfiMergeReport { added: 1, updated: 0, skipped: 4 });
+        // One came in. The four that were left out are named, and are not
+        // among the entries the import did anything with — not replaced,
+        // not restored, not asked about.
+        assert_eq!(report.report(), FfiMergeReport { added: 1, updated: 0, skipped: 0 });
+        assert_eq!(report.total, 5);
+        assert_eq!(
+            report.skipped.iter().map(|w| w.context.as_str()).collect::<Vec<_>>(),
+            [
+                "entry 1 (\"Example: replaces the live one\")",
+                "entry 2 (\"Example: replaces the live one\")",
+                "entry 3 (\"Example: restores the deleted one\")",
+                "entry 4 (\"Example: twin@example.com\")",
+            ]
+        );
 
         let after = on_disk(&path);
         // The live account is exactly as it was: not replaced, not hidden.
@@ -6677,16 +7552,25 @@ mod tests {
         assert!(after.entries.iter().any(|e| e.id == twin_id && e.ext.is_empty()));
 
         // The same file without the excess does what such a file does:
-        // replaces the live one and brings the deleted one back.
+        // asks about the live one — the file's copy of it has another
+        // name — and, answered, renames it; and brings the deleted one
+        // back.
         let file = export_holding(vec![
-            newer(live_entry_json(kept_id, "replaces the live one", "KRSXG5CTMVRXEZLU")),
+            newer(live_entry_json(kept_id, "renames the live one", "JBSWY3DPEHPK3PXP")),
             newer(live_entry_json(deleted_id, "restores the deleted one", "MZXW6YTBOI")),
         ]);
-        let report = handle.import_ferrumvault(file, IMPORT_PASSPHRASE.to_string()).unwrap();
-        assert_eq!(report, FfiMergeReport { added: 1, updated: 1, skipped: 0 });
+        let result = handle.import_ferrumvault(file, IMPORT_PASSPHRASE.to_string()).unwrap();
+        let (import_id, conflicts, rest) = waiting(result.outcome);
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!((conflicts[0].entry_id.as_str(), conflicts[0].differs.as_slice()), (kept_id.to_string().as_str(), [FfiConflictField::Account].as_slice()));
+        assert_eq!(rest, FfiImportForecast { to_add: 1, to_skip: 0 });
+        assert_eq!(
+            handle.resolve_import(import_id, vec![FfiConflictChoice::UseFile]),
+            Ok(FfiMergeReport { added: 1, updated: 1, skipped: 0 })
+        );
         let after = on_disk(&path);
         assert!(after.tombstones.is_empty());
-        assert_eq!(after.entries.iter().find(|e| e.id == kept_id).unwrap().account, "replaces the live one");
+        assert_eq!(after.entries.iter().find(|e| e.id == kept_id).unwrap().account, "renames the live one");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -6794,7 +7678,7 @@ mod tests {
         // The same file saying `schema: 1` is imported.
         let file = foreign_export(IMPORT_PASSPHRASE, &json!({ "schema": 1, "entries": [entry] }));
         assert_eq!(
-            vault.handle.import_ferrumvault(file, IMPORT_PASSPHRASE.to_string()),
+            vault.handle.import_ferrumvault(file, IMPORT_PASSPHRASE.to_string()).map(|result| result.report()),
             Ok(FfiMergeReport { added: 1, updated: 0, skipped: 0 })
         );
     }
@@ -6849,7 +7733,7 @@ mod tests {
         handle.delete_entry(id.to_string()).unwrap();
         assert_eq!(on_disk(&path), (0, 1));
         assert_eq!(
-            handle.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap(),
+            handle.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap().report(),
             FfiMergeReport { added: 1, updated: 0, skipped: 0 }
         );
         assert_eq!(on_disk(&path), (1, 0));
@@ -6889,7 +7773,7 @@ mod tests {
         assert!(backup.len() < 64 * 1024, "{}", backup.len());
         let restored = open_handle(&dir.join("restored.ferrumvault"), &IMPORT_KEY);
         assert_eq!(
-            restored.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap(),
+            restored.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap().report(),
             FfiMergeReport { added: 10, updated: 0, skipped: 0 }
         );
     }
@@ -6911,7 +7795,22 @@ mod tests {
         ]);
         assert!(file.len() < vault::MAX_IMPORT_BYTES);
         let report = handle.import_ferrumvault(file, IMPORT_PASSPHRASE.to_string()).unwrap();
-        assert_eq!(report, FfiMergeReport { added: 0, updated: 0, skipped: 4 });
+        assert_eq!(report.report(), FfiMergeReport { added: 0, updated: 0, skipped: 0 });
+        assert_eq!(report.total, 4);
+        // Each is said, with which text was too long — and a name that is
+        // itself too long is shown cut, not left out.
+        assert_eq!(
+            report.skipped.iter().map(|w| w.reason.as_str()).collect::<Vec<_>>(),
+            [
+                "the note is longer than 4,096 characters",
+                "the note is longer than 4,096 characters",
+                "the account name is longer than 255 characters",
+                "the issuer is longer than 255 characters",
+            ]
+        );
+        assert_eq!(report.skipped[0].context, "entry 1 (\"Example: megabytes\")");
+        assert!(report.skipped[2].context.starts_with("entry 3 (\"Example: aaaa") && report.skipped[2].context.ends_with("…\")"));
+        assert!(report.skipped.iter().all(|w| w.context.chars().count() < 100));
         assert_nothing_came_in_and_the_vault_still_exports(&dir, &path, &handle, size_before, &before);
 
         // At the limits — counted in characters, here of three and four
@@ -6922,7 +7821,7 @@ mod tests {
             e["note"] = json!(note);
         })]);
         assert_eq!(
-            handle.import_ferrumvault(file, IMPORT_PASSPHRASE.to_string()).unwrap(),
+            handle.import_ferrumvault(file, IMPORT_PASSPHRASE.to_string()).unwrap().report(),
             FfiMergeReport { added: 1, updated: 0, skipped: 0 }
         );
         let taken = entries_on_disk(&path, &IMPORT_KEY).into_iter().find(|e| e.account == account).unwrap();
@@ -6944,7 +7843,7 @@ mod tests {
               "info": { "secret": "JBSWY3DPEHPK3PXP", "algo": "SHA1", "digits": 6, "period": 30 } }
         ] } });
         let result = handle.import_aegis(aegis.to_string()).unwrap();
-        assert_eq!(result.report, FfiMergeReport { added: 0, updated: 0, skipped: 0 });
+        assert_eq!(result.report(), FfiMergeReport { added: 0, updated: 0, skipped: 0 });
         assert_eq!(
             result.skipped.iter().map(|w| (w.context.as_str(), w.reason.as_str())).collect::<Vec<_>>(),
             vec![("entry 1 (\"Aegis: n\")", NOTE_TOO_LONG)]
@@ -6954,7 +7853,7 @@ mod tests {
         // A plain list, and a link.
         let list = format!("otpauth://totp/{}?secret=JBSWY3DPEHPK3PXP\n", "a".repeat(256));
         let result = handle.import_plain_otpauth_list(list).unwrap();
-        assert_eq!(result.report.added, 0);
+        assert_eq!(result.report().added, 0);
         assert_eq!(result.bad_lines.iter().map(|l| l.reason.as_str()).collect::<Vec<_>>(), vec![ACCOUNT_TOO_LONG]);
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -7039,7 +7938,7 @@ mod tests {
         let backup = handle.export_to_passphrase(IMPORT_PASSPHRASE.to_string()).unwrap();
         let restored = open_handle(&dir.join("restored.ferrumvault"), &IMPORT_KEY);
         assert_eq!(
-            restored.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap(),
+            restored.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap().report(),
             FfiMergeReport { added: 1, updated: 0, skipped: 0 }
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -7100,7 +7999,7 @@ mod tests {
         let backup = handle.export_to_passphrase(IMPORT_PASSPHRASE.to_string()).unwrap();
         let restored = open_handle(&dir.join("restored.ferrumvault"), &IMPORT_KEY);
         assert_eq!(
-            restored.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap(),
+            restored.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap().report(),
             FfiMergeReport { added: 2, updated: 0, skipped: 0 }
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -7148,7 +8047,7 @@ mod tests {
             { "type": "hotp", "name": "last counter", "issuer": "E", "info": { "secret": "MZXW6===", "algo": "SHA1", "digits": 6, "counter": u64::MAX } },
         ] } });
         let result = a.import_aegis(edges.to_string()).unwrap();
-        assert_eq!((result.report.added, result.skipped.len()), (4, 0));
+        assert_eq!((result.report().added, result.skipped.len()), (4, 0));
 
         // A typed entry and a scanned link.
         let typed = crate::validate_manual_entry(
@@ -7194,7 +8093,7 @@ mod tests {
         let b_path = dir.join("b.ferrumvault");
         let b = open_handle(&b_path, &IMPORT_KEY);
         let report = b.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap();
-        assert_eq!(report, FfiMergeReport { added: held.len() as u32, updated: 0, skipped: 0 });
+        assert_eq!(report.report(), FfiMergeReport { added: held.len() as u32, updated: 0, skipped: 0 });
         assert_eq!(entries_by_id(&b_path), held);
         // And each still shows the code it showed.
         for entry in &held {
@@ -7260,9 +8159,12 @@ mod tests {
 
         // What came back is exactly what works — nothing that shows a code
         // was left out, and nothing was let in that cannot show one — and
-        // the rest is counted.
+        // each of the rest is said, with a reason.
         assert_eq!(entries_by_id(&b_path), working);
-        assert_eq!(report, FfiMergeReport { added: working.len() as u32, updated: 0, skipped: (held.len() - working.len()) as u32 });
+        assert_eq!(report.report(), FfiMergeReport { added: working.len() as u32, updated: 0, skipped: 0 });
+        assert_eq!(report.total as usize, held.len());
+        assert_eq!(report.skipped.len(), held.len() - working.len());
+        assert!(report.skipped.iter().all(|w| w.context.starts_with("entry ") && !w.reason.is_empty()));
 
         // And adding by hand agrees with both: a draft is accepted exactly
         // when the entry it would make can show a code. (Every seventh of
@@ -7339,7 +8241,7 @@ mod tests {
         assert_eq!(handle.add_entry(by_hand(format!("{at} "))).unwrap_err(), refused);
 
         // A backup file: three entries over the limit — by two bytes of
-        // secret, by a space, by megabytes — are skipped and counted; the
+        // secret, by a space, by megabytes — are left out and said; the
         // one at the limit is taken as it is.
         let at_the_limit = Uuid::new_v4();
         let file = export_holding(vec![
@@ -7349,7 +8251,8 @@ mod tests {
             entry_json("megabytes", |e| e["secret"] = json!("A".repeat(6_000_000))),
         ]);
         let report = handle.import_ferrumvault(file, IMPORT_PASSPHRASE.to_string()).unwrap();
-        assert_eq!(report, FfiMergeReport { added: 1, updated: 0, skipped: 3 });
+        assert_eq!(report.report(), FfiMergeReport { added: 1, updated: 0, skipped: 0 });
+        assert_eq!(report.skipped.iter().map(|w| w.reason.as_str()).collect::<Vec<_>>(), vec![SECRET_TOO_LONG; 3]);
         // A third-party file and a plain list.
         let aegis = json!({ "version": 1, "header": { "slots": null, "params": null }, "db": { "version": 3, "entries": [
             { "type": "totp", "name": "n", "issuer": "Aegis", "info": { "secret": over, "algo": "SHA1", "digits": 6, "period": 30 } }
@@ -7372,7 +8275,7 @@ mod tests {
         let backup = handle.export_to_passphrase(IMPORT_PASSPHRASE.to_string()).unwrap();
         let restored = open_handle(&dir.join("restored.ferrumvault"), &IMPORT_KEY);
         assert_eq!(
-            restored.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap(),
+            restored.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap().report(),
             FfiMergeReport { added: 12, updated: 0, skipped: 0 }
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -7438,5 +8341,2000 @@ mod tests {
         assert_eq!(longest, 64, "bytes");
         assert!(longest * 10 == vault::MAX_SECRET_BYTES);
         let _ = std::fs::remove_file(&path);
+    }
+
+    // ======================================================================
+    // The import asks which one to keep (owner's decision, 2026-12-12)
+    // ======================================================================
+    //
+    // Until then an import dropped every entry that had the secret, issuer
+    // and account of one already in the vault — including one the same
+    // import had just added — so a backup of a vault in which the user had
+    // kept two accounts side by side came back with one of each pair
+    // missing. What these tests hold the handle to:
+    //
+    //   - the entries of one file all come in; a question arises only
+    //     against what the vault already had, and none at all when the two
+    //     are the same in every setting;
+    //   - a question changes nothing — not memory, not the file — until it
+    //     is answered, and each answer does exactly what it says;
+    //   - the import that waits is wiped where it is whenever it ends —
+    //     also when the call that was carrying it out panics;
+    //   - answers are applied only to the import they name, and only while
+    //     the vault is as it was when that import asked. (What no test
+    //     here can hold, because the core cannot know it: that the answers
+    //     were made looking at those questions.)
+    //
+    // The rules themselves are tested where they live (`vault`); these are
+    // about the two calls, the file, and what is held in between.
+
+    /// A plain list of one line: the account of `draft` — its secret,
+    /// issuer and account name — as a link with `extra` appended
+    /// (`&digits=8`). Imported into a vault that holds `draft`, that is an
+    /// account the vault already has, with other settings.
+    fn asking_about(draft: &FfiEntryDraft, extra: &str) -> String {
+        let kind = match draft.otp_type {
+            FfiOtpType::Totp => "totp",
+            FfiOtpType::Hotp => "hotp",
+        };
+        let issuer = draft.issuer.as_deref().expect("these tests' drafts have an issuer");
+        format!("otpauth://{kind}/{issuer}:{}?secret={}&issuer={issuer}{extra}", draft.account, draft.secret_base32)
+    }
+
+    /// What an import returned, taken apart: the import's number, its
+    /// questions and its forecast — for a test that expects it to be
+    /// waiting. One that was carried out instead fails the test.
+    fn waiting(outcome: FfiImportOutcome) -> (u64, Vec<FfiImportConflict>, FfiImportForecast) {
+        match outcome {
+            FfiImportOutcome::NeedsChoices { import_id, conflicts, rest } => (import_id, conflicts, rest),
+            FfiImportOutcome::Imported { report } => panic!("the import was expected to ask, and was carried out: {report:?}"),
+        }
+    }
+
+    /// Imports the plain list `text` into `handle`, which is expected to
+    /// leave it waiting, and returns its number and its questions.
+    fn waiting_import_of(handle: &VaultHandle, text: &str) -> (u64, Vec<FfiImportConflict>) {
+        let (import_id, conflicts, _) = waiting(handle.import_plain_otpauth_list(text.to_string()).unwrap().outcome);
+        (import_id, conflicts)
+    }
+
+    fn has_a_waiting_import(handle: &VaultHandle) -> bool {
+        unlocked(&handle.guard()).unwrap().waiting_import.is_some()
+    }
+
+    /// A draft like [`sample_draft`], for another account.
+    fn draft_for(account: &str, secret_base32: &str) -> FfiEntryDraft {
+        let mut draft = sample_draft();
+        draft.account = account.to_string();
+        draft.secret_base32 = secret_base32.to_string();
+        draft
+    }
+
+    const ASKING_KEY: [u8; 32] = [0x2au8; 32];
+
+    /// A saved vault of three accounts — `alice`, a favourite with a note;
+    /// `bob`, an HOTP entry at counter 5; `carol` — and a list that asks
+    /// about the first two, has the third exactly as the vault has it,
+    /// brings one new account and one line that is not a link.
+    struct AskingVault {
+        dir: PathBuf,
+        path: PathBuf,
+        handle: Arc<VaultHandle>,
+        alice: FfiEntry,
+        bob: FfiEntry,
+        carol: FfiEntry,
+        file_before: Vec<u8>,
+        entries_before: Vec<FfiEntry>,
+    }
+
+    const ASKING_LIST: &str = "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example&digits=8\n\
+                               otpauth://hotp/Example:bob?secret=KRSXG5CTMVRXEZLU&issuer=Example&counter=9\n\
+                               otpauth://totp/Example:carol?secret=MZXW6YTBOI&issuer=Example\n\
+                               otpauth://totp/Example:dave?secret=ONSWG4TFOQ&issuer=Example\n\
+                               not a link at all\n";
+
+    impl AskingVault {
+        fn new(name: &str) -> Self {
+            let dir = unique_temp_dir(name);
+            let path = dir.join(VAULT_FILE_NAME);
+            let handle = open_handle(&path, &ASKING_KEY);
+
+            let alice = handle.add_entry(draft_for("alice", "JBSWY3DPEHPK3PXP")).unwrap();
+            let alice = handle
+                .update_entry(alice.id, alice.issuer, alice.account, Some("the one I use".to_string()))
+                .unwrap();
+            let alice = handle.set_favorite(alice.id, true).unwrap();
+            let mut hotp = draft_for("bob", "KRSXG5CTMVRXEZLU");
+            hotp.otp_type = FfiOtpType::Hotp;
+            hotp.period_secs = None;
+            hotp.counter = Some(5);
+            let bob = handle.add_entry(hotp).unwrap();
+            let carol = handle.add_entry(draft_for("carol", "MZXW6YTBOI")).unwrap();
+
+            let file_before = std::fs::read(&path).unwrap();
+            let entries_before = handle.list_entries().unwrap();
+            Self { dir, path, handle, alice, bob, carol, file_before, entries_before }
+        }
+
+        /// Imports [`ASKING_LIST`], which leaves it waiting with its two
+        /// questions.
+        fn ask(&self) -> (u64, Vec<FfiImportConflict>) {
+            let (import_id, conflicts) = waiting_import_of(&self.handle, ASKING_LIST);
+            assert_eq!(conflicts.len(), 2);
+            (import_id, conflicts)
+        }
+
+        /// Nothing has been changed: the file is byte for byte what it
+        /// was, alone in its directory, and the vault in memory lists what
+        /// it listed.
+        fn assert_untouched(&self, what: &str) {
+            assert_eq!(std::fs::read(&self.path).unwrap(), self.file_before, "{what}: the vault file changed");
+            assert_eq!(file_names_in(&self.dir), vec![VAULT_FILE_NAME.to_string()], "{what}: a file was left behind");
+            assert_eq!(self.handle.list_entries().unwrap(), self.entries_before, "{what}: the vault in memory changed");
+        }
+
+        /// The entries a new session finds in the file.
+        fn on_disk(&self) -> Vec<vault::Entry> {
+            entries_on_disk(&self.path, &ASKING_KEY)
+        }
+    }
+
+    impl Drop for AskingVault {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn an_import_that_has_to_ask_changes_nothing_and_says_exactly_what_it_asks() {
+        let vault = AskingVault::new("asking-first-call");
+
+        let (result, reached) =
+            checkpoints_reached_by(|| vault.handle.import_plain_otpauth_list(ASKING_LIST.to_string()).unwrap());
+
+        // It read its input and went no further: no file was about to be
+        // replaced, and none was.
+        assert_eq!(reached, [Checkpoint::ImportRead]);
+        vault.assert_untouched("an import that asks");
+        assert!(has_a_waiting_import(&vault.handle));
+
+        // The line that is not a link is reported by the first call, as it
+        // always was.
+        assert_eq!(result.bad_lines.len(), 1);
+        assert_eq!(result.bad_lines[0].line_number, 5);
+
+        let (import_id, conflicts, rest) = waiting(result.outcome);
+        // The same number in a signed 64-bit type as in the unsigned one it
+        // crosses the interface in.
+        assert!(import_id < 1 << 63);
+        // What it will do whatever is answered: `dave` is new, `carol` is
+        // here exactly as the list has her.
+        assert_eq!(rest, FfiImportForecast { to_add: 1, to_skip: 1 });
+
+        let totp = |digits| FfiConflictSettings {
+            otp_type: FfiOtpType::Totp,
+            algorithm: FfiAlgorithm::Sha1,
+            digits,
+            period_secs: Some(30),
+            counter: None,
+        };
+        let hotp = |counter| FfiConflictSettings {
+            otp_type: FfiOtpType::Hotp,
+            algorithm: FfiAlgorithm::Sha1,
+            digits: 6,
+            period_secs: None,
+            counter: Some(counter),
+        };
+        assert_eq!(
+            conflicts,
+            [
+                FfiImportConflict {
+                    entry_id: vault.alice.id.clone(),
+                    issuer: Some("Example".to_string()),
+                    account: "alice".to_string(),
+                    on_phone: totp(6),
+                    in_file: totp(8),
+                    // Her note is on the phone and a link carries none:
+                    // that is not a difference, and there is no note of
+                    // the file's to show.
+                    differs: vec![FfiConflictField::Digits],
+                    file_note: None,
+                },
+                FfiImportConflict {
+                    entry_id: vault.bob.id.clone(),
+                    issuer: Some("Example".to_string()),
+                    account: "bob".to_string(),
+                    on_phone: hotp(5),
+                    // The list's counter is ahead of the phone's.
+                    in_file: hotp(9),
+                    differs: vec![FfiConflictField::Counter],
+                    file_note: None,
+                },
+            ]
+        );
+        // The names are the phone's own, as `list_entries` gives them.
+        for (conflict, on_phone) in conflicts.iter().zip([&vault.alice, &vault.bob]) {
+            assert_eq!((&conflict.issuer, &conflict.account), (&on_phone.issuer, &on_phone.account));
+        }
+
+        // Nothing of any seed is in what was returned — the four of the
+        // list, three of which are the vault's too.
+        let shown = format!("{conflicts:?} {rest:?} {:?}", result.bad_lines);
+        for seed in ["JBSWY3DPEHPK3PXP", "KRSXG5CTMVRXEZLU", "MZXW6YTBOI", "ONSWG4TFOQ"] {
+            assert!(!shown.contains(seed), "{shown}");
+        }
+
+        // Reading the vault, in every way there is, leaves the import
+        // waiting and the vault as it was.
+        vault.handle.current_code(vault.alice.id.clone()).unwrap();
+        vault.handle.entry_otpauth_uri(vault.carol.id.clone()).unwrap();
+        vault.handle.export_otpauth_list().unwrap();
+        vault.handle.export_cxf().unwrap();
+        vault.handle.find_duplicate(sample_draft()).unwrap();
+        vault.handle.has_changed_since(0).unwrap();
+        assert_eq!(vault.handle.entries_blocking_export(), Ok(Vec::new()));
+        assert!(has_a_waiting_import(&vault.handle));
+        vault.assert_untouched("reading while an import waits");
+    }
+
+    #[test]
+    fn resolving_an_import_does_what_was_chosen_and_everything_else_in_one_save() {
+        let vault = AskingVault::new("asking-resolve");
+        let (import_id, _) = vault.ask();
+
+        let before = now_unix();
+        let (report, reached) = checkpoints_reached_by(|| {
+            while_watching_the_waiting_import_go("resolve", &vault.handle, || {
+                vault.handle.resolve_import(import_id, vec![FfiConflictChoice::UseFile, FfiConflictChoice::KeepBoth])
+            })
+        });
+        let after = now_unix();
+
+        // One save for all of it: the file was replaced once.
+        assert_eq!(reached, [Checkpoint::ReplacingFile]);
+        // `alice` updated; `bob`'s other entry and `dave` added; `carol`
+        // skipped.
+        assert_eq!(report, Ok(FfiMergeReport { added: 2, updated: 1, skipped: 1 }));
+
+        let listed = vault.handle.list_entries().unwrap();
+        assert_eq!(listed.len(), 5);
+        let by_id = |id: &str| listed.iter().find(|e| e.id == id).unwrap_or_else(|| panic!("{id} is still in the vault"));
+
+        // Use the file's: her own entry, with the one thing the question
+        // showed — eight digits — taken from the file, as changed now.
+        // Everything else of it is as it was: its id, her note (the list
+        // has none to put in its place), that it is a favourite, where it
+        // stands, when it was added.
+        let alice = by_id(&vault.alice.id);
+        assert_eq!(alice, &FfiEntry { digits: 8, updated_at: alice.updated_at, ..vault.alice.clone() });
+        assert_eq!((alice.note.as_deref(), alice.favorite), (Some("the one I use"), true));
+        assert!((before..=after).contains(&alice.updated_at), "{}", alice.updated_at);
+        // Keep both: the phone's exactly as it was, and the file's beside
+        // it.
+        assert_eq!(by_id(&vault.bob.id), &vault.bob);
+        let bobs: Vec<&FfiEntry> = listed.iter().filter(|e| e.account == "bob").collect();
+        assert_eq!(bobs.iter().map(|e| e.counter).collect::<Vec<_>>(), [Some(5), Some(9)]);
+        // What was not asked about: untouched, and added.
+        assert_eq!(by_id(&vault.carol.id), &vault.carol);
+        assert_eq!(listed.iter().filter(|e| e.account == "dave").count(), 1);
+
+        // The file says the same, to a new session — and every one of them
+        // shows a code there.
+        let reopened = open_handle(&vault.path, &ASKING_KEY);
+        assert_eq!(reopened.list_entries().unwrap(), listed);
+        assert_eq!(reopened.current_code(vault.alice.id.clone()).unwrap().code.len(), 8);
+        assert_eq!(file_names_in(&vault.dir), vec![VAULT_FILE_NAME.to_string()]);
+
+        // The import was used up.
+        assert_eq!(
+            vault.handle.resolve_import(import_id, vec![FfiConflictChoice::KeepPhone; 2]),
+            Err(FfiVaultError::NoImportWaiting)
+        );
+    }
+
+    #[test]
+    fn each_choice_does_what_it_says_to_the_ids_the_markers_and_the_counts() {
+        use FfiConflictChoice::{KeepBoth, KeepPhone, UseFile};
+
+        // One account, deleted on the phone and added back by hand with
+        // eight digits; and a backup, made before all that, which has it
+        // with six under the id that was deleted — and nothing else.
+        let source_path = unique_temp_path("asking-choices-source");
+        let source = open_handle(&source_path, &[0x2bu8; 32]);
+        let in_the_backup = source.add_entry(sample_draft()).unwrap();
+        let backup = source.export_to_passphrase(BACKUP_PASSPHRASE.to_string()).unwrap();
+        let _ = std::fs::remove_file(&source_path);
+
+        for choice in [KeepPhone, UseFile, KeepBoth] {
+            let dir = unique_temp_dir("asking-choices");
+            let path = dir.join(VAULT_FILE_NAME);
+            let handle = open_handle(&path, &ASKING_KEY);
+
+            // The phone once had the backup's entry, under its id…
+            let restored = handle.import_ferrumvault(backup.clone(), BACKUP_PASSPHRASE.to_string()).unwrap();
+            assert_eq!(restored.report(), FfiMergeReport { added: 1, updated: 0, skipped: 0 });
+            handle.delete_entry(in_the_backup.id.clone()).unwrap();
+            // …and now has the account again, differently, under another.
+            let mut eight = sample_draft();
+            eight.digits = 8;
+            let on_phone = handle.add_entry(eight).unwrap();
+            let marker = tombstones_of(&handle);
+            assert_eq!(marker.len(), 1);
+            let file_before = std::fs::read(&path).unwrap();
+
+            let result = handle.import_ferrumvault(backup.clone(), BACKUP_PASSPHRASE.to_string()).unwrap();
+            assert_eq!((result.total, result.skipped.len()), (1, 0));
+            let (import_id, conflicts, rest) = waiting(result.outcome);
+            assert_eq!(rest, FfiImportForecast::default());
+            assert_eq!(conflicts.len(), 1);
+            assert_eq!(conflicts[0].entry_id, on_phone.id);
+            assert_eq!(conflicts[0].differs, [FfiConflictField::Digits]);
+            assert_eq!((conflicts[0].on_phone.digits, conflicts[0].in_file.digits), (8, 6));
+            assert_eq!(std::fs::read(&path).unwrap(), file_before, "{choice:?}: asking changed the file");
+
+            let before = now_unix();
+            let report = handle.resolve_import(import_id, vec![choice]).unwrap();
+            let after = now_unix();
+            let stored = entries_on_disk(&path, &ASKING_KEY);
+            let markers = tombstones_of(&handle);
+            let digits_by_id = |id: &str| stored.iter().find(|e| e.id.to_string() == id).map(|e| e.digits);
+
+            match choice {
+                KeepPhone => {
+                    // The phone's stays as it is; the backup's does not
+                    // come back; its marker stays.
+                    assert_eq!(report, FfiMergeReport { added: 0, updated: 0, skipped: 1 });
+                    assert_eq!(handle.list_entries().unwrap(), vec![on_phone.clone()]);
+                    assert_eq!(markers, marker);
+                }
+                UseFile => {
+                    // The phone's own entry, with the backup's digits, as
+                    // changed now — and otherwise as it was. The id that
+                    // was deleted stays deleted, and no marker is made for
+                    // anything: nothing was deleted.
+                    assert_eq!(report, FfiMergeReport { added: 0, updated: 1, skipped: 0 });
+                    assert_eq!(stored.len(), 1);
+                    assert_eq!((digits_by_id(&on_phone.id), digits_by_id(&in_the_backup.id)), (Some(6), None));
+                    assert!((before..=after).contains(&stored[0].updated_at));
+                    let listed = handle.list_entries().unwrap();
+                    assert_eq!(listed, vec![FfiEntry { digits: 6, updated_at: listed[0].updated_at, ..on_phone.clone() }]);
+                    assert_eq!(markers, marker);
+                }
+                KeepBoth => {
+                    // Both: the phone's as it was, and the backup's back
+                    // under its own id — restored, so its marker is gone
+                    // and it reads as changed now.
+                    assert_eq!(report, FfiMergeReport { added: 1, updated: 0, skipped: 0 });
+                    assert_eq!((digits_by_id(&on_phone.id), digits_by_id(&in_the_backup.id)), (Some(8), Some(6)));
+                    assert!(markers.is_empty());
+                    let came_back = stored.iter().find(|e| e.id.to_string() == in_the_backup.id).unwrap();
+                    assert!((before..=after).contains(&came_back.updated_at));
+                }
+            }
+            // Whatever was chosen, the phone's id is still live — an
+            // import never deletes — and what is in memory is what is in
+            // the file.
+            assert!(digits_by_id(&on_phone.id).is_some(), "{choice:?}");
+            assert_eq!(open_handle(&path, &ASKING_KEY).list_entries().unwrap(), handle.list_entries().unwrap());
+            assert_eq!(tombstones_of(&open_handle(&path, &ASKING_KEY)), markers);
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn several_entries_of_a_file_asked_about_against_one_account_are_each_answered_on_their_own() {
+        use FfiConflictChoice::{KeepBoth, KeepPhone, UseFile};
+        // The phone has `alice` with six digits (and her note); the list
+        // has her with seven and with eight.
+        let list = "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example&digits=7\n\
+                    otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example&digits=8\n";
+        // (answers, the digits of what the vault then holds of her — the
+        // phone's id first — and the counts)
+        type Case = ([FfiConflictChoice; 2], Vec<u32>, (u32, u32, u32));
+        let cases: [Case; 5] = [
+            ([KeepPhone, KeepPhone], vec![6], (0, 0, 2)),
+            ([KeepBoth, KeepBoth], vec![6, 7, 8], (2, 0, 0)),
+            ([UseFile, KeepPhone], vec![7], (0, 1, 1)),
+            ([KeepBoth, UseFile], vec![8, 7], (1, 1, 0)),
+            // "Use the file's" for both: the file has two and both were
+            // asked for. The second does not take the first one's place.
+            ([UseFile, UseFile], vec![7, 8], (1, 1, 0)),
+        ];
+        for (choices, digits, (added, updated, skipped)) in cases {
+            let vault = AskingVault::new("asking-several");
+            let (import_id, conflicts) = waiting_import_of(&vault.handle, list);
+            assert_eq!(conflicts.iter().map(|c| c.entry_id.as_str()).collect::<Vec<_>>(), [vault.alice.id.as_str(); 2]);
+            assert_eq!(conflicts.iter().map(|c| c.in_file.digits).collect::<Vec<_>>(), [7, 8]);
+            // Each is set beside the phone's entry as it is now — not the
+            // second beside whatever the first one's answer will make of it
+            // — and offers its digits, and nothing else: the list has no
+            // note to offer against hers.
+            assert!(conflicts.iter().all(|c| c.on_phone.digits == 6 && c.differs == [FfiConflictField::Digits] && c.file_note.is_none()));
+
+            let report = vault.handle.resolve_import(import_id, choices.to_vec()).unwrap();
+            assert_eq!(report, FfiMergeReport { added, updated, skipped }, "{choices:?}");
+            let alices: Vec<vault::Entry> = vault.on_disk().into_iter().filter(|e| e.account == "alice").collect();
+            assert_eq!(alices.iter().map(|e| e.digits).collect::<Vec<_>>(), digits, "{choices:?}");
+            assert_eq!(alices[0].id.to_string(), vault.alice.id, "{choices:?}: her id on the phone is still hers");
+            // Whatever was done to her entry on the phone, her note and
+            // her star were not part of it.
+            assert_eq!((alices[0].note.as_deref(), alices[0].favorite), (Some("the one I use"), true), "{choices:?}");
+            assert_eq!(vault.on_disk().len(), 2 + digits.len(), "{choices:?}: bob and carol are as they were");
+        }
+    }
+
+    #[test]
+    fn a_phone_entry_whose_version_the_file_itself_holds_is_not_asked_about() {
+        // The phone has `carol` with six digits. The list has her twice —
+        // with six digits, exactly as the phone has her, and with eight:
+        // two accounts of that name, kept side by side wherever the list
+        // came from. The first is the phone's own, and is skipped. The
+        // second is not measured against it — the list's own first entry
+        // is that — so nothing is asked, and it comes in.
+        //
+        // (Asked about against the phone's entry, "Use the file's" would
+        // have left the phone with the eight-digit one alone: one of the
+        // file's two, and without the one both had.)
+        let both = "otpauth://totp/Example:carol?secret=MZXW6YTBOI&issuer=Example\n\
+                    otpauth://totp/Example:carol?secret=MZXW6YTBOI&issuer=Example&digits=8\n";
+        let other_way_round = "otpauth://totp/Example:carol?secret=MZXW6YTBOI&issuer=Example&digits=8\n\
+                               otpauth://totp/Example:carol?secret=MZXW6YTBOI&issuer=Example\n";
+        let digits_of_carol = |vault: &AskingVault| -> Vec<(String, u32)> {
+            vault.on_disk().into_iter().filter(|e| e.account == "carol").map(|e| (e.id.to_string(), e.digits)).collect()
+        };
+
+        for list in [both, other_way_round] {
+            let vault = AskingVault::new("asking-file-has-both");
+            let (result, reached) = checkpoints_reached_by(|| vault.handle.import_plain_otpauth_list(list.to_string()).unwrap());
+            assert_eq!(result.report(), FfiMergeReport { added: 1, updated: 0, skipped: 1 });
+            assert_eq!(reached, [Checkpoint::ImportRead, Checkpoint::ReplacingFile], "carried out by the one call");
+            assert!(!has_a_waiting_import(&vault.handle));
+            let carols = digits_of_carol(&vault);
+            assert_eq!(carols.iter().map(|(_, digits)| *digits).collect::<Vec<_>>(), [6, 8]);
+            assert_eq!(carols[0].0, vault.carol.id);
+            assert_eq!(vault.handle.list_entries().unwrap().iter().find(|e| e.id == vault.carol.id), Some(&vault.carol), "untouched");
+        }
+
+        // The same for an account the phone has used and annotated since
+        // the file was made: `bob` is at counter 5 on the phone; the list
+        // has him at 2 — which is the phone's version, only older — and
+        // again with eight digits.
+        let vault = AskingVault::new("asking-file-has-both-older");
+        let list = "otpauth://hotp/Example:bob?secret=KRSXG5CTMVRXEZLU&issuer=Example&counter=2\n\
+                    otpauth://hotp/Example:bob?secret=KRSXG5CTMVRXEZLU&issuer=Example&counter=2&digits=8\n";
+        let result = vault.handle.import_plain_otpauth_list(list.to_string()).unwrap();
+        assert_eq!(result.report(), FfiMergeReport { added: 1, updated: 0, skipped: 1 });
+        assert_eq!(vault.handle.list_entries().unwrap().iter().find(|e| e.id == vault.bob.id), Some(&vault.bob), "still at 5");
+
+        // With only the eight-digit line in the list, the file does not
+        // hold the phone's version: there is something to choose, and it
+        // is asked. "Use the file's" then edits her entry — the same id,
+        // eight digits.
+        let vault = AskingVault::new("asking-file-has-one");
+        let (import_id, conflicts) =
+            waiting_import_of(&vault.handle, "otpauth://totp/Example:carol?secret=MZXW6YTBOI&issuer=Example&digits=8");
+        assert_eq!((conflicts.len(), conflicts[0].entry_id.as_str()), (1, vault.carol.id.as_str()));
+        assert_eq!(
+            vault.handle.resolve_import(import_id, vec![FfiConflictChoice::UseFile]),
+            Ok(FfiMergeReport { added: 0, updated: 1, skipped: 0 })
+        );
+        assert_eq!(digits_of_carol(&vault), [(vault.carol.id.clone(), 8)]);
+    }
+
+    #[test]
+    fn a_file_that_has_no_note_or_is_behind_in_its_counter_asks_nothing_about_them() {
+        // What a person does with an account after importing it: writes a
+        // note on it, and uses it. Neither makes the file they imported it
+        // from "different" — the file has nothing the phone lacks.
+        let vault = AskingVault::new("asking-nothing-to-offer");
+        // `alice` has a note and the list has none; `bob` is at 5 and the
+        // list has him at 3, at 5, and with no note; `carol` as she is.
+        let list = "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example\n\
+                    otpauth://hotp/Example:bob?secret=KRSXG5CTMVRXEZLU&issuer=Example&counter=3\n\
+                    otpauth://hotp/Example:bob?secret=KRSXG5CTMVRXEZLU&issuer=Example&counter=5\n\
+                    otpauth://totp/Example:carol?secret=MZXW6YTBOI&issuer=Example\n";
+        let result = vault.handle.import_plain_otpauth_list(list.to_string()).unwrap();
+        assert_eq!(result.report(), FfiMergeReport { added: 0, updated: 0, skipped: 4 });
+        assert_eq!(vault.handle.list_entries().unwrap(), vault.entries_before, "her note and his counter are as they were");
+
+        // A counter that is ahead is something the phone has not got, and
+        // is asked about — and "Use the file's" takes it, and nothing else.
+        let (import_id, conflicts) =
+            waiting_import_of(&vault.handle, "otpauth://hotp/Example:bob?secret=KRSXG5CTMVRXEZLU&issuer=Example&counter=6");
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].differs, [FfiConflictField::Counter]);
+        assert_eq!((conflicts[0].on_phone.counter, conflicts[0].in_file.counter), (Some(5), Some(6)));
+        vault.handle.resolve_import(import_id, vec![FfiConflictChoice::UseFile]).unwrap();
+        let bob = vault.handle.list_entries().unwrap().into_iter().find(|e| e.id == vault.bob.id).unwrap();
+        assert_eq!(bob, FfiEntry { counter: Some(6), updated_at: bob.updated_at, ..vault.bob.clone() });
+
+        // Where digits differ and the counter is behind, the question is
+        // about the digits alone — the file's counter is shown as it is,
+        // is not named, and is not taken.
+        let (import_id, conflicts) = waiting_import_of(
+            &vault.handle,
+            "otpauth://hotp/Example:bob?secret=KRSXG5CTMVRXEZLU&issuer=Example&counter=1&digits=8",
+        );
+        assert_eq!(conflicts[0].differs, [FfiConflictField::Digits]);
+        assert_eq!((conflicts[0].on_phone.counter, conflicts[0].in_file.counter), (Some(6), Some(1)));
+        vault.handle.resolve_import(import_id, vec![FfiConflictChoice::UseFile]).unwrap();
+        let bob = vault.handle.list_entries().unwrap().into_iter().find(|e| e.id == vault.bob.id).unwrap();
+        assert_eq!((bob.digits, bob.counter), (8, Some(6)), "eight digits, and not wound back");
+    }
+
+    #[test]
+    fn cancelling_an_import_leaves_the_file_byte_identical_and_wipes_what_was_waiting() {
+        let vault = AskingVault::new("asking-cancel");
+        let (import_id, _) = vault.ask();
+
+        // Another import's number cancels nothing.
+        assert_eq!(vault.handle.cancel_import(import_id + 1_000), Ok(()));
+        assert!(has_a_waiting_import(&vault.handle));
+
+        let (cancelled, reached) = checkpoints_reached_by(|| {
+            while_watching_the_waiting_import_go("cancel", &vault.handle, || vault.handle.cancel_import(import_id))
+        });
+        assert_eq!(cancelled, Ok(()));
+        assert_eq!(reached, [], "a cancel writes nothing");
+        vault.assert_untouched("a cancelled import");
+
+        // It is gone: there is nothing to resolve, and cancelling again is
+        // nothing.
+        assert_eq!(
+            vault.handle.resolve_import(import_id, vec![FfiConflictChoice::KeepBoth; 2]),
+            Err(FfiVaultError::NoImportWaiting)
+        );
+        assert_eq!(vault.handle.cancel_import(import_id), Ok(()));
+        vault.assert_untouched("after the cancel");
+
+        // And the same file can be imported again, from the start.
+        let (again, _) = vault.ask();
+        assert_ne!(again, import_id, "another import, another number");
+    }
+
+    #[test]
+    fn locking_wipes_an_import_that_is_waiting_where_it_is_and_leaves_the_file_byte_identical() {
+        let vault = AskingVault::new("asking-lock");
+        let (import_id, _) = vault.ask();
+
+        let before = {
+            let guard = vault.handle.guard();
+            let state = unlocked(&guard).unwrap();
+            // The import holds every entry of the list — the four that
+            // parsed — whatever it was going to do with each.
+            let held: Vec<&str> =
+                state.waiting_import.as_ref().unwrap().prepared.entries().iter().map(|e| e.secret.expose().as_str()).collect();
+            assert_eq!(held, ["JBSWY3DPEHPK3PXP", "KRSXG5CTMVRXEZLU", "MZXW6YTBOI", "ONSWG4TFOQ"]);
+            where_the_secrets_are(state)
+        };
+        assert_eq!((before.seeds.len(), before.waiting_seeds.len()), (3, 4));
+        // None of the import's seeds is inline in the state, and none
+        // shares a buffer with the vault's own copy of the same seed.
+        let (state_at, state_size) = before.state;
+        assert!(before.waiting_seeds.iter().all(|(address, _)| !(state_at..state_at + state_size).contains(address)));
+        assert!(before.waiting_seeds.iter().all(|seed| !before.seeds.contains(seed)));
+
+        // Locked: `lock` showed its wiped state once, with the key, the
+        // vault's seeds and the import's seeds all zero where they had
+        // been, the import still in the state.
+        assert_eq!(lock_and_look(&vault.handle, &before), 1);
+        assert!(vault.handle.guard().is_none());
+
+        // Nothing was written, and nothing can be: the import is not
+        // resolved and cannot be.
+        assert_eq!(std::fs::read(&vault.path).unwrap(), vault.file_before);
+        assert_eq!(file_names_in(&vault.dir), vec![VAULT_FILE_NAME.to_string()]);
+        assert_eq!(
+            vault.handle.resolve_import(import_id, vec![FfiConflictChoice::KeepBoth; 2]),
+            Err(FfiVaultError::Locked)
+        );
+        assert_eq!(vault.handle.cancel_import(import_id), Err(FfiVaultError::Locked));
+        assert_eq!(std::fs::read(&vault.path).unwrap(), vault.file_before);
+
+        // A new session finds the vault as it was, and no import waiting:
+        // its number means nothing to another handle.
+        let next = open_handle(&vault.path, &ASKING_KEY);
+        assert_eq!(next.list_entries().unwrap(), vault.entries_before);
+        assert!(!has_a_waiting_import(&next));
+        assert_eq!(next.resolve_import(import_id, vec![FfiConflictChoice::KeepBoth; 2]), Err(FfiVaultError::NoImportWaiting));
+    }
+
+    #[test]
+    fn dropping_the_last_reference_to_a_handle_drops_an_import_that_is_waiting_in_it() {
+        let dir = unique_temp_dir("asking-drop");
+        let path = dir.join(VAULT_FILE_NAME);
+        let handle = open_handle(&path, &ASKING_KEY);
+        handle.add_entry(sample_draft()).unwrap();
+        let file_before = std::fs::read(&path).unwrap();
+        waiting_import_of(&handle, &asking_about(&sample_draft(), "&digits=8"));
+        let state = state_of(&handle);
+
+        // Not while another reference is alive — which is why the shell
+        // calls `lock`, and why `lock` wipes the import in place…
+        let other = Arc::clone(&handle);
+        drop(handle);
+        assert!(state.upgrade().is_some());
+        assert!(has_a_waiting_import(&other));
+        // …but when the last one goes, the state goes, and the import is a
+        // field of that state. (What it holds are the types that overwrite
+        // themselves when dropped; `tests/freed_blocks.rs` looks at the
+        // memory that is given back.)
+        drop(other);
+        assert!(state.upgrade().is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), file_before, "an import that was never answered wrote nothing");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_wrong_number_of_choices_changes_nothing_and_the_import_goes_on_waiting() {
+        let vault = AskingVault::new("asking-wrong-count");
+        let (import_id, _) = vault.ask();
+        let keep = FfiConflictChoice::KeepBoth;
+
+        for got in [0usize, 1, 3, 100] {
+            assert_eq!(
+                vault.handle.resolve_import(import_id, vec![keep; got]),
+                Err(FfiVaultError::WrongNumberOfChoices { expected: 2, got: got as u32 }),
+                "{got} choices"
+            );
+            vault.assert_untouched("the wrong number of choices");
+            assert!(has_a_waiting_import(&vault.handle), "{got} choices: the import was dropped");
+        }
+        // What the error says is two numbers.
+        assert_eq!(
+            FfiVaultError::WrongNumberOfChoices { expected: 2, got: 3 }.to_string(),
+            "the import asks about 2 accounts and was given 3 choices"
+        );
+
+        // The same import, still: with one choice for each it is carried
+        // out.
+        assert_eq!(
+            vault.handle.resolve_import(import_id, vec![keep, keep]),
+            Ok(FfiMergeReport { added: 3, updated: 0, skipped: 1 })
+        );
+        assert_eq!(vault.on_disk().len(), 6);
+    }
+
+    #[test]
+    fn choices_are_never_applied_to_an_import_other_than_the_one_they_were_made_for() {
+        let vault = AskingVault::new("asking-another-import");
+
+        // The first import asks about `alice` and `bob`. Before it is
+        // answered a second one is started — a second file picked, a
+        // second code scanned — which asks about `carol` and `bob`: as
+        // many questions, about other accounts.
+        let (first, first_conflicts) = vault.ask();
+        let second_list = "otpauth://totp/Example:carol?secret=MZXW6YTBOI&issuer=Example&digits=7\n\
+                           otpauth://hotp/Example:bob?secret=KRSXG5CTMVRXEZLU&issuer=Example&counter=77\n";
+        let (second, second_conflicts) =
+            while_watching_the_waiting_import_go("another import", &vault.handle, || waiting_import_of(&vault.handle, second_list));
+        assert_ne!(first, second);
+        assert_eq!(first_conflicts.len(), second_conflicts.len());
+        assert_eq!(second_conflicts[0].entry_id, vault.carol.id);
+
+        // The answers made on the first import's screen arrive now. They
+        // are not applied to the second import's questions, though there
+        // are as many: nothing happens, and the second is still waiting.
+        let answers_to_the_first = vec![FfiConflictChoice::UseFile, FfiConflictChoice::KeepBoth];
+        assert_eq!(vault.handle.resolve_import(first, answers_to_the_first), Err(FfiVaultError::NoImportWaiting));
+        vault.assert_untouched("answers to an import that is gone");
+        // Nor does cancelling the first one cancel the second.
+        assert_eq!(vault.handle.cancel_import(first), Ok(()));
+        assert!(has_a_waiting_import(&vault.handle));
+
+        // The second, answered as itself.
+        assert_eq!(
+            vault.handle.resolve_import(second, vec![FfiConflictChoice::UseFile, FfiConflictChoice::KeepPhone]),
+            Ok(FfiMergeReport { added: 0, updated: 1, skipped: 1 })
+        );
+        let stored = vault.on_disk();
+        assert_eq!(stored.len(), 3);
+        assert_eq!(stored.iter().find(|e| e.account == "carol").unwrap().digits, 7);
+        assert_eq!(stored.iter().find(|e| e.account == "alice").unwrap().digits, 6, "the first import's answer for her went nowhere");
+
+        // An import that fails to read its file ends the one that was
+        // waiting too: it started. (`carol` has seven digits by now, so the
+        // list asks about her as well.)
+        let (waiting_again, conflicts) = waiting_import_of(&vault.handle, ASKING_LIST);
+        assert_eq!(conflicts.len(), 3);
+        while_watching_the_waiting_import_go("an import that fails", &vault.handle, || {
+            assert!(matches!(vault.handle.import_cxf("not a file".to_string()), Err(FfiVaultError::CxfMalformed(_))));
+        });
+        assert!(!has_a_waiting_import(&vault.handle));
+        assert_eq!(
+            vault.handle.resolve_import(waiting_again, vec![FfiConflictChoice::KeepBoth; 3]),
+            Err(FfiVaultError::NoImportWaiting)
+        );
+
+        // And so does one that asks nothing: it is carried out, and
+        // nothing is left waiting behind it.
+        waiting_import_of(&vault.handle, ASKING_LIST);
+        let (result, reached) = checkpoints_reached_by(|| {
+            while_watching_the_waiting_import_go("an import that asks nothing", &vault.handle, || {
+                vault.handle.import_plain_otpauth_list("otpauth://totp/Example:erin?secret=ONSWG4TFOQ&issuer=Example".to_string())
+            })
+        });
+        assert_eq!(result.unwrap().report(), FfiMergeReport { added: 1, updated: 0, skipped: 0 });
+        assert_eq!(reached, [Checkpoint::ImportRead, Checkpoint::ReplacingFile]);
+        assert!(!has_a_waiting_import(&vault.handle));
+    }
+
+    /// Whether a call of the table of calls changes the vault — and so ends
+    /// an import that is waiting — or only reads it.
+    fn only_reads(name: &str) -> bool {
+        matches!(
+            name,
+            "list_entries"
+                | "find_duplicate"
+                | "current_code"
+                | "next_code"
+                | "entry_otpauth_uri"
+                | "has_changed_since"
+                | "export_otpauth_list"
+                | "export_cxf"
+                | "export_to_passphrase"
+                | "entries_blocking_export"
+        )
+    }
+
+    #[test]
+    fn every_call_that_changes_the_vault_ends_an_import_that_is_waiting_and_no_call_that_reads_does() {
+        // For every exported method there is: an import is left waiting,
+        // the method is called, and then the answers arrive. If the call
+        // changed the vault — or could have — the import is gone, wiped
+        // where it was, and the answers are refused: they were to
+        // questions about the vault as it was. If the call only read, the
+        // import is still there and is carried out.
+        let backup = a_backup();
+        let names: Vec<&str> = {
+            let vault = LockTestVault::new("asking-table-names");
+            one_call_of_every_method(&vault, &backup).iter().map(|(name, _)| *name).collect()
+        };
+        let (mut ended, mut left) = (0, 0);
+
+        for (index, name) in names.iter().enumerate() {
+            // The two calls whose business a waiting import is are tested
+            // on their own.
+            if matches!(*name, "resolve_import" | "cancel_import") {
+                continue;
+            }
+            let vault = LockTestVault::new("asking-table");
+            let (_, call) = one_call_of_every_method(&vault, &backup).swap_remove(index);
+            // The account the vault's first entry is, with eight digits.
+            let (import_id, conflicts) = waiting_import_of(&vault.handle, &asking_about(&sample_draft(), "&digits=8"));
+            assert_eq!(conflicts.len(), 1, "{name}");
+            assert_eq!(conflicts[0].entry_id, vault.totp.id, "{name}");
+            let answer = || vault.handle.resolve_import(import_id, vec![FfiConflictChoice::UseFile]);
+            let digits = || vault.handle.list_entries().unwrap().iter().find(|e| e.id == vault.totp.id).map(|e| e.digits);
+
+            if only_reads(name) {
+                assert_eq!(call(&vault.handle), Ok(()), "{name}");
+                assert!(has_a_waiting_import(&vault.handle), "{name} only reads, and ended the import");
+                vault.assert_file_untouched(name);
+                assert_eq!(answer(), Ok(FfiMergeReport { added: 0, updated: 1, skipped: 0 }), "{name}");
+                assert_eq!(digits(), Some(8), "{name}");
+                left += 1;
+            } else {
+                let result = while_watching_the_waiting_import_go(name, &vault.handle, || call(&vault.handle));
+                assert_eq!(result, Ok(()), "{name}");
+                assert_eq!(answer(), Err(FfiVaultError::NoImportWaiting), "{name}");
+                // The answer did nothing: the entry it was about is as the
+                // call left it — or, if the call deleted it, gone — and
+                // never has eight digits.
+                assert_ne!(digits(), Some(8), "{name}");
+                ended += 1;
+            }
+        }
+        // Six changes and eight imports end it; ten readers do not.
+        assert_eq!((ended, left), (14, 10));
+        assert_eq!(names.len(), ended + left + 2);
+
+        // A call that would change the vault and is refused, or whose save
+        // fails, ends the import all the same: it was let in to change it.
+        let vault = LockTestVault::new("asking-refused-change");
+        let (import_id, _) = waiting_import_of(&vault.handle, &asking_about(&sample_draft(), "&digits=8"));
+        while_watching_the_waiting_import_go("a refused edit", &vault.handle, || {
+            assert_eq!(
+                vault.handle.update_entry("no such id".to_string(), None, "x".to_string(), None).unwrap_err(),
+                FfiVaultError::EntryNotFound
+            );
+        });
+        vault.assert_file_untouched("a refused edit");
+        assert_eq!(
+            vault.handle.resolve_import(import_id, vec![FfiConflictChoice::UseFile]),
+            Err(FfiVaultError::NoImportWaiting)
+        );
+    }
+
+    #[test]
+    fn a_save_that_fails_while_resolving_leaves_the_file_and_the_vault_as_they_were_and_the_import_is_gone() {
+        let vault = AskingVault::new("asking-save-fails");
+        let (import_id, _) = vault.ask();
+        let choices = || vec![FfiConflictChoice::UseFile, FfiConflictChoice::KeepBoth];
+
+        {
+            let _blocked = BlockedWrites::on(&vault.path);
+            let result =
+                while_watching_the_waiting_import_go("a failed save", &vault.handle, || vault.handle.resolve_import(import_id, choices()));
+            assert!(matches!(result, Err(FfiVaultError::Io(_))), "{result:?}");
+
+            // Not one answer was applied, in memory or on disk: all of it
+            // or none of it.
+            assert_eq!(std::fs::read(&vault.path).unwrap(), vault.file_before);
+            assert_eq!(vault.handle.list_entries().unwrap(), vault.entries_before);
+            // And the import is gone — wiped, above — not kept for another
+            // try: the user starts again from the file.
+            assert_eq!(vault.handle.resolve_import(import_id, choices()), Err(FfiVaultError::NoImportWaiting));
+        }
+        vault.assert_untouched("after the failed save");
+        assert_eq!(open_handle(&vault.path, &ASKING_KEY).list_entries().unwrap(), vault.entries_before);
+
+        // With writes working again, the same file imports as it would
+        // have.
+        let (again, _) = vault.ask();
+        assert_eq!(vault.handle.resolve_import(again, choices()), Ok(FfiMergeReport { added: 2, updated: 1, skipped: 1 }));
+        assert_eq!(vault.on_disk().len(), 5);
+    }
+
+    #[test]
+    fn an_import_is_used_up_by_its_answer_even_if_carrying_it_out_panics() {
+        // No panic is known in a merge, a seal or a read-back. One is made
+        // here, at the last point before the file is replaced — the merge
+        // is done, the new file is sealed and has been read back — to hold
+        // `resolve_import` to what it says: the import is used up by the
+        // call, however the call ends. (A panic in an exported call does
+        // not end the app: UniFFI catches it at the boundary, and the
+        // handle goes on being used.)
+        let vault = AskingVault::new("asking-panic");
+        let (import_id, _) = vault.ask();
+        let state = state_of(&vault.handle);
+        let choices = || vec![FfiConflictChoice::UseFile, FfiConflictChoice::KeepBoth];
+        const INJECTED: &str = "a panic injected where the file is about to be replaced";
+
+        // (`resume_unwind` is a panic without its message on stderr: it
+        // unwinds through the same destructors and poisons the same mutex.)
+        let (panicked, reached) = run_with_checkpoints(
+            |point| {
+                if point == Checkpoint::ReplacingFile {
+                    std::panic::resume_unwind(Box::new(INJECTED));
+                }
+            },
+            || {
+                // The import is wiped where it is, in the handle, once —
+                // seen from inside the unwind, judged after it.
+                while_watching_the_waiting_import_go("a panic while resolving", &vault.handle, || {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vault.handle.resolve_import(import_id, choices())))
+                })
+            },
+        );
+        assert_eq!(reached, [Checkpoint::ReplacingFile], "the work got as far as the write, and no further");
+        let payload = panicked.expect_err("the call panicked");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&INJECTED));
+        // It was a panic with the handle's mutex held, like any in there.
+        assert!(vault.handle.inner.is_poisoned());
+
+        // The import is gone, and cannot be answered again…
+        assert!(!has_a_waiting_import(&vault.handle));
+        assert_eq!(vault.handle.resolve_import(import_id, choices()), Err(FfiVaultError::NoImportWaiting));
+        assert_eq!(vault.handle.cancel_import(import_id), Ok(()));
+        // …not one answer was applied, in memory or on disk, and no file
+        // was left behind…
+        vault.assert_untouched("after the panic");
+        // …and the vault is still open: the same state, its seeds whole.
+        assert!(state.upgrade().is_some(), "the vault itself was not dropped");
+        assert_eq!(vault.handle.current_code(vault.alice.id.clone()).unwrap().code.len(), 6);
+        assert_eq!(open_handle(&vault.path, &ASKING_KEY).list_entries().unwrap(), vault.entries_before);
+
+        // The handle works: the same file, imported again and answered,
+        // is carried out…
+        let (again, _) = vault.ask();
+        assert_ne!(again, import_id);
+        assert_eq!(vault.handle.resolve_import(again, choices()), Ok(FfiMergeReport { added: 2, updated: 1, skipped: 1 }));
+        assert_eq!(vault.on_disk().len(), 5);
+        // …and it still locks.
+        vault.handle.lock();
+        assert!(state.upgrade().is_none());
+        assert_eq!(vault.handle.list_entries(), Err(FfiVaultError::Locked));
+    }
+
+    #[test]
+    fn an_import_that_asks_nothing_and_panics_as_it_is_saved_leaves_nothing_waiting_and_changes_nothing() {
+        // The other way an import is carried out — by the call that read
+        // it, with nothing to ask — never puts the import in the handle at
+        // all: a panic there has nothing to leave waiting. (The file's
+        // entries are a local of that call, dropped by the unwind; they
+        // are of the type that overwrites itself when dropped, which is
+        // tested where the type is, in `crypto`.)
+        let vault = AskingVault::new("asking-nothing-panic");
+        let (panicked, reached) = run_with_checkpoints(
+            |point| {
+                if point == Checkpoint::ReplacingFile {
+                    std::panic::resume_unwind(Box::new("injected"));
+                }
+            },
+            || {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    vault.handle.import_plain_otpauth_list("otpauth://totp/Example:erin?secret=ONSWG4TFOQ&issuer=Example".to_string())
+                }))
+            },
+        );
+        assert!(panicked.is_err());
+        assert_eq!(reached, [Checkpoint::ImportRead, Checkpoint::ReplacingFile]);
+        assert!(!has_a_waiting_import(&vault.handle));
+        vault.assert_untouched("after the panic");
+    }
+
+    #[test]
+    fn the_numbers_imports_are_known_by_start_at_a_random_point_in_each_run() {
+        // The property is about two runs of the app, and a test is one
+        // process. What one process can show:
+        //
+        // 1. Where a run starts counting is drawn from the operating
+        //    system's random source — drawn again, it is another number —
+        //    and is one of 2^62: below 2^62 always, in its upper half as
+        //    often as its lower. (That sixty-four draws hold a repeat, or
+        //    all fall in one half, is a chance of less than one in 2^50.)
+        let drawn: Vec<u64> = (0..64).map(|_| first_import_id()).collect();
+        assert!(drawn.iter().all(|start| *start < 1 << 62), "{drawn:?}");
+        assert_eq!(drawn.iter().collect::<std::collections::HashSet<_>>().len(), drawn.len(), "{drawn:?}");
+        assert!(drawn.iter().any(|start| *start >= 1 << 61) && drawn.iter().any(|start| *start < 1 << 61), "{drawn:?}");
+
+        // 2. This run's numbers come from such a point and count up from
+        //    it. (Every test in this process draws from the one sequence,
+        //    so the next number is later, not necessarily the next one.)
+        let vault = AskingVault::new("asking-numbers");
+        let (first, _) = vault.ask();
+        assert_eq!(vault.handle.cancel_import(first), Ok(()));
+        let (second, _) = vault.ask();
+        assert!(first < second && second - first < 100_000, "{first} then {second}");
+        assert!(second < 1 << 63);
+
+        // 3. The numbers a run that counted from 1 gave out — as every run
+        //    did until 2026-12-12 — name nothing here. This is the case
+        //    that was found: a list of questions kept across the death of
+        //    the process, answered in the next one, where the first import
+        //    to wait was number 1 again. Each is sent with as many choices
+        //    as the import that *is* waiting has questions, and none is
+        //    applied to it. (This process hands out a few hundred numbers
+        //    in all; that its starting point is within a thousand of
+        //    nought is a chance of one in 2^52.)
+        let as_many_choices = || vec![FfiConflictChoice::UseFile, FfiConflictChoice::KeepBoth];
+        for kept_from_an_earlier_run in (0..=1_000).chain([first, u64::MAX]) {
+            assert_eq!(
+                vault.handle.resolve_import(kept_from_an_earlier_run, as_many_choices()),
+                Err(FfiVaultError::NoImportWaiting),
+                "{kept_from_an_earlier_run}"
+            );
+        }
+        assert!(has_a_waiting_import(&vault.handle));
+        vault.assert_untouched("answers that name no import of this run");
+
+        // The import that is waiting is answered by its own number.
+        assert_eq!(vault.handle.resolve_import(second, as_many_choices()), Ok(FfiMergeReport { added: 2, updated: 1, skipped: 1 }));
+    }
+
+    #[test]
+    fn a_lock_that_lands_between_the_question_and_the_answer_ends_the_import_and_the_answer_is_refused() {
+        // The app locks while the list of questions is on screen; the
+        // shell locks its handle; the answers come afterwards.
+        let vault = AskingVault::new("asking-lock-between");
+        let (import_id, _) = vault.ask();
+        let state = state_of(&vault.handle);
+
+        vault.handle.lock();
+        assert!(state.upgrade().is_none(), "the state the import waited in is gone");
+        let (result, reached) =
+            checkpoints_reached_by(|| vault.handle.resolve_import(import_id, vec![FfiConflictChoice::KeepBoth; 2]));
+        assert_eq!(result, Err(FfiVaultError::Locked));
+        assert_eq!(reached, [], "nothing was about to be written");
+        assert_eq!(std::fs::read(&vault.path).unwrap(), vault.file_before);
+        assert_eq!(file_names_in(&vault.dir), vec![VAULT_FILE_NAME.to_string()]);
+    }
+
+    #[test]
+    fn a_lock_that_lands_as_an_import_is_about_to_ask_leaves_nothing_waiting() {
+        // The file is read and the lock lands before the import takes the
+        // mutex: `Locked`, as for any import — and nothing is left waiting
+        // in a handle that is locked.
+        let vault = AskingVault::new("asking-lock-at-read");
+        let handle = Arc::clone(&vault.handle);
+        let (result, reached) = run_with_checkpoints(
+            move |point| {
+                if point == Checkpoint::ImportRead {
+                    handle.lock();
+                }
+            },
+            || vault.handle.import_plain_otpauth_list(ASKING_LIST.to_string()),
+        );
+        assert_eq!(result.unwrap_err(), FfiVaultError::Locked);
+        assert_eq!(reached, [Checkpoint::ImportRead]);
+        assert!(vault.handle.guard().is_none());
+        assert_eq!(std::fs::read(&vault.path).unwrap(), vault.file_before);
+    }
+
+    #[test]
+    fn a_list_of_questions_is_no_larger_than_the_file_that_raised_them() {
+        // The phone has one account with as long a note as a note can be,
+        // and the file has that account five hundred times over, each with
+        // a short note of its own. Every one is a question about the same
+        // entry. The phone's note is in none of them — it is on the entry,
+        // which the app has — so the whole list is bounded by the file.
+        let dir = unique_temp_dir("asking-bounded");
+        let path = dir.join(VAULT_FILE_NAME);
+        let handle = open_handle(&path, &ASKING_KEY);
+        let on_phone = handle.add_entry(sample_draft()).unwrap();
+        let long_note = "n".repeat(4_096);
+        handle.update_entry(on_phone.id.clone(), on_phone.issuer.clone(), on_phone.account.clone(), Some(long_note.clone())).unwrap();
+
+        let twins: Vec<serde_json::Value> = (0..500)
+            .map(|n| {
+                let mut entry = live_entry_json(Uuid::new_v4(), &on_phone.account, "JBSWY3DPEHPK3PXP");
+                entry["note"] = json!(format!("twin {n}"));
+                entry
+            })
+            .collect();
+        let file = export_holding(twins);
+        let file_len = file.len();
+        let result = handle.import_ferrumvault(file, IMPORT_PASSPHRASE.to_string()).unwrap();
+        let (import_id, conflicts, rest) = waiting(result.outcome);
+        assert_eq!((conflicts.len(), rest), (500, FfiImportForecast::default()));
+
+        let text_in = |c: &FfiImportConflict| {
+            c.entry_id.len() + c.issuer.as_deref().map_or(0, str::len) + c.account.len() + c.file_note.as_deref().map_or(0, str::len)
+        };
+        let total: usize = conflicts.iter().map(text_in).sum();
+        assert!(total < file_len, "{total} bytes of text in the questions, from a file of {file_len}");
+        assert!(total < 500 * 100, "a small constant for each: {total}");
+        for (n, conflict) in conflicts.iter().enumerate() {
+            assert_eq!(conflict.entry_id, on_phone.id);
+            assert_eq!(conflict.differs, [FfiConflictField::Note]);
+            assert_eq!(conflict.file_note, Some(format!("twin {n}")));
+            assert!(!format!("{conflict:?}").contains(&long_note[..64]), "the phone's note was copied into a question");
+        }
+
+        handle.cancel_import(import_id).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_question_carries_the_files_note_only_where_it_would_be_taken() {
+        // What a question hands over to be shown is what "Use the file's"
+        // would take, and no more: a shell given the file's note would show
+        // it, and here it would show a note nothing will be done with.
+        let dir = unique_temp_dir("asking-note-on-offer");
+        let path = dir.join(VAULT_FILE_NAME);
+        let handle = open_handle(&path, &ASKING_KEY);
+        let on_phone = handle.add_entry(sample_draft()).unwrap();
+        let on_phone = handle
+            .update_entry(on_phone.id, on_phone.issuer, on_phone.account, Some("the phone's note".to_string()))
+            .unwrap();
+
+        // A backup from elsewhere with that account three times, each with
+        // something the phone's entry has not got: other digits and the
+        // phone's own note; other digits and a note of its own; another
+        // algorithm and no note at all.
+        let in_the_file = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut entry = live_entry_json(Uuid::new_v4(), &on_phone.account, "JBSWY3DPEHPK3PXP");
+            change(&mut entry);
+            entry
+        };
+        let file = export_holding(vec![
+            in_the_file(&|e| { e["digits"] = json!(8); e["note"] = json!("the phone's note"); }),
+            in_the_file(&|e| { e["digits"] = json!(7); e["note"] = json!("a note of the file's"); }),
+            in_the_file(&|e| e["algorithm"] = json!("SHA256")),
+        ]);
+        let (import_id, conflicts, _) =
+            waiting(handle.import_ferrumvault(file, IMPORT_PASSPHRASE.to_string()).unwrap().outcome);
+
+        let shown: Vec<(Vec<FfiConflictField>, Option<&str>)> =
+            conflicts.iter().map(|c| (c.differs.clone(), c.file_note.as_deref())).collect();
+        assert_eq!(
+            shown,
+            [
+                // The file's entry has a note — the phone's own. It is not
+                // on offer, and is not handed over.
+                (vec![FfiConflictField::Digits], None),
+                (vec![FfiConflictField::Digits, FfiConflictField::Note], Some("a note of the file's")),
+                (vec![FfiConflictField::Algorithm], None),
+            ]
+        );
+        assert!(conflicts.iter().all(|c| c.entry_id == on_phone.id));
+
+        // "Use the file's" for the first: eight digits, and the note is
+        // still the phone's. For the second, kept: its note goes nowhere.
+        let choices = vec![FfiConflictChoice::UseFile, FfiConflictChoice::KeepPhone, FfiConflictChoice::KeepPhone];
+        assert_eq!(handle.resolve_import(import_id, choices), Ok(FfiMergeReport { added: 0, updated: 1, skipped: 2 }));
+        let listed = handle.list_entries().unwrap();
+        assert_eq!(listed, vec![FfiEntry { digits: 8, updated_at: listed[0].updated_at, ..on_phone }]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- The review's cases, through a real backup --------------------------
+
+    /// A vault holding the six accounts of the review of 2026-12-12 — three
+    /// accounts, each kept twice ("Keep both" on the phone): a second
+    /// `alice` with eight digits, a second `bob` that is an HOTP entry, and
+    /// a second `carol` with a note.
+    fn six_accounts_in_three_pairs(handle: &VaultHandle) -> Vec<FfiEntry> {
+        let alice = draft_for("alice", "JBSWY3DPEHPK3PXP");
+        let bob = draft_for("bob", "KRSXG5CTMVRXEZLU");
+        let carol = draft_for("carol", "MZXW6YTBOI");
+        let mut alice_with_eight = alice.clone();
+        alice_with_eight.digits = 8;
+        let mut bob_as_hotp = bob.clone();
+        bob_as_hotp.otp_type = FfiOtpType::Hotp;
+        bob_as_hotp.period_secs = None;
+        bob_as_hotp.counter = Some(0);
+
+        for draft in [alice, alice_with_eight, bob, bob_as_hotp, carol.clone()] {
+            // The app asked, and the user chose to keep both.
+            handle.add_entry(draft).unwrap();
+        }
+        assert!(handle.find_duplicate(carol.clone()).unwrap().is_some());
+        let second_carol = handle.add_entry(carol).unwrap();
+        handle.update_entry(second_carol.id, second_carol.issuer, second_carol.account, Some("the work one".to_string())).unwrap();
+
+        let listed = handle.list_entries().unwrap();
+        assert_eq!(listed.len(), 6);
+        listed
+    }
+
+    /// What an account is, apart from its id and its dates: every other
+    /// field, with those three blanked.
+    fn what_it_is(entry: &FfiEntry) -> FfiEntry {
+        FfiEntry { id: String::new(), created_at: 0, updated_at: 0, ..entry.clone() }
+    }
+
+    #[test]
+    fn a_backup_of_a_vault_with_accounts_kept_twice_restores_every_one_of_them() {
+        // The reviewer's reproduction. Before 2026-12-12: "3 added, 3
+        // skipped" — the eight-digit twin, the HOTP twin and the note were
+        // gone.
+        let dir = unique_temp_dir("asking-six");
+        let phone = open_handle(&dir.join("phone.ferrumvault"), &ASKING_KEY);
+        let six = six_accounts_in_three_pairs(&phone);
+        let backup = phone.export_to_passphrase(BACKUP_PASSPHRASE.to_string()).unwrap();
+
+        // Onto a new phone.
+        let new_path = dir.join("new-phone.ferrumvault");
+        let new_phone = open_handle(&new_path, &[0x2cu8; 32]);
+        let result = new_phone.import_ferrumvault(backup.clone(), BACKUP_PASSPHRASE.to_string()).unwrap();
+        assert_eq!(result.report(), FfiMergeReport { added: 6, updated: 0, skipped: 0 });
+        assert_eq!((result.total, result.skipped.len()), (6, 0));
+        assert_eq!(new_phone.list_entries().unwrap(), six, "all six, every field, under their own ids");
+        // And each shows its own codes: the pairs are different accounts.
+        let restored = open_handle(&new_path, &[0x2cu8; 32]);
+        let codes: Vec<usize> =
+            restored.list_entries().unwrap().iter().map(|e| restored.current_code(e.id.clone()).unwrap().code.len()).collect();
+        assert_eq!(codes.iter().filter(|len| **len == 8).count(), 1);
+
+        // The same accounts from an app that keeps no ids — the plain list
+        // — into another empty vault: six lines, six accounts. (A list
+        // carries no note, so the two `carol`s arrive the same; they are
+        // still two.)
+        let list = phone.export_otpauth_list().unwrap();
+        let from_a_list = open_handle(&dir.join("from-a-list.ferrumvault"), &[0x2du8; 32]);
+        let result = from_a_list.import_plain_otpauth_list(list.clone()).unwrap();
+        assert_eq!(result.report(), FfiMergeReport { added: 6, updated: 0, skipped: 0 });
+        assert_eq!(from_a_list.list_entries().unwrap().len(), 6);
+        // Imported a second time it asks nothing and adds nothing: each
+        // line is an account that vault has exactly.
+        let again = from_a_list.import_plain_otpauth_list(list).unwrap();
+        assert_eq!(again.report(), FfiMergeReport { added: 0, updated: 0, skipped: 6 });
+        assert_eq!(from_a_list.list_entries().unwrap().len(), 6);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_backup_restored_onto_the_phone_it_was_made_on_keeps_both_of_every_pair() {
+        let dir = unique_temp_dir("asking-same-phone");
+        let path = dir.join("phone.ferrumvault");
+        let phone = open_handle(&path, &ASKING_KEY);
+        let six = six_accounts_in_three_pairs(&phone);
+        let backup = phone.export_to_passphrase(BACKUP_PASSPHRASE.to_string()).unwrap();
+        let import = || phone.import_ferrumvault(backup.clone(), BACKUP_PASSPHRASE.to_string()).unwrap();
+
+        // Nothing has changed since: every entry is found by its id.
+        assert_eq!(import().report(), FfiMergeReport { added: 0, updated: 0, skipped: 6 });
+        assert_eq!(phone.list_entries().unwrap(), six);
+
+        // The second of each pair is deleted, and the backup restored. Each
+        // of those has the secret, issuer and account of an entry still on
+        // the phone — which is in the backup too, under its own id: the
+        // deleted one is the backup's *other* account of that name, and it
+        // comes back without a question. (Measured against the phone's
+        // entry it would have been asked about — and, before 2026-12-12,
+        // dropped as a duplicate of it: restoring a backup onto the phone
+        // it was made on lost the pair a second time.)
+        let seconds: Vec<&FfiEntry> = six
+            .iter()
+            .filter(|e| e.digits == 8 || e.otp_type == FfiOtpType::Hotp || e.note.is_some())
+            .collect();
+        assert_eq!(seconds.len(), 3);
+        for entry in &seconds {
+            phone.delete_entry(entry.id.clone()).unwrap();
+        }
+        assert_eq!(phone.list_entries().unwrap().len(), 3);
+
+        let result = import();
+        assert_eq!(result.report(), FfiMergeReport { added: 3, updated: 0, skipped: 3 });
+        let back = phone.list_entries().unwrap();
+        assert_eq!(back.len(), 6);
+        let mut was: Vec<_> = six.iter().map(|e| (e.id.clone(), what_it_is(e))).collect();
+        let mut is: Vec<_> = back.iter().map(|e| (e.id.clone(), what_it_is(e))).collect();
+        was.sort_by(|a, b| a.0.cmp(&b.0));
+        is.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(is, was, "the same six, under the same ids");
+        assert!(tombstones_of(&phone).is_empty(), "restored: no longer deleted");
+
+        // The contrast: a phone that has the first of a pair and a file
+        // that has only the second. Now there is something to choose
+        // between, and the import asks.
+        let other = open_handle(&dir.join("other.ferrumvault"), &[0x2eu8; 32]);
+        other.add_entry(draft_for("alice", "JBSWY3DPEHPK3PXP")).unwrap();
+        let (_, conflicts) = waiting_import_of(
+            &other,
+            "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example&digits=8",
+        );
+        assert_eq!(conflicts.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- Every importer asks the same way -----------------------------------
+
+    /// One importer, as the tests below drive it: its name, a file of its
+    /// format, how to import that file, and how many accounts the file
+    /// yields.
+    struct Importer {
+        name: &'static str,
+        accounts: u32,
+        import: ImportIt,
+    }
+
+    /// Imports one importer's fixture into a handle.
+    type ImportIt = Box<dyn Fn(&VaultHandle) -> Result<FfiImportOutcome, FfiVaultError>>;
+
+    /// Every `import_*` method there is but the `.ferrumvault` one (whose
+    /// entries keep their ids, and which is driven on its own), each with
+    /// its fixture.
+    fn every_third_party_importer() -> Vec<Importer> {
+        fn read(path: &str) -> String {
+            std::fs::read_to_string(path).unwrap()
+        }
+        let importer = |name, accounts, import: ImportIt| Importer { name, accounts, import };
+        vec![
+            importer(
+                "import_google_migration",
+                3,
+                Box::new(|h| h.import_google_migration(read(GOOGLE_MIGRATION_FIXTURE).trim().to_string()).map(|r| r.outcome)),
+            ),
+            importer(
+                "import_plain_otpauth_list",
+                3,
+                Box::new(|h| h.import_plain_otpauth_list(read(PLAIN_LIST_FIXTURE)).map(|r| r.outcome)),
+            ),
+            importer("import_cxf", 2, Box::new(|h| h.import_cxf(read(CXF_FIXTURE)).map(|r| r.outcome))),
+            importer("import_aegis", 2, Box::new(|h| h.import_aegis(read(AEGIS_FIXTURE)).map(|r| r.outcome))),
+            importer("import_twofas", 2, Box::new(|h| h.import_twofas(read(TWOFAS_FIXTURE)).map(|r| r.outcome))),
+            importer("import_proton", 2, Box::new(|h| h.import_proton(read(PROTON_FIXTURE)).map(|r| r.outcome))),
+            importer("import_ente", 2, Box::new(|h| h.import_ente(read(ENTE_FIXTURE)).map(|r| r.outcome))),
+        ]
+    }
+
+    #[test]
+    fn another_apps_file_imported_twice_asks_nothing_and_adds_nothing_the_second_time() {
+        // Every entry of such a file gets a new id each time it is read, so
+        // nothing is found by id: the second time, each is an account the
+        // vault has, with nothing the vault's entry has not got, and is
+        // skipped without a question.
+        let importers = every_third_party_importer();
+        assert_eq!(importers.len(), 7);
+        for Importer { name, accounts, import } in importers {
+            let dir = unique_temp_dir("asking-twice");
+            let path = dir.join(VAULT_FILE_NAME);
+            let handle = open_handle(&path, &ASKING_KEY);
+
+            let first = import(&handle).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(first.report(), FfiMergeReport { added: accounts, updated: 0, skipped: 0 }, "{name}");
+            let listed = handle.list_entries().unwrap();
+            let on_disk = entries_on_disk(&path, &ASKING_KEY);
+
+            for time in ["second", "third"] {
+                let again = import(&handle).unwrap();
+                assert_eq!(again.report(), FfiMergeReport { added: 0, updated: 0, skipped: accounts }, "{name}, the {time} time");
+                assert_eq!(handle.list_entries().unwrap(), listed, "{name}, the {time} time");
+                assert_eq!(entries_on_disk(&path, &ASKING_KEY), on_disk, "{name}, the {time} time");
+                assert!(!has_a_waiting_import(&handle), "{name}");
+            }
+
+            // And after the accounts have been lived with on the phone —
+            // each given a note where it had none, each HOTP one shown a
+            // code or two — the file still has nothing they lack. Nothing
+            // is asked, nothing is added, and the notes and the counters
+            // are as the phone left them: the file's missing notes and
+            // older counters are not put back.
+            for entry in &listed {
+                if entry.note.as_deref().unwrap_or("").is_empty() {
+                    let note = Some("written on the phone".to_string());
+                    handle.update_entry(entry.id.clone(), entry.issuer.clone(), entry.account.clone(), note).unwrap();
+                }
+                if entry.otp_type == FfiOtpType::Hotp {
+                    handle.generate_hotp_code(entry.id.clone()).unwrap();
+                    handle.generate_hotp_code(entry.id.clone()).unwrap();
+                }
+            }
+            let lived_with = handle.list_entries().unwrap();
+            assert_ne!(lived_with, listed, "{name}");
+            let again = import(&handle).unwrap();
+            assert_eq!(again.report(), FfiMergeReport { added: 0, updated: 0, skipped: accounts }, "{name}, after use");
+            assert_eq!(handle.list_entries().unwrap(), lived_with, "{name}, after use");
+            assert!(!has_a_waiting_import(&handle), "{name}");
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn another_apps_file_with_a_note_asks_about_it_again_once_the_note_was_changed_on_the_phone_and_a_renamed_account_is_added_again() {
+        // "The same file from another app, imported a second time, adds
+        // nothing and asks nothing" (`FORMAT.md` §6 rule 4) has two
+        // conditions, and this is what a person sees without them — with
+        // the two formats whose files carry notes. (Aegis's sample has
+        // only empty ones; one is filled in here, in memory.)
+        let aegis = std::fs::read_to_string(AEGIS_FIXTURE).unwrap().replacen("\"note\": \"\"", "\"note\": \"from Aegis\"", 1);
+        assert!(aegis.contains("from Aegis"));
+        let proton = std::fs::read_to_string(PROTON_FIXTURE).unwrap();
+        type ImportAgain = Box<dyn Fn(&VaultHandle) -> FfiImportOutcome>;
+        let files: [(&str, &str, ImportAgain); 2] = [
+            ("aegis", "from Aegis", Box::new(move |h| h.import_aegis(aegis.clone()).unwrap().outcome)),
+            ("proton", "A note", Box::new(move |h| h.import_proton(proton.clone()).unwrap().outcome)),
+        ];
+
+        for (name, the_files_note, import) in files {
+            let dir = unique_temp_dir("asking-note-changed");
+            let handle = open_handle(&dir.join(VAULT_FILE_NAME), &ASKING_KEY);
+            let imported = |report| FfiImportOutcome::Imported { report };
+            let nothing_new = |accounts| imported(FfiMergeReport { added: 0, updated: 0, skipped: accounts });
+            let note_of = |id: &str| handle.list_entries().unwrap().into_iter().find(|e| e.id == id).unwrap().note;
+
+            let FfiImportOutcome::Imported { report: FfiMergeReport { added: accounts, updated: 0, skipped: 0 } } = import(&handle) else {
+                panic!("{name}: the first import brings everything in")
+            };
+            let with_the_note: Vec<FfiEntry> =
+                handle.list_entries().unwrap().into_iter().filter(|e| e.note.as_deref() == Some(the_files_note)).collect();
+            assert_eq!(with_the_note.len(), 1, "{name}: one account of the file has that note");
+            let on_phone = with_the_note[0].clone();
+            let set_note = |note: Option<&str>| {
+                handle
+                    .update_entry(on_phone.id.clone(), on_phone.issuer.clone(), on_phone.account.clone(), note.map(str::to_string))
+                    .unwrap();
+            };
+            // As it stands: nothing is asked and nothing is added.
+            assert_eq!(import(&handle), nothing_new(accounts), "{name}");
+
+            // 1. The note is rewritten on the phone. The file's note is now
+            //    one the phone's entry has not got: the import asks about
+            //    it — each time the file is imported, for as long as the
+            //    answer is to keep the phone's.
+            set_note(Some("rewritten on the phone"));
+            for time in ["first", "second"] {
+                let (import_id, conflicts, rest) = waiting(import(&handle));
+                assert_eq!(conflicts.len(), 1, "{name}, the {time} time");
+                assert_eq!(conflicts[0].entry_id, on_phone.id, "{name}");
+                assert_eq!(conflicts[0].differs, [FfiConflictField::Note], "{name}");
+                assert_eq!(conflicts[0].file_note.as_deref(), Some(the_files_note), "{name}");
+                assert_eq!(rest, FfiImportForecast { to_add: 0, to_skip: accounts - 1 }, "{name}");
+                assert_eq!(handle.resolve_import(import_id, vec![FfiConflictChoice::KeepPhone]), Ok(FfiMergeReport { added: 0, updated: 0, skipped: accounts }));
+                assert_eq!(note_of(&on_phone.id).as_deref(), Some("rewritten on the phone"), "{name}");
+            }
+            //    "Use the file's" takes the file's note, and then there is
+            //    nothing left to ask.
+            let (import_id, _, _) = waiting(import(&handle));
+            assert_eq!(
+                handle.resolve_import(import_id, vec![FfiConflictChoice::UseFile]),
+                Ok(FfiMergeReport { added: 0, updated: 1, skipped: accounts - 1 })
+            );
+            assert_eq!(note_of(&on_phone.id).as_deref(), Some(the_files_note), "{name}");
+            assert_eq!(import(&handle), nothing_new(accounts), "{name}");
+
+            // 2. The note is cleared on the phone: again the file has a
+            //    note the phone's entry has not got.
+            set_note(None);
+            let (import_id, conflicts, _) = waiting(import(&handle));
+            assert_eq!(conflicts.len(), 1, "{name}");
+            assert_eq!((conflicts[0].differs.as_slice(), conflicts[0].file_note.as_deref()), ([FfiConflictField::Note].as_slice(), Some(the_files_note)));
+            assert_eq!(handle.cancel_import(import_id), Ok(()));
+            assert_eq!(note_of(&on_phone.id), None, "{name}");
+
+            // 3. The account is renamed on the phone. The file's entry is
+            //    no longer that account — the same secret and issuer,
+            //    another account name — so it is not asked about: it is
+            //    added, and the phone has the account twice.
+            let renamed = format!("{} (work)", on_phone.account);
+            handle.update_entry(on_phone.id.clone(), on_phone.issuer.clone(), renamed.clone(), None).unwrap();
+            assert_eq!(import(&handle), imported(FfiMergeReport { added: 1, updated: 0, skipped: accounts - 1 }), "{name}");
+            let listed = handle.list_entries().unwrap();
+            assert_eq!(listed.len() as u32, accounts + 1, "{name}");
+            assert_eq!(listed.iter().filter(|e| e.account == renamed || e.account == on_phone.account).count(), 2, "{name}");
+            //    (Once: the next time, the one that came in is the file's.)
+            assert_eq!(import(&handle), nothing_new(accounts), "{name}");
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_backup_entry_with_the_id_of_one_on_the_phone_is_asked_about_where_it_offers_something_and_never_takes_its_place() {
+        // `FORMAT.md` §6 rule 1, as it reaches a person — the example of
+        // §10. Two phones hold one HOTP account under one id: B was set up
+        // from A's backup. On A it has been used 35 times since — its
+        // counter is at 40 — and given a note; A last changed it at 100.
+        // On B, where the counter is still 5, it was starred, later, at
+        // 200.
+        let id = Uuid::new_v4();
+        const NOTE: &str = "recovery codes: 1234 5678";
+        let on_a = || vault::Entry {
+            id,
+            entry_type: vault::EntryType::Hotp,
+            period: None,
+            counter: Some(40),
+            note: Some(NOTE.to_string()),
+            updated_at: 100,
+            ..sample_vault_entry("alice")
+        };
+        let on_b = || vault::Entry {
+            id,
+            entry_type: vault::EntryType::Hotp,
+            period: None,
+            counter: Some(5),
+            favorite: true,
+            updated_at: 200,
+            ..sample_vault_entry("alice")
+        };
+        // The same two, as a backup holds them.
+        let in_a_backup = |counter: u64, note: Option<&str>, favorite: bool, updated_at: i64| {
+            let mut entry = live_entry_json(id, "alice", "JBSWY3DPEHPK3PXP");
+            entry["type"] = json!("hotp");
+            entry.as_object_mut().unwrap().remove("period");
+            entry["counter"] = json!(counter);
+            entry["favorite"] = json!(favorite);
+            entry["updated_at"] = json!(updated_at);
+            if let Some(note) = note {
+                entry["note"] = json!(note);
+            }
+            export_holding(vec![entry])
+        };
+        let backup_of_a = || in_a_backup(40, Some(NOTE), false, 100);
+        let backup_of_b = || in_a_backup(5, None, true, 200);
+        let a_phone_with = |entry: vault::Entry| {
+            let dir = unique_temp_dir("asking-same-entry");
+            let path = dir.join(VAULT_FILE_NAME);
+            let contents = vault::VaultContents::with_entries(Uuid::new_v4(), vec![entry]);
+            std::fs::write(&path, vault::seal_vault(&contents, &crypto::VaultKey::from_bytes(ASKING_KEY)).unwrap()).unwrap();
+            (open_handle(&path, &ASKING_KEY), dir)
+        };
+        let code_at = |counter| {
+            let params = crate::FfiCodeParams {
+                otp_type: FfiOtpType::Hotp,
+                secret_base32: "JBSWY3DPEHPK3PXP".to_string(),
+                algorithm: FfiAlgorithm::Sha1,
+                digits: 6,
+                period_secs: None,
+                counter: Some(counter),
+            };
+            crate::generate(params, 0).unwrap().code
+        };
+        let import = |phone: &VaultHandle, backup: Vec<u8>| phone.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap();
+
+        // B's backup, imported into A. B's copy is the one changed later,
+        // which decides nothing. It offers nothing A's has not got — its
+        // counter is behind, it has no note, and a star does not come
+        // across to an account the phone has — so nothing is asked and
+        // nothing changes. (Until 2026-12-12: "1 updated", the counter
+        // back from 40 to 5 and the note gone.)
+        let (phone_a, dir) = a_phone_with(on_a());
+        let before = phone_a.list_entries().unwrap();
+        let result = import(&phone_a, backup_of_b());
+        assert_eq!(result.outcome, FfiImportOutcome::Imported { report: FfiMergeReport { added: 0, updated: 0, skipped: 1 } });
+        assert_eq!(phone_a.list_entries().unwrap(), before);
+        assert_eq!((before[0].counter, before[0].note.as_deref(), before[0].favorite), (Some(40), Some(NOTE), false));
+        assert_eq!(phone_a.generate_hotp_code(id.to_string()).unwrap().code, code_at(40));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // A's backup, imported into B. A's copy is the older one, which
+        // decides nothing either. It offers a counter that is ahead and a
+        // note: that is asked — one question, about B's own entry, shaped
+        // like any other. (Until 2026-12-12: skipped, as the older.)
+        for choice in [FfiConflictChoice::KeepPhone, FfiConflictChoice::UseFile, FfiConflictChoice::KeepBoth] {
+            let (phone_b, dir) = a_phone_with(on_b());
+            let before = phone_b.list_entries().unwrap();
+            let (import_id, conflicts, rest) = waiting(import(&phone_b, backup_of_a()).outcome);
+            assert_eq!(rest, FfiImportForecast { to_add: 0, to_skip: 0 });
+            let hotp = |counter| FfiConflictSettings {
+                otp_type: FfiOtpType::Hotp,
+                algorithm: FfiAlgorithm::Sha1,
+                digits: 6,
+                period_secs: None,
+                counter: Some(counter),
+            };
+            assert_eq!(
+                conflicts,
+                [FfiImportConflict {
+                    entry_id: id.to_string(),
+                    issuer: Some("Example".to_string()),
+                    account: "alice".to_string(),
+                    on_phone: hotp(5),
+                    in_file: hotp(40),
+                    differs: vec![FfiConflictField::Counter, FfiConflictField::Note],
+                    file_note: Some(NOTE.to_string()),
+                }]
+            );
+            assert_eq!(phone_b.list_entries().unwrap(), before, "nothing changes until it is answered");
+
+            let report = phone_b.resolve_import(import_id, vec![choice]).unwrap();
+            let after = phone_b.list_entries().unwrap();
+            let own = after.iter().find(|e| e.id == id.to_string()).expect("B's entry is still there, under its id");
+            assert!(own.favorite, "{choice:?}: B's star is B's");
+            match choice {
+                FfiConflictChoice::KeepPhone => {
+                    assert_eq!(report, FfiMergeReport { added: 0, updated: 0, skipped: 1 });
+                    assert_eq!(after, before);
+                }
+                // B's entry takes the counter and the note, and is
+                // otherwise itself.
+                FfiConflictChoice::UseFile => {
+                    assert_eq!(report, FfiMergeReport { added: 0, updated: 1, skipped: 0 });
+                    assert_eq!(after.len(), 1);
+                    assert_eq!(own, &FfiEntry { counter: Some(40), note: Some(NOTE.to_string()), updated_at: own.updated_at, ..before[0].clone() });
+                    assert_eq!(phone_b.generate_hotp_code(id.to_string()).unwrap().code, code_at(40));
+                }
+                // B's entry stays as it is, and A's copy is added beside
+                // it under a new id: two accounts from now on.
+                FfiConflictChoice::KeepBoth => {
+                    assert_eq!(report, FfiMergeReport { added: 1, updated: 0, skipped: 0 });
+                    assert_eq!(after.len(), 2);
+                    assert_eq!(own, &before[0]);
+                    let came_in = after.iter().find(|e| e.id != id.to_string()).unwrap();
+                    assert_eq!((came_in.counter, came_in.note.as_deref(), came_in.favorite), (Some(40), Some(NOTE), false));
+                    assert_eq!(phone_b.generate_hotp_code(came_in.id.clone()).unwrap().code, code_at(40));
+                }
+            }
+            // The same backup again: after "keep the phone's" the question
+            // stands; after the other two there is nothing to ask and
+            // nothing to do.
+            let again = import(&phone_b, backup_of_a()).outcome;
+            match choice {
+                FfiConflictChoice::KeepPhone => assert_eq!(waiting(again).1.len(), 1),
+                _ => assert_eq!(again, FfiImportOutcome::Imported { report: FfiMergeReport { added: 0, updated: 0, skipped: 1 } }),
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_question_about_a_copy_of_the_phones_own_entry_carries_the_files_names_and_says_where_they_are_not_the_phones() {
+        let dir = unique_temp_dir("asking-names");
+        let path = dir.join(VAULT_FILE_NAME);
+        let handle = open_handle(&path, &ASKING_KEY);
+        let alice = handle.add_entry(draft_for("alice", "JBSWY3DPEHPK3PXP")).unwrap();
+        let id = Uuid::parse_str(&alice.id).unwrap();
+        let totp = |digits| FfiConflictSettings {
+            otp_type: FfiOtpType::Totp,
+            algorithm: FfiAlgorithm::Sha1,
+            digits,
+            period_secs: Some(30),
+            counter: None,
+        };
+        let a_backup_with = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut copy = live_entry_json(id, "alice", "JBSWY3DPEHPK3PXP");
+            copy["favorite"] = json!(true);
+            change(&mut copy);
+            export_holding(vec![copy])
+        };
+        let import = |backup: Vec<u8>| handle.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap().outcome;
+
+        // The backup's copy of the phone's entry — the same id and secret
+        // — under other names, with eight digits and a star.
+        let renamed = a_backup_with(&|copy| {
+            copy["issuer"] = json!("Example Inc.");
+            copy["account"] = json!("alice@work");
+            copy["digits"] = json!(8);
+        });
+        let (import_id, conflicts, rest) = waiting(import(renamed));
+        assert_eq!(rest, FfiImportForecast::default());
+        // One question, of the shape every question has. Its names are
+        // the file's; `differs` says they are not the phone's, whose own
+        // are on the entry the list has under `entry_id`.
+        assert_eq!(
+            conflicts,
+            [FfiImportConflict {
+                entry_id: alice.id.clone(),
+                issuer: Some("Example Inc.".to_string()),
+                account: "alice@work".to_string(),
+                on_phone: totp(6),
+                in_file: totp(8),
+                differs: vec![FfiConflictField::Issuer, FfiConflictField::Account, FfiConflictField::Digits],
+                file_note: None,
+            }]
+        );
+        let listed = handle.list_entries().unwrap();
+        let on_phone = listed.iter().find(|e| e.id == conflicts[0].entry_id).unwrap();
+        assert_eq!((on_phone.issuer.as_deref(), on_phone.account.as_str()), (Some("Example"), "alice"));
+
+        // "Use the file's": the names and the digits — and not the star.
+        assert_eq!(handle.resolve_import(import_id, vec![FfiConflictChoice::UseFile]), Ok(FfiMergeReport { added: 0, updated: 1, skipped: 0 }));
+        let after = handle.list_entries().unwrap().remove(0);
+        assert_eq!(
+            after,
+            FfiEntry {
+                issuer: Some("Example Inc.".to_string()),
+                account: "alice@work".to_string(),
+                digits: 8,
+                updated_at: after.updated_at,
+                ..alice.clone()
+            }
+        );
+        assert!(!after.favorite);
+
+        // A copy that says nothing about a name offers no name: with no
+        // issuer at all, with an empty one, and with an empty account
+        // name, it is the phone's entry as it is — nothing is asked, and
+        // the phone's names stay.
+        for (what, change) in [
+            ("no issuer", (&|copy: &mut serde_json::Value| {
+                copy.as_object_mut().unwrap().remove("issuer");
+                copy["account"] = json!("alice@work");
+                copy["digits"] = json!(8);
+            }) as &dyn Fn(&mut serde_json::Value)),
+            ("an empty issuer", &|copy| {
+                copy["issuer"] = json!("");
+                copy["account"] = json!("alice@work");
+                copy["digits"] = json!(8);
+            }),
+            ("an empty account name", &|copy| {
+                copy["issuer"] = json!("Example Inc.");
+                copy["account"] = json!("");
+                copy["digits"] = json!(8);
+            }),
+        ] {
+            let outcome = import(a_backup_with(change));
+            assert_eq!(outcome, FfiImportOutcome::Imported { report: FfiMergeReport { added: 0, updated: 0, skipped: 1 } }, "{what}");
+            assert_eq!(handle.list_entries().unwrap(), vec![after.clone()], "{what}");
+        }
+
+        // Renamed on the phone since the backup was made: the backup's old
+        // name is one the phone's entry has not got, and that is asked —
+        // it used to be skipped without a word, as the older copy.
+        let old_name = a_backup_with(&|copy| {
+            copy["issuer"] = json!("Example Inc.");
+            copy["digits"] = json!(8);
+            copy["updated_at"] = json!(1);
+        });
+        let (import_id, conflicts, _) = waiting(import(old_name));
+        assert_eq!((conflicts[0].account.as_str(), conflicts[0].differs.as_slice()), ("alice", [FfiConflictField::Account].as_slice()));
+        assert_eq!(handle.resolve_import(import_id, vec![FfiConflictChoice::KeepPhone]), Ok(FfiMergeReport { added: 0, updated: 0, skipped: 1 }));
+        assert_eq!(handle.list_entries().unwrap(), vec![after]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_backup_entry_with_another_secret_under_the_id_of_one_on_the_phone_never_touches_it_whatever_is_answered() {
+        // A secret is never changed once an account exists, so no backup
+        // this app writes holds an account's id with another secret. A
+        // file from elsewhere can: here, one that uses the ids of both of
+        // the phone's accounts — for an account the phone has not got, and
+        // for the phone's *other* account with eight digits.
+        let dir = unique_temp_dir("asking-another-secret");
+        let path = dir.join(VAULT_FILE_NAME);
+        let handle = open_handle(&path, &ASKING_KEY);
+        let alice = handle.add_entry(draft_for("alice", "JBSWY3DPEHPK3PXP")).unwrap();
+        let bob = handle.add_entry(draft_for("bob", "KRSXG5CTMVRXEZLU")).unwrap();
+        let seeds_on_disk = || {
+            let mut seeds: Vec<String> = entries_on_disk(&path, &ASKING_KEY).iter().map(|e| e.secret.expose().clone()).collect();
+            seeds.sort();
+            seeds
+        };
+        let a_crafted_backup = || {
+            let under = |id: &str, account: &str, secret: &str| {
+                let mut entry = live_entry_json(Uuid::parse_str(id).unwrap(), account, secret);
+                entry["updated_at"] = json!(i64::MAX);
+                entry
+            };
+            let mut bobs = under(&alice.id, "bob", "KRSXG5CTMVRXEZLU");
+            bobs["digits"] = json!(8);
+            export_holding(vec![under(&bob.id, "mallory", "MZXW6YTBOI"), bobs])
+        };
+
+        for choice in [FfiConflictChoice::KeepPhone, FfiConflictChoice::UseFile, FfiConflictChoice::KeepBoth] {
+            let result = handle.import_ferrumvault(a_crafted_backup(), IMPORT_PASSPHRASE.to_string()).unwrap();
+            let before = handle.list_entries().unwrap();
+            // The entry under bob's id is not bob: it is new here, or — on
+            // a later round — one the phone has by now. The entry under
+            // alice's id is bob's account, and is asked about against
+            // bob's entry, not alice's.
+            let (import_id, conflicts, _) = waiting(result.outcome);
+            assert_eq!(conflicts.len(), 1, "{choice:?}");
+            assert_eq!((conflicts[0].entry_id.as_str(), conflicts[0].account.as_str()), (bob.id.as_str(), "bob"));
+            assert_eq!(conflicts[0].differs, [FfiConflictField::Digits]);
+            handle.resolve_import(import_id, vec![choice]).unwrap();
+
+            // Whatever was answered: alice's entry is exactly as it was,
+            // bob's still has bob's seed, and both seeds are in the file.
+            let after = handle.list_entries().unwrap();
+            assert_eq!(after.iter().find(|e| e.id == alice.id), before.iter().find(|e| e.id == alice.id), "{choice:?}");
+            assert_eq!(after.iter().find(|e| e.id == alice.id).unwrap().account, "alice", "{choice:?}");
+            let seeds = seeds_on_disk();
+            assert!(seeds.contains(&"JBSWY3DPEHPK3PXP".to_string()) && seeds.contains(&"KRSXG5CTMVRXEZLU".to_string()), "{choice:?}");
+            let stored = entries_on_disk(&path, &ASKING_KEY);
+            let by_id = |id: &str| stored.iter().find(|e| e.id.to_string() == id).unwrap();
+            assert_eq!(by_id(&alice.id).secret.expose().as_str(), "JBSWY3DPEHPK3PXP", "{choice:?}");
+            assert_eq!(by_id(&bob.id).secret.expose().as_str(), "KRSXG5CTMVRXEZLU", "{choice:?}");
+            // No id is live twice.
+            let mut ids: Vec<String> = after.iter().map(|e| e.id.clone()).collect();
+            ids.sort();
+            ids.dedup();
+            assert_eq!(ids.len(), after.len(), "{choice:?}");
+            // What came in from the file did so under ids of its own.
+            let mallory = after.iter().find(|e| e.account == "mallory").expect("the new account came in");
+            assert!(mallory.id != bob.id && mallory.id != alice.id);
+            if matches!(choice, FfiConflictChoice::UseFile) {
+                assert_eq!(after.iter().find(|e| e.id == bob.id).unwrap().digits, 8);
+                // (Back to six for the next round.)
+                let six = "otpauth://totp/Example:bob?secret=KRSXG5CTMVRXEZLU&issuer=Example&digits=6";
+                let (import_id, _) = waiting_import_of(&handle, six);
+                handle.resolve_import(import_id, vec![FfiConflictChoice::UseFile]).unwrap();
+            }
+        }
+        // After "keep both" the phone has bob twice — six digits under his
+        // own id, eight under a new one — and mallory once: the file was
+        // imported three times and she was added once.
+        let at_the_end = handle.list_entries().unwrap();
+        assert_eq!(at_the_end.iter().filter(|e| e.account == "mallory").count(), 1);
+        let bobs: Vec<(bool, u32)> = at_the_end.iter().filter(|e| e.account == "bob").map(|e| (e.id == bob.id, e.digits)).collect();
+        assert!(bobs.len() == 2 && bobs.contains(&(true, 6)) && bobs.contains(&(false, 8)), "{bobs:?}");
+        assert_eq!(at_the_end.len(), 4);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_backup_from_elsewhere_with_two_accounts_under_one_id_brings_in_the_newer_and_says_of_the_other_only_that_one_was_skipped() {
+        // No file this app writes holds an `id` twice. One from elsewhere
+        // may, and the entries under that `id` need not be the same
+        // account. The import reads such a file as holding the newest
+        // entry of each `id` (`FORMAT.md` §6): the other account is not
+        // imported, is not asked about, and — being an entry a code could
+        // come from — is not among the rows of entries left out either.
+        // The report's `skipped` is the only trace of it.
+        let dir = unique_temp_dir("asking-one-id-twice");
+        let path = dir.join(VAULT_FILE_NAME);
+        let handle = open_handle(&path, &ASKING_KEY);
+        let id = Uuid::new_v4();
+        let mut alice = live_entry_json(id, "alice", "JBSWY3DPEHPK3PXP");
+        alice["updated_at"] = json!(5);
+        let mut bob = live_entry_json(id, "bob", "KRSXG5CTMVRXEZLU");
+        bob["updated_at"] = json!(6);
+
+        let result = handle.import_ferrumvault(export_holding(vec![alice, bob]), IMPORT_PASSPHRASE.to_string()).unwrap();
+        assert_eq!(result.total, 2);
+        assert_eq!(result.skipped, [], "no row: neither entry was left out by rule 6 or 7");
+        assert_eq!(result.outcome, FfiImportOutcome::Imported { report: FfiMergeReport { added: 1, updated: 0, skipped: 1 } });
+        let accounts: Vec<String> = handle.list_entries().unwrap().into_iter().map(|e| e.account).collect();
+        assert_eq!(accounts, ["bob"], "alice — another account, with another secret — is not in the vault");
+        assert_eq!(entries_on_disk(&path, &ASKING_KEY).len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn all_eight_importers_ask_change_nothing_and_are_resolved_the_same_way() {
+        // For each importer: the phone already has one of the accounts its
+        // file holds, added by hand with another digit count. The file's
+        // entry of that account offers something the phone's has not got —
+        // one question, about that entry, from every importer alike — and
+        // the rest of the file is new.
+        let mut asked = Vec::new();
+        for Importer { name, accounts, import } in every_third_party_importer() {
+            // One of the file's accounts, learnt by importing the file
+            // somewhere else and reading that account's link back — as a
+            // draft, with other digits than the file gives it.
+            let on_the_phone_already = {
+                let scratch_path = unique_temp_path("asking-eight-scratch");
+                let scratch = open_handle(&scratch_path, &ASKING_KEY);
+                import(&scratch).unwrap();
+                let one = scratch.list_entries().unwrap().remove(0);
+                let mut draft = crate::parse_otpauth(scratch.entry_otpauth_uri(one.id).unwrap()).unwrap();
+                draft.digits = if draft.digits == 6 { 7 } else { 6 };
+                let _ = std::fs::remove_file(&scratch_path);
+                draft
+            };
+            let a_phone_with_it = || {
+                let dir = unique_temp_dir("asking-eight");
+                let handle = open_handle(&dir.join(VAULT_FILE_NAME), &ASKING_KEY);
+                let on_phone = handle.add_entry(on_the_phone_already.clone()).unwrap();
+                (dir, handle, on_phone)
+            };
+
+            // Asked, and nothing changed.
+            let (dir, handle, on_phone) = a_phone_with_it();
+            let path = dir.join(VAULT_FILE_NAME);
+            let file_before = std::fs::read(&path).unwrap();
+            let (outcome, reached) = checkpoints_reached_by(|| import(&handle).unwrap());
+            assert_eq!(reached, [Checkpoint::ImportRead], "{name}");
+            let (import_id, conflicts, rest) = waiting(outcome);
+            assert_eq!(rest, FfiImportForecast { to_add: accounts - 1, to_skip: 0 }, "{name}");
+            assert_eq!(conflicts.len(), 1, "{name}");
+            assert_eq!(conflicts[0].entry_id, on_phone.id, "{name}");
+            assert_eq!((&conflicts[0].issuer, &conflicts[0].account), (&on_phone.issuer, &on_phone.account), "{name}");
+            assert!(conflicts[0].differs.contains(&FfiConflictField::Digits), "{name}: {:?}", conflicts[0].differs);
+            assert_eq!((conflicts[0].on_phone.digits, conflicts[0].in_file.digits != on_phone.digits), (on_phone.digits, true), "{name}");
+            // A note of the file's is handed over exactly when it is on
+            // offer. (Most of these formats' entries have none; Proton's
+            // has one.)
+            assert_eq!(conflicts[0].file_note.is_some(), conflicts[0].differs.contains(&FfiConflictField::Note), "{name}");
+            assert_eq!(std::fs::read(&path).unwrap(), file_before, "{name}: asking changed the file");
+            assert_eq!(handle.list_entries().unwrap(), vec![on_phone.clone()], "{name}: asking changed the vault");
+            assert!(has_a_waiting_import(&handle), "{name}");
+
+            // Keep the phone's: its entry is as it was, and the rest of the
+            // file has come in.
+            let (report, reached) =
+                checkpoints_reached_by(|| handle.resolve_import(import_id, vec![FfiConflictChoice::KeepPhone]));
+            assert_eq!(report, Ok(FfiMergeReport { added: accounts - 1, updated: 0, skipped: 1 }), "{name}");
+            assert_eq!(reached, [Checkpoint::ReplacingFile], "{name}");
+            let listed = handle.list_entries().unwrap();
+            assert_eq!(listed.len() as u32, accounts, "{name}");
+            assert_eq!(listed.iter().find(|e| e.id == on_phone.id), Some(&on_phone), "{name}");
+            let _ = std::fs::remove_dir_all(&dir);
+
+            // Use the file's, on another phone set up the same way: the
+            // phone's entry takes what the question showed — the file's
+            // digits, and its note if it offered one — and keeps its id.
+            let (dir, handle, on_phone) = a_phone_with_it();
+            let (import_id, conflicts, _) = waiting(import(&handle).unwrap());
+            let (file_digits, file_note) = (conflicts[0].in_file.digits, conflicts[0].file_note.clone());
+            assert_eq!(
+                handle.resolve_import(import_id, vec![FfiConflictChoice::UseFile]),
+                Ok(FfiMergeReport { added: accounts - 1, updated: 1, skipped: 0 }),
+                "{name}"
+            );
+            let listed = handle.list_entries().unwrap();
+            assert_eq!(listed.len() as u32, accounts, "{name}");
+            let edited = listed.iter().find(|e| e.id == on_phone.id).unwrap_or_else(|| panic!("{name}: the id is gone"));
+            assert_eq!((edited.digits, &edited.note), (file_digits, &file_note.or(on_phone.note.clone())), "{name}");
+            assert_eq!((edited.created_at, edited.favorite, edited.sort), (on_phone.created_at, on_phone.favorite, on_phone.sort), "{name}");
+            // …after which the file has nothing more to offer: every entry
+            // of it is skipped.
+            assert_eq!(import(&handle).unwrap().report(), FfiMergeReport { added: 0, updated: 0, skipped: accounts }, "{name}");
+
+            asked.push(name);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        // The eighth: Ferrum's own backup. Its entries keep their ids, so a
+        // backup of this vault asks nothing here; a backup from *another*
+        // vault holding the same account does.
+        let dir = unique_temp_dir("asking-eight-ferrumvault");
+        let path = dir.join(VAULT_FILE_NAME);
+        let handle = open_handle(&path, &ASKING_KEY);
+        let mut mine = sample_draft();
+        mine.account = "from-the-backup@example.com".to_string();
+        mine.secret_base32 = "MZXW6YTBOI".to_string();
+        mine.digits = 8;
+        let on_phone = handle.add_entry(mine).unwrap();
+        let file_before = std::fs::read(&path).unwrap();
+
+        let backup = a_backup();
+        let (result, reached) =
+            checkpoints_reached_by(|| handle.import_ferrumvault(backup, BACKUP_PASSPHRASE.to_string()).unwrap());
+        assert_eq!(reached, [Checkpoint::ImportRead]);
+        assert_eq!((result.total, result.skipped.len()), (1, 0));
+        let (import_id, conflicts, rest) = waiting(result.outcome);
+        assert_eq!(rest, FfiImportForecast::default());
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!((conflicts[0].entry_id.as_str(), &conflicts[0].differs), (on_phone.id.as_str(), &vec![FfiConflictField::Digits]));
+        assert_eq!(std::fs::read(&path).unwrap(), file_before);
+        assert_eq!(handle.resolve_import(import_id, vec![FfiConflictChoice::KeepBoth]), Ok(FfiMergeReport { added: 1, updated: 0, skipped: 0 }));
+        assert_eq!(handle.list_entries().unwrap().len(), 2);
+        asked.push("import_ferrumvault");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Every import method the handle has.
+        let mut every: Vec<String> = exported_method_names().into_iter().filter(|name| name.starts_with("import_")).collect();
+        every.sort();
+        asked.sort();
+        assert_eq!(asked, every);
+        assert_eq!(asked.len(), 8);
+    }
+
+    // ---- Which accounts keep a vault from being exported ---------------------
+
+    #[test]
+    fn the_accounts_that_keep_a_vault_from_being_exported_are_named_with_every_reason() {
+        // A device vault as only a build from before the limits, or a later
+        // version, could have left it: one account with a long issuer and a
+        // long note, one with a secret over the limit, one carrying 70 KB
+        // of data this version does not know, and two with nothing wrong.
+        let dir = unique_temp_dir("export-blockers");
+        let path = dir.join(VAULT_FILE_NAME);
+        let (texts, secret, unknown, fine) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let mut long_texts = live_entry_json(texts, "long texts", "JBSWY3DPEHPK3PXP");
+        long_texts["issuer"] = json!("i".repeat(256));
+        long_texts["note"] = json!("n".repeat(4_097));
+        let payload = json!({ "schema": 1, "entries": [
+            live_entry_json(fine, "fine@example.com", "KRSXG5CTMVRXEZLU"),
+            long_texts,
+            live_entry_json(secret, "long secret", &"A".repeat(1_026)),
+            entry_json_with_unknown_bytes(unknown, "from a later version", 70_000),
+            live_entry_json(Uuid::new_v4(), "also fine", "MZXW6YTBOI"),
+        ] });
+        std::fs::write(&path, foreign_file(&IMPORT_KEY, vec![], &payload, &[])).unwrap();
+        let handle = open_handle(&path, &IMPORT_KEY);
+        let file_before = std::fs::read(&path).unwrap();
+
+        // The export is refused, in one sentence about the whole vault…
+        assert!(matches!(handle.export_to_passphrase(IMPORT_PASSPHRASE.to_string()), Err(FfiVaultError::Malformed(_))));
+
+        // …and this says which accounts, and why, in the vault's order.
+        let named = |handle: &VaultHandle| -> Vec<(String, Vec<FfiExportBlockReason>)> {
+            handle.entries_blocking_export().unwrap().into_iter().map(|b| (b.entry_id, b.reasons)).collect()
+        };
+        assert_eq!(
+            named(&handle),
+            [
+                (texts.to_string(), vec![FfiExportBlockReason::IssuerTooLong, FfiExportBlockReason::NoteTooLong]),
+                (secret.to_string(), vec![FfiExportBlockReason::SecretTooLong]),
+                (unknown.to_string(), vec![FfiExportBlockReason::TooMuchUnknownData]),
+            ]
+        );
+        // Every one of them is an entry the list has, so the app can show
+        // its name. Asking wrote nothing.
+        let listed: Vec<String> = handle.list_entries().unwrap().into_iter().map(|e| e.id).collect();
+        assert!(named(&handle).iter().all(|(id, _)| listed.contains(id)));
+        assert_eq!(std::fs::read(&path).unwrap(), file_before);
+
+        // Putting them right, one at a time, as the reasons say: an edit
+        // shortens a text — one reason gone at a time — and the other two
+        // accounts can only be removed.
+        handle.update_entry(texts.to_string(), Some("short".to_string()), "long texts".to_string(), Some("n".repeat(4_097))).unwrap();
+        assert_eq!(named(&handle)[0], (texts.to_string(), vec![FfiExportBlockReason::NoteTooLong]));
+        handle.update_entry(texts.to_string(), Some("short".to_string()), "long texts".to_string(), None).unwrap();
+        assert_eq!(named(&handle).iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(), [secret.to_string(), unknown.to_string()]);
+        assert!(handle.export_to_passphrase(IMPORT_PASSPHRASE.to_string()).is_err(), "two accounts still in the way");
+        handle.delete_entry(secret.to_string()).unwrap();
+        handle.delete_entry(unknown.to_string()).unwrap();
+
+        // Nothing is named, and the export goes through — the two always
+        // agree.
+        assert_eq!(handle.entries_blocking_export(), Ok(Vec::new()));
+        let backup = handle.export_to_passphrase(IMPORT_PASSPHRASE.to_string()).unwrap();
+        let restored = open_handle(&dir.join("restored.ferrumvault"), &IMPORT_KEY);
+        assert_eq!(
+            restored.import_ferrumvault(backup, IMPORT_PASSPHRASE.to_string()).unwrap().report(),
+            FfiMergeReport { added: 3, updated: 0, skipped: 0 }
+        );
+
+        // A vault this version made names nothing; a locked handle has no
+        // answer.
+        let ordinary = LockTestVault::new("export-blockers-ordinary");
+        assert_eq!(ordinary.handle.entries_blocking_export(), Ok(Vec::new()));
+        ordinary.handle.lock();
+        assert_eq!(ordinary.handle.entries_blocking_export(), Err(FfiVaultError::Locked));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_default_period_is_the_same_number_wherever_it_is_written() {
+        // `vault` reads an absent period as this when it compares two
+        // entries; `uri` when it reads a link; the handle when it shows a
+        // code. The first two crates do not depend on each other.
+        assert_eq!(vault::DEFAULT_PERIOD_SECS, uri::DEFAULT_PERIOD_SECS);
     }
 }

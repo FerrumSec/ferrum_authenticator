@@ -57,7 +57,7 @@ class ScreenScopedSecretsInstrumentedTest {
     }
 
     private fun outcome(): ImportOutcome =
-        ImportOutcome.FerrumVault(FfiMergeReport(added = 1u, updated = 0u, skipped = 0u))
+        ImportOutcome.FerrumVault(FfiMergeReport(added = 1u, updated = 0u, skipped = 0u), total = 1u, skipped = emptyList())
 
     // ---- The rule ------------------------------------------------------------------------
 

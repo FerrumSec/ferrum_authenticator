@@ -66,6 +66,13 @@ impl std::fmt::Debug for FfiCodeParams {
 /// `secret_base32` that isn't valid Base32 (a case `otp::OtpError` itself
 /// doesn't need to cover, since that crate only ever sees already-decoded
 /// bytes — decoding happens at this boundary).
+///
+/// **Nothing in an `FfiOtpError` is taken from a secret.** `InvalidSecret`
+/// holds a description of what is wrong with the Base32 text and where —
+/// never a character of it — and the two numbers are what the entry said,
+/// up to 100,000, and that for anything larger: they are the entry's own
+/// parameters, which for an entry that came out of an imported file are
+/// whatever that file said.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum FfiOtpError {
     #[error("secret must not be empty")]
@@ -78,12 +85,8 @@ pub enum FfiOtpError {
     InvalidPeriod { got: u64 },
 }
 
-// NOT IN THE DOC COMMENT ABOVE, which is part of the generated bindings:
-// nothing in an `FfiOtpError` is taken from a secret. `InvalidSecret` holds
-// `uri`'s description of what is wrong with the Base32 text and where —
-// never a character of it — and the two numbers are bounded by
-// `uri::reported_number`: they are the entry's own parameters, which for an
-// entry that came out of an imported file are whatever that file said.
+// (The description is `uri`'s, and the bound on the numbers is
+// `uri::reported_number`.)
 
 impl From<otp::OtpError> for FfiOtpError {
     fn from(err: otp::OtpError) -> Self {

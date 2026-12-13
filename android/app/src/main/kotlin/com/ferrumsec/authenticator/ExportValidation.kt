@@ -21,10 +21,16 @@ object ExportValidation {
     sealed class Error {
         data class TooShort(val got: Int, val min: Int = MIN_PASSPHRASE_LENGTH) : Error()
         object Mismatch : Error()
+
+        /** Half an emoji in it: not text the core — or any other app — can take as a passphrase. */
+        object Unusable : Error()
     }
 
     /** `null` means the pair is valid and ready to hand to `exportToPassphrase`. */
     fun validate(passphrase: String, confirmation: String): Error? {
+        if (!UsableText.isWellFormed(passphrase)) {
+            return Error.Unusable
+        }
         if (passphrase.length < MIN_PASSPHRASE_LENGTH) {
             return Error.TooShort(got = passphrase.length)
         }
@@ -39,6 +45,8 @@ object ExportValidation {
             "Passphrase must be at least ${error.min} characters (currently ${error.got})."
         Error.Mismatch ->
             "Passphrases don't match."
+        Error.Unusable ->
+            UsableText.PASSPHRASE_PROBLEM
     }
 
     /**

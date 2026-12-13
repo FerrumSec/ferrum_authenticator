@@ -1,8 +1,12 @@
 //! Fuzz what happens to an importer's output *after* parsing: whatever
 //! entries any text importer returns must survive the path every import
-//! takes in the app — `vault::merge_entries` (into an empty vault) ->
-//! `vault::seal_vault` -> `vault::open_vault` — and read back exactly as
-//! they went in.
+//! takes in the app — `vault::prepare_import` and its `apply` (into an
+//! empty vault) -> `vault::seal_vault` -> `vault::open_vault` — and read
+//! back exactly as they went in, **every one of them**: an import into an
+//! empty vault has nothing to ask, and the entries of one file are never
+//! duplicates of each other (`FORMAT.md` §6 rule 2; until 2026-12-12 the
+//! second of two entries with one secret, issuer and account was dropped
+//! here).
 //!
 //! The other `import_*` targets only assert that parsing never panics. That
 //! is why they could not see the bug this target exists for (found on
@@ -25,7 +29,7 @@ use libfuzzer_sys::fuzz_target;
 const UNIX_TIME: i64 = 1_700_000_000;
 
 /// Panics (which libFuzzer reports as a crash and saves the input for) if
-/// `entries` cannot be merged, sealed and opened again unchanged.
+/// `entries` cannot all be merged, sealed and opened again unchanged.
 ///
 /// The messages name the importer and the step only — never the entries,
 /// the input or the underlying error, which can quote both (I2 applies to
@@ -39,7 +43,20 @@ fn must_survive_save_and_reopen(importer: &str, entries: &[vault::Entry]) {
     // `Default::default()` is the nil UUID: the vault id plays no part in
     // what is being checked, and this crate has no `uuid` dependency.
     let empty = vault::VaultContents::new(Default::default());
-    let (merged, _report) = vault::merge_entries(&empty, entries, UNIX_TIME);
+    let prepared = vault::prepare_import(&empty, entries.to_vec());
+    assert!(
+        prepared.conflicts().is_empty(),
+        "{importer}: an import into an empty vault asked which account to keep"
+    );
+    let Ok((merged, report)) = prepared.apply(&empty, &[], UNIX_TIME) else {
+        panic!("{importer}: an import that asks nothing could not be carried out");
+    };
+    // Every entry an importer returns has an id of its own, so every one
+    // of them is new to an empty vault — whatever else two of them share.
+    assert!(
+        report.added == entries.len() && merged.entries.len() == entries.len(),
+        "{importer}: not every imported entry reached the vault"
+    );
 
     let Ok(sealed) = vault::seal_vault(&merged, &key) else {
         panic!("{importer}: importer output could not be sealed");

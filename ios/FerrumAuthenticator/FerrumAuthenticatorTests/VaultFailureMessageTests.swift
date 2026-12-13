@@ -68,6 +68,7 @@ final class VaultFailureMessageTests: XCTestCase {
         ImportFailureMessage.couldNotOpenFile, ImportFailureMessage.couldNotReadFile,
         ImportFailureMessage.notReadableText, ImportFailureMessage.couldNotImportList,
         ImportFailureMessage.couldNotReadScannedCode, ImportSizeLimit.tooLargeMessage,
+        ImportChoicesText.couldNotSaveVault, ImportChoicesText.interrupted,
     ]
 
     private static let marker = "RAW_ERROR_TEXT_MARKER"
@@ -183,6 +184,11 @@ final class VaultFailureMessageTests: XCTestCase {
             let expected = VaultFileErrorMessage.message(for: error)
             XCTAssertNotNil(expected, "\(error)")
             for (name, mapper) in Self.everyMapper {
+                if case .Io = error, name.hasPrefix("import") {
+                    // The one exception, and the import screens' own: see
+                    // the test below.
+                    continue
+                }
                 XCTAssertEqual(mapper(error), expected, "\(name): \(error)")
             }
         }
@@ -190,6 +196,38 @@ final class VaultFailureMessageTests: XCTestCase {
         XCTAssertEqual(
             VaultFailureMessage.message(for: parseError, otherwise: "x"),
             AddAccountErrorMessage.message(for: parseError)
+        )
+    }
+
+    func testAnImportTheVaultCouldNotBeSavedAfterSaysSoOnEveryImportScreen() {
+        // `Io` from an import call is never about the picked file: the
+        // shell reads that itself and hands the core bytes or text. It is
+        // the vault that could not be saved. Until 2026-12-12 every import
+        // screen said "Ferrum couldn't read that file." for it.
+        let importMappers = Self.everyMapper.filter { $0.0.hasPrefix("import") }
+        XCTAssertEqual(importMappers.count, 3, "a file, a list, a scanned code")
+        for (name, mapper) in importMappers {
+            for error in [FfiVaultError.Io(Self.marker), .Io("")] {
+                XCTAssertEqual(mapper(error), "Ferrum couldn't save your vault. Nothing was imported.", name)
+            }
+            // A file the shell itself could not read is still said as that.
+            let unreadable = CocoaError(.fileReadNoPermission)
+            XCTAssertNotEqual(mapper(unreadable), "Ferrum couldn't save your vault. Nothing was imported.", name)
+            // And a file the core found wrong keeps its own sentence: on an
+            // import call, `Malformed` is about the file.
+            XCTAssertEqual(mapper(FfiVaultError.Malformed(Self.marker)), "This file's contents don't look right.", name)
+        }
+        XCTAssertEqual(
+            ImportFailureMessage.message(for: CocoaError(.fileReadNoPermission)), ImportFailureMessage.couldNotReadFile
+        )
+        // Only the import screens: every other flow says `Io` as it did —
+        // the general sentence, whatever that is.
+        let general = VaultFileErrorMessage.message(for: .Io(""))
+        XCTAssertNotEqual(general, "Ferrum couldn't save your vault. Nothing was imported.")
+        XCTAssertEqual(ExportFailureMessage.message(for: FfiVaultError.Io("")), general)
+        XCTAssertEqual(
+            VaultFailureMessage.message(for: FfiVaultError.Io(""), otherwise: VaultFailureMessage.couldNotSaveChange),
+            general
         )
     }
 

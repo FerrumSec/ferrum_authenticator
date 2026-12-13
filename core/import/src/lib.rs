@@ -17,7 +17,7 @@
 //! merges into an existing vault itself — it produces a plain list of
 //! fresh [`vault::Entry`] values (always with a brand-new `id`, per
 //! `FORMAT.md`'s merge rule 4) and hands the merge decision to
-//! `vault::merge_entries`, called by the caller (`ffi`).
+//! `vault::prepare_import`, called by the caller (`ffi`).
 //!
 //! **A shared discipline across every module here (invariant I2): what an
 //! importer says is wrong with input it could not use repeats nothing of

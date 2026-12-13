@@ -1,19 +1,69 @@
 //! Export/import result types shared by every `VaultHandle` import method
-//! (FR-EX-1, FR-IM-1 through FR-IM-3), plus the passphrase-strength
+//! (FR-EX-1, FR-IM-1 through FR-IM-5), plus the passphrase-strength
 //! heuristic a shell shows while the user is typing an export passphrase.
 //!
 //! Every type here is a plain data record — the actual untrusted-input
 //! parsing happens in `uri`/`import`, and the actual cryptography happens
 //! in `crypto`/`vault`; this module only shapes their results for the
 //! UniFFI boundary (invariant I3).
+//!
+//! # An import is done, or it is waiting — never both
+//!
+//! Every `import_*` method's result holds an [`FfiImportOutcome`], which
+//! has two cases and nothing in common between them. An import that has
+//! happened carries an [`FfiMergeReport`] — the counts a result screen
+//! shows. An import that found entries the vault already has — the same
+//! entry, by its `id`, or the same account under another — where the
+//! file's offers something the vault's has not got, has changed
+//! nothing; it carries the questions
+//! ([`FfiImportConflict`]) and an [`FfiImportForecast`], which is a
+//! different type on purpose: there is no report to show for an import that
+//! has not been carried out, and a forecast cannot be handed to code that
+//! shows one.
+//!
+//! **No seed is in any of these records.** A conflict names an account by
+//! what the app already shows of it — its issuer and account name, how its
+//! codes are made, the file's note — never by its seed. That does not make
+//! a conflict something to log: the names and the note are the user's own
+//! data, and a note is where people keep recovery codes. They are for the
+//! screen and nowhere else.
 
-/// Counts reported back to an import flow's result screen (`FORMAT.md`
-/// merge rule 5), carried across the FFI boundary. Mirrors
-/// `vault::MergeReport` field-for-field.
+use crate::entry::{FfiAlgorithm, FfiOtpType};
+
+/// What an import did (`FORMAT.md` §6 rule 5): the counts an import's
+/// result screen shows. It exists only for an import that has been carried
+/// out and saved — inside [`FfiImportOutcome::Imported`], or returned by
+/// `VaultHandle::resolve_import`.
+///
+/// It counts the entries the import could use. The lines and records it
+/// could not — a bad line, a record of a kind this app does not read, an
+/// entry of a `.ferrumvault` file no code could come from — are not in
+/// these numbers: they are the rows beside it (`bad_lines`, `skipped`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, uniffi::Record)]
 pub struct FfiMergeReport {
+    /// Accounts that are new in the vault: ones it did not have, ones that
+    /// had been deleted here and came back, and ones kept beside the
+    /// phone's own by the user's choice.
     pub added: u32,
+    /// Accounts of the vault that were edited from the file **by the
+    /// user's choice** (`UseFile`). An import changes an entry the phone
+    /// already has in no other way: this is never more than the number of
+    /// questions that were asked, and 0 for an import that asked nothing.
     pub updated: u32,
+    /// Entries of the file that were read and not imported. Three of the
+    /// four reasons are that the vault has them: the same entry (by its
+    /// `id`), with nothing the phone's has not got; the same account, with
+    /// nothing the phone's entry has not got; or the phone's kept by the
+    /// user's choice.
+    ///
+    /// The fourth is about the file alone: **an entry whose `id` the file
+    /// holds more than once, and which is not the newest of them.** A file
+    /// is read as holding one entry of each `id`; the others are counted
+    /// here, with no question and no row — also when they are *different
+    /// accounts* that a file from elsewhere has put under one `id`, in
+    /// which case an account of the file has been left out and this
+    /// number is all that says so. No file this app writes holds an `id`
+    /// twice, and no importer of another app's format produces one.
     pub skipped: u32,
 }
 
@@ -25,6 +75,253 @@ impl From<vault::MergeReport> for FfiMergeReport {
             skipped: r.skipped as u32,
         }
     }
+}
+
+/// What an import that is waiting for the user's choices will do **with the
+/// entries it has no question about**, whatever is chosen. Not a report:
+/// nothing has been imported yet. The accounts asked about are not in these
+/// numbers — each of them is added, updated or skipped according to its
+/// choice, and `VaultHandle::resolve_import` returns the [`FfiMergeReport`]
+/// for the whole import.
+///
+/// There is no "to update" in it: an import changes an entry the phone
+/// already has only by an answer, so without the answers none will be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, uniffi::Record)]
+pub struct FfiImportForecast {
+    pub to_add: u32,
+    pub to_skip: u32,
+}
+
+impl From<vault::ImportForecast> for FfiImportForecast {
+    fn from(forecast: vault::ImportForecast) -> Self {
+        FfiImportForecast { to_add: forecast.added as u32, to_skip: forecast.skipped as u32 }
+    }
+}
+
+/// One of the things in which the file's entry can offer something the
+/// phone's has not got — every row an import's list of questions can show
+/// under an account's name, and everything `FfiConflictChoice::UseFile`
+/// can change. Worked out in the core ([`FfiImportConflict::differs`]); a
+/// shell shows the rows it is given and never compares the two sides
+/// itself — the comparison is not "different", and a shell that made its
+/// own would show rows nothing will be done about.
+///
+/// In the order `differs` uses: the names, then how the codes are made,
+/// then the note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiConflictField {
+    /// The issuer — named **only when the file's entry has one** (not
+    /// absent, not empty) **that is not the phone's**. Only ever named
+    /// where the two are copies of one entry (the same `id`): between two
+    /// entries of one account the names are the same by definition.
+    Issuer,
+    /// The account name — named **only when the file's entry has one**
+    /// (not empty) **that is not the phone's**. Likewise only between two
+    /// copies of one entry.
+    Account,
+    /// One is a TOTP entry and the other an HOTP entry. (Then `Period` and
+    /// `Counter` are named too: one side has a period and no counter, the
+    /// other a counter and no period.)
+    OtpType,
+    Algorithm,
+    Digits,
+    /// The period of a TOTP entry, where an entry that gives none has 30
+    /// seconds.
+    Period,
+    /// The counter of an HOTP entry, where an entry that gives none is at
+    /// 0 — named **only when the file's is ahead of the phone's**. A
+    /// counter in the file that is behind is not a difference: nothing
+    /// offers to wind a counter back.
+    Counter,
+    /// The note — named **only when the file's entry has a note** (not
+    /// absent, not empty) **that is not the phone's**. A file that says
+    /// nothing about the note does not differ in the note.
+    Note,
+}
+
+impl From<vault::Setting> for FfiConflictField {
+    fn from(setting: vault::Setting) -> Self {
+        match setting {
+            vault::Setting::Issuer => FfiConflictField::Issuer,
+            vault::Setting::Account => FfiConflictField::Account,
+            vault::Setting::Type => FfiConflictField::OtpType,
+            vault::Setting::Algorithm => FfiConflictField::Algorithm,
+            vault::Setting::Digits => FfiConflictField::Digits,
+            vault::Setting::Period => FfiConflictField::Period,
+            vault::Setting::Counter => FfiConflictField::Counter,
+            vault::Setting::Note => FfiConflictField::Note,
+        }
+    }
+}
+
+/// How one side of an [`FfiImportConflict`] makes its codes, as the app
+/// reads the entry — ready to be shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FfiConflictSettings {
+    pub otp_type: FfiOtpType,
+    pub algorithm: FfiAlgorithm,
+    pub digits: u32,
+    /// For a TOTP entry, its period in seconds — 30 if the entry gives
+    /// none. `None` for an HOTP entry.
+    pub period_secs: Option<u64>,
+    /// For an HOTP entry, its counter — 0 if the entry gives none. `None`
+    /// for a TOTP entry.
+    pub counter: Option<u64>,
+}
+
+impl From<vault::CodeSettings> for FfiConflictSettings {
+    fn from(settings: vault::CodeSettings) -> Self {
+        FfiConflictSettings {
+            otp_type: settings.entry_type.into(),
+            algorithm: settings.algorithm.into(),
+            digits: settings.digits,
+            period_secs: settings.period,
+            counter: settings.counter,
+        }
+    }
+}
+
+/// One question of an import: an entry of the file that the vault already
+/// has, where the file's offers something the phone's has not got. The
+/// user says which to keep ([`FfiConflictChoice`]).
+///
+/// The two are a pair in one of two ways, and a question looks the same
+/// for both:
+///
+/// - **the same entry** — the file's has the `id` (and the secret) of the
+///   phone's: a backup of this vault, or of a vault this one was restored
+///   from. Then the names can differ too, and `differs` says so;
+/// - **the same account** — the same secret, issuer and account name —
+///   under another `id`: any other file.
+///
+/// **Show the rows in `differs`, and no others.** They are exactly what
+/// `UseFile` would change on the phone's entry.
+///
+/// **No seed is in it.** But it is not something to log: `issuer`,
+/// `account` and `file_note` are the user's own data — the names of their
+/// accounts, and a note, which is where people keep recovery codes. Show
+/// them on the screen that asks; never write them to a log, a crash
+/// report or anywhere else, in a debug build or a release one. (In Rust,
+/// `{:?}` of this record prints all three.)
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiImportConflict {
+    /// The `id` of the vault's entry — the one `list_entries` returns it
+    /// under. Several conflicts of one import may name the same entry: the
+    /// file then holds that account more than once.
+    pub entry_id: String,
+    /// The issuer and the account name **of the file's entry**. Raw text,
+    /// to be shown as text.
+    ///
+    /// **They are not a title for the question: title it with the phone's
+    /// entry**, the one `list_entries` returns under `entry_id`. Where the
+    /// pair was found by its account (under another `id`) the two have the
+    /// same names. Where it was found by its `id` they need not. `differs`
+    /// names `Issuer` or `Account` where the file's entry has a name that
+    /// is not the phone's, and the row then shows the phone's — from that
+    /// listed entry, as its note is — beside this one. A name the file's
+    /// entry does not have (absent, or empty) is never named in `differs`
+    /// and is not taken: so these two can be blank for an entry that has
+    /// names on the phone.
+    pub issuer: Option<String>,
+    pub account: String,
+    /// The settings of the entry on the phone.
+    pub on_phone: FfiConflictSettings,
+    /// The settings of the entry in the file — all of them, as the file
+    /// has them, for the values to show in the rows `differs` names. A
+    /// value here that is not in `differs` is not on offer, even where it
+    /// is not the phone's: a counter in the file that is behind the
+    /// phone's is here as it is, and `Counter` is not in `differs`.
+    pub in_file: FfiConflictSettings,
+    /// What the file's entry offers that the phone's has not got: the rows
+    /// to show, and exactly what `UseFile` changes. Never empty — an entry
+    /// of the file that offers nothing is skipped without a question.
+    pub differs: Vec<FfiConflictField>,
+    /// The note of the entry in the file — present **exactly when
+    /// `differs` names `Note`**, which is when `UseFile` would put it in
+    /// the place of the phone's. `None` otherwise, also where the file's
+    /// entry has a note that is the phone's own. The phone's note is not
+    /// repeated here; it is on the entry `list_entries` returns under
+    /// `entry_id`.
+    pub file_note: Option<String>,
+}
+
+/// What the user chose for one [`FfiImportConflict`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiConflictChoice {
+    /// Keep the phone's: the file's entry is not imported. Counted as
+    /// skipped.
+    KeepPhone,
+    /// Use the file's: the phone's entry is **edited** — it takes from the
+    /// file's entry exactly what the conflict's `differs` names, and is
+    /// marked as changed now. Counted as updated.
+    ///
+    /// Nothing else of the phone's entry changes: its `id`, its secret,
+    /// its favourite mark, its place in the list, the date it was added
+    /// and anything a later version stored on it stay; so do its names
+    /// and its note where the file has none, and its counter where the
+    /// file's is not ahead. Nothing
+    /// else of the file's entry is taken (someone who wants the file's
+    /// entry whole chooses `KeepBoth`). Nothing is deleted and no `id` goes
+    /// away.
+    ///
+    /// If this is chosen for more than one entry of the file against the
+    /// same phone entry (several conflicts with one `entry_id`), the first
+    /// edits it and each later one is **added beside it** instead — exactly
+    /// what `KeepBoth` does, counted as added: what the first was used for
+    /// is not undone by the second.
+    UseFile,
+    /// Keep both: the phone's stays as it is and the file's entry is added
+    /// beside it, whole. Counted as added.
+    ///
+    /// Where the two are copies of one entry (the same `id`), the file's
+    /// comes in **under a new `id`**: from then on they are two separate
+    /// accounts, and the one that came in has nothing to do with the
+    /// entry it shared an `id` with. Importing the same file again asks
+    /// nothing about it. (So does a file's entry whose `id` is that of
+    /// *another* entry of the phone, with another secret: it was asked
+    /// about by its account, and its own `id` is taken.)
+    KeepBoth,
+}
+
+impl From<FfiConflictChoice> for vault::ConflictChoice {
+    fn from(choice: FfiConflictChoice) -> Self {
+        match choice {
+            FfiConflictChoice::KeepPhone => vault::ConflictChoice::KeepExisting,
+            FfiConflictChoice::UseFile => vault::ConflictChoice::UseIncoming,
+            FfiConflictChoice::KeepBoth => vault::ConflictChoice::KeepBoth,
+        }
+    }
+}
+
+/// How an `import_*` call ended: the import is done, or it is waiting for
+/// the user. There is nothing in between, and a waiting import has changed
+/// nothing — not the vault in memory and not the file.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiImportOutcome {
+    /// The import has been merged into the vault and saved. `report` is
+    /// what it did.
+    Imported { report: FfiMergeReport },
+    /// The file holds entries the vault already has — by their `id`, or
+    /// as the same account under another — with something the vault's
+    /// have not got, and **nothing has been imported**: the
+    /// import is held in the handle
+    /// until `VaultHandle::resolve_import` is given one choice for each of
+    /// `conflicts`, or `VaultHandle::cancel_import` drops it.
+    NeedsChoices {
+        /// Names this import to `resolve_import` and `cancel_import`. No
+        /// two imports in one run of the app have the same one, and it
+        /// means nothing in another run: send it back with the answers to
+        /// the `conflicts` it came with, and never keep it across a
+        /// restart of the app. (Each run starts counting at a random
+        /// point, so a number from an earlier run does not name an import
+        /// here short of a coincidence — but it is not one to send.)
+        /// Always below 2⁶³.
+        import_id: u64,
+        /// The accounts to ask about, in the file's order. Never empty.
+        conflicts: Vec<FfiImportConflict>,
+        /// What the import will do with every other entry of the file.
+        rest: FfiImportForecast,
+    },
 }
 
 /// One line from a plain `otpauth://` list (FR-IM-3) that failed to parse,
@@ -51,11 +348,13 @@ impl From<import::BadLine> for FfiBadLine {
     }
 }
 
-/// The result of importing a plain `otpauth://` list (FR-IM-3): the merge
-/// counts for every good line, plus every bad line and why.
+/// The result of importing a plain `otpauth://` list (FR-IM-3): what became
+/// of the good lines — imported, or waiting for the user's choices — plus
+/// every bad line and why. The bad lines are the same either way: they were
+/// found when the list was read.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiPlainListImportResult {
-    pub report: FfiMergeReport,
+    pub outcome: FfiImportOutcome,
     pub bad_lines: Vec<FfiBadLine>,
 }
 
@@ -77,10 +376,11 @@ impl From<import::ImportWarning> for FfiImportWarning {
 }
 
 /// The result of importing a CXF 1.0, Aegis, 2FAS, or Proton Authenticator
-/// export (FR-IM-4, FR-IM-5): the merge counts, how many records this
-/// format exposed in total, and every record this build couldn't use
-/// (wrong/unsupported type, out-of-range field, missing required field),
-/// each with a reason. Shared by all four of
+/// export (FR-IM-4, FR-IM-5): what became of the records this build could
+/// use — imported, or waiting for the user's choices — how many records
+/// this format exposed in total, and every record this build couldn't use
+/// (wrong/unsupported type, out-of-range field, missing required field, a
+/// text over its length limit), each with a reason. Shared by all four of
 /// [`crate::VaultHandle::import_cxf`], [`crate::VaultHandle::import_aegis`],
 /// [`crate::VaultHandle::import_twofas`], and
 /// [`crate::VaultHandle::import_proton`] — their underlying formats differ,
@@ -88,21 +388,49 @@ impl From<import::ImportWarning> for FfiImportWarning {
 /// than four near-identical ones (keeping the `ffi` surface small).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiThirdPartyImportResult {
-    pub report: FfiMergeReport,
+    pub outcome: FfiImportOutcome,
+    pub total: u32,
+    pub skipped: Vec<FfiImportWarning>,
+}
+
+/// The result of importing a `.ferrumvault` backup (FR-IM-1): what became
+/// of the entries that could be accounts here — imported, or waiting for
+/// the user's choices — how many live entries the file held, and every one
+/// of them that was left out, each with its position in the file, its name
+/// and the reason (`FORMAT.md` §6, rules 6 and 7): an entry no code could
+/// come from, one with a text over its length limit, or one carrying more
+/// than 64 KiB of data this version does not recognise.
+///
+/// The same shape as [`FfiThirdPartyImportResult`], and to be shown the
+/// same way: an entry in `skipped` took no part in the import and is in
+/// none of the outcome's counts. `total` is the entries the import used
+/// plus `skipped`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiFerrumVaultImportResult {
+    pub outcome: FfiImportOutcome,
     pub total: u32,
     pub skipped: Vec<FfiImportWarning>,
 }
 
 /// The result of importing one Google Authenticator migration QR batch
-/// (FR-IM-2): the merge counts, how many of the batch's accounts this
-/// build could not convert (e.g. MD5), and Google's own batch-position
-/// fields (when present) so a shell can show "n of m" progress across
-/// *separately scanned* QR codes — this crate does not reassemble batches
-/// itself; each call is exactly one scanned code.
+/// (FR-IM-2): what became of the accounts this build could convert —
+/// imported, or waiting for the user's choices — how many of the batch's
+/// accounts were left out, and Google's own batch-position fields (when
+/// present) so a shell can show "n of m" progress across *separately
+/// scanned* QR codes — this crate does not reassemble batches itself; each
+/// call is exactly one scanned code.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiGoogleMigrationImportResult {
-    pub report: FfiMergeReport,
+    pub outcome: FfiImportOutcome,
+    /// Every account record the code held, usable or not.
     pub total: u32,
+    /// How many of `total` were **left out** — for any of these reasons,
+    /// which this one number does not tell apart: a type, an algorithm
+    /// (MD5, for one) or a digit count this app does not support; no
+    /// secret at all; or an issuer, an account name or a secret over its
+    /// length limit (255 characters for a name, 640 bytes for a secret).
+    /// So it is "could not be imported", not "uses an unsupported
+    /// algorithm": word it that way.
     pub unsupported: u32,
     pub batch_size: Option<u32>,
     pub batch_index: Option<u32>,
@@ -135,6 +463,55 @@ impl std::fmt::Debug for FfiCxfExportResult {
             .field("skipped_hotp", &self.skipped_hotp)
             .finish()
     }
+}
+
+/// One reason an account keeps the vault from being exported as a
+/// `.ferrumvault` backup: this version's own import would leave that
+/// account out, and a backup that comes back an account short is not
+/// written (`FORMAT.md` §6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiExportBlockReason {
+    /// The issuer is longer than 255 characters. An edit that shortens it
+    /// puts this right.
+    IssuerTooLong,
+    /// The account name is longer than 255 characters. An edit puts this
+    /// right.
+    AccountTooLong,
+    /// The note is longer than 4,096 characters. An edit puts this right.
+    NoteTooLong,
+    /// The secret is longer than 1,024 Base32 characters (640 bytes). A
+    /// secret cannot be edited: the account has to be removed — after
+    /// moving it by its QR code or the plain-text export, which carry the
+    /// secret as it is.
+    SecretTooLong,
+    /// The account carries more than 64 KiB of data this version does not
+    /// recognise, which only a later version of the app can have stored.
+    /// Nothing here can put that right; the version that stored it can
+    /// export it.
+    TooMuchUnknownData,
+}
+
+impl From<vault::ExportBlock> for FfiExportBlockReason {
+    fn from(block: vault::ExportBlock) -> Self {
+        match block {
+            vault::ExportBlock::TextTooLong(vault::TextField::Issuer) => FfiExportBlockReason::IssuerTooLong,
+            vault::ExportBlock::TextTooLong(vault::TextField::Account) => FfiExportBlockReason::AccountTooLong,
+            vault::ExportBlock::TextTooLong(vault::TextField::Note) => FfiExportBlockReason::NoteTooLong,
+            vault::ExportBlock::TextTooLong(vault::TextField::Secret) => FfiExportBlockReason::SecretTooLong,
+            vault::ExportBlock::UnknownFieldsTooLarge => FfiExportBlockReason::TooMuchUnknownData,
+        }
+    }
+}
+
+/// An account that keeps the vault from being exported, with every reason
+/// it does. See `VaultHandle::entries_blocking_export`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiExportBlocker {
+    /// The entry's `id`, as `list_entries` returns it.
+    pub entry_id: String,
+    /// Why — in the order issuer, account, note, secret, unknown data.
+    /// Never empty.
+    pub reasons: Vec<FfiExportBlockReason>,
 }
 
 /// A coarse, non-cryptographic passphrase-strength bucket for the export

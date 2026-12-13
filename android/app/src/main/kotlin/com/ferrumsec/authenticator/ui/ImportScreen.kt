@@ -1,6 +1,7 @@
 package com.ferrumsec.authenticator.ui
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -34,6 +35,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,19 +51,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.ferrumsec.authenticator.FfiErrorMessages
+import com.ferrumsec.authenticator.ImportCall
+import com.ferrumsec.authenticator.ImportChoicesController
+import com.ferrumsec.authenticator.ImportChoicesEnded
+import com.ferrumsec.authenticator.ImportExtras
+import com.ferrumsec.authenticator.ImportOrigin
 import com.ferrumsec.authenticator.ImportOutcome
 import com.ferrumsec.authenticator.ImportSizeLimit
 import com.ferrumsec.authenticator.OwnPickerAutoLock
 import com.ferrumsec.authenticator.R
-import com.ferrumsec.authenticator.VaultRepository
+import com.ferrumsec.authenticator.UsableText
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
 import com.ferrumsec.authenticator.ui.theme.FerrumIconTint
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import uniffi.ferrum_ffi.FfiVaultException
 
 /**
  * Import (FR-IM-1 through FR-IM-5), matching the Quar design file's `s7` artboard ("7 Import"): a
@@ -81,8 +86,8 @@ import uniffi.ferrum_ffi.FfiVaultException
  */
 @Composable
 fun ImportScreen(
-    vaultRepository: VaultRepository,
     ownPickerAutoLock: OwnPickerAutoLock,
+    importChoices: ImportChoicesController,
     lastImportOutcome: ImportOutcome?,
     onBack: () -> Unit,
     onGoogleAuth: () -> Unit,
@@ -98,7 +103,11 @@ fun ImportScreen(
     var pendingKind by remember { mutableStateOf<PendingImportKind?>(null) }
     var pickedFileUri by remember { mutableStateOf<Uri?>(null) }
     var passphrase by remember { mutableStateOf("") }
-    var importing by remember { mutableStateOf(false) }
+    // The import this screen has under way, from the pick of a file (or "Import" in the
+    // passphrase dialog) to its result — and whether it is still at the shell's own read of
+    // that file, which can be walked away from.
+    var work by remember { mutableStateOf<Job?>(null) }
+    var readingFile by remember { mutableStateOf(false) }
     var dialogError by remember { mutableStateOf<String?>(null) }
     var cxfError by remember { mutableStateOf<String?>(null) }
     // A picker that never opened (see [PickerLaunch]): fixed text, shown above the rows.
@@ -125,37 +134,50 @@ fun ImportScreen(
             }
             PendingImportKind.CXF -> {
                 cxfError = null
-                importing = true
-                scope.launch {
+                val job = scope.launch(start = CoroutineStart.LAZY) {
+                    val me = coroutineContext[Job]
                     try {
-                        // Bounded: never more than the import limit is read (see ImportSizeLimit).
-                        val text = withContext(Dispatchers.IO) {
+                        // The shell's own reading of the picked file — and the only thing
+                        // "This file couldn't be read." is ever said about. Bounded in size
+                        // (ImportSizeLimit), not in time: the stream is another app's. So it
+                        // can be abandoned — see `abandonRead`.
+                        val text = try {
                             ImportSizeLimit.readText(context.contentResolver, uri)
+                        } catch (e: ImportSizeLimit.TooLargeException) {
+                            cxfError = ImportSizeLimit.TOO_LARGE_MESSAGE
+                            return@launch
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            cxfError = "This file couldn't be read."
+                            return@launch
+                        } finally {
+                            if (work === me) readingFile = false
                         }
-                        val result = vaultRepository.inSession { handle ->
-                            withContext(Dispatchers.IO) { handle.importCxf(text) }
+                        val call = importChoices.importing(
+                            ImportOrigin.IMPORT_SCREEN,
+                            { it.outcome },
+                            { ImportExtras.ThirdParty(it.total, it.skipped, com.ferrumsec.authenticator.ThirdPartySource.CXF) },
+                        ) { handle -> handle.importCxf(text) }
+                        when (call) {
+                            // Not started: this screen is no longer the one on top.
+                            null -> Unit
+                            is ImportCall.Failed -> cxfError = call.message
+                            // Done — or the file asks which accounts to keep, and this screen
+                            // is the choices screen until that ends; its result comes back
+                            // through `importChoices.ended`.
+                            is ImportCall.Answered -> call.report?.let { report -> call.extras.outcome(report)?.let(onImported) }
                         }
-                        onImported(
-                            ImportOutcome.ThirdParty(
-                                result.report,
-                                result.total,
-                                result.skipped,
-                                com.ferrumsec.authenticator.ThirdPartySource.CXF,
-                            ),
-                        )
-                    } catch (e: FfiVaultException) {
-                        cxfError = FfiErrorMessages.forVaultError(e)
-                    } catch (e: ImportSizeLimit.TooLargeException) {
-                        cxfError = ImportSizeLimit.TOO_LARGE_MESSAGE
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        cxfError = "This file couldn't be read."
                     } finally {
-                        importing = false
-                        pendingKind = null
+                        if (work === me) {
+                            work = null
+                            pendingKind = null
+                        }
                     }
                 }
+                work = job
+                readingFile = true
+                job.start()
             }
             null -> Unit
         }
@@ -173,38 +195,102 @@ fun ImportScreen(
 
     fun runFerrumVaultImport() {
         val uri = pickedFileUri ?: return
+        if (work != null) return
         dialogError = null
-        importing = true
-        scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val me = coroutineContext[Job]
             try {
-                // Bounded: never more than the import limit is read (see ImportSizeLimit).
-                val bytes = withContext(Dispatchers.IO) {
+                // The shell's own reading of the picked file — and the only thing "This file
+                // couldn't be read." is ever said about. Bounded in size (ImportSizeLimit), not
+                // in time: the stream is another app's. So it can be abandoned — Cancel does.
+                val bytes = try {
                     ImportSizeLimit.readBytes(context.contentResolver, uri)
+                } catch (e: ImportSizeLimit.TooLargeException) {
+                    dialogError = ImportSizeLimit.TOO_LARGE_MESSAGE
+                    return@launch
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    dialogError = "This file couldn't be read."
+                    return@launch
+                } finally {
+                    if (work === me) readingFile = false
                 }
                 // The slow part of this (deriving the key) is where a lock is most likely to
                 // land. The core then writes nothing and answers `Locked`; and a report that
                 // comes back to a session that has ended is not shown.
-                val report = vaultRepository.inSession { handle ->
-                    withContext(Dispatchers.IO) { handle.importFerrumvault(bytes, passphrase) }
+                //
+                // What the file held that could not be an account here is in `skipped`, with
+                // the reason for each — not in the report's count of skipped entries.
+                val typed = passphrase
+                val call = importChoices.importing(
+                    ImportOrigin.IMPORT_SCREEN,
+                    { it.outcome },
+                    { ImportExtras.FerrumVault(it.total, it.skipped) },
+                ) { handle -> handle.importFerrumvault(bytes, typed) }
+                when (call) {
+                    // Not started: this screen is no longer the one on top.
+                    null -> Unit
+                    // FR-IM-1: a wrong passphrase reads as "wrong passphrase", not "corrupted
+                    // file" — each of the core's refusals has its own sentence — and a vault
+                    // that could not be saved as that, not as a file that could not be read.
+                    is ImportCall.Failed -> dialogError = call.message
+                    is ImportCall.Answered -> {
+                        pickedFileUri = null
+                        passphrase = ""
+                        call.report?.let { report -> call.extras.outcome(report)?.let(onImported) }
+                    }
                 }
-                pickedFileUri = null
-                passphrase = ""
-                onImported(ImportOutcome.FerrumVault(report))
-            } catch (e: FfiVaultException) {
-                // FR-IM-1: a wrong passphrase must read as "wrong passphrase," not "corrupted
-                // file" — forVaultError already gives WrongPassphrase and Tampered/Malformed
-                // distinct sentences, so just surface whichever one this really was.
-                dialogError = FfiErrorMessages.forVaultError(e)
-            } catch (e: ImportSizeLimit.TooLargeException) {
-                dialogError = ImportSizeLimit.TOO_LARGE_MESSAGE
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                dialogError = "This file couldn't be read."
             } finally {
-                importing = false
+                if (work === me) work = null
             }
         }
+        work = job
+        readingFile = true
+        job.start()
+    }
+
+    // An import started here that asked which accounts to keep has ended: show what it did, or
+    // why it did nothing — as an import that asked nothing would have.
+    LaunchedEffect(importChoices.ended) {
+        when (val ended = importChoices.takeEnded(ImportOrigin.IMPORT_SCREEN)) {
+            is ImportChoicesEnded.Imported -> ended.extras.outcome(ended.report)?.let(onImported)
+            is ImportChoicesEnded.Failed -> pickerError = ended.message
+            is ImportChoicesEnded.Cancelled, null -> Unit
+        }
+    }
+
+    // While it is waiting, this screen is the choices screen: see [ImportChoicesScreen].
+    val waiting = importChoices.pending
+    if (waiting != null && waiting.origin == ImportOrigin.IMPORT_SCREEN) {
+        ImportChoicesScreen(waiting, importChoices)
+        return
+    }
+
+    // While the core has this screen's import call, the screen is not left: what comes back — a
+    // result, or questions — has nowhere else to arrive. Only for that long. While the picked
+    // file is still being read, Back and Cancel work and abandon the read: that read is another
+    // app's document provider answering, or not answering, and nobody is kept waiting for it.
+    val inCore = importChoices.inFlight == ImportOrigin.IMPORT_SCREEN
+    val busy = work != null || inCore
+    fun abandonRead() {
+        if (!readingFile) return
+        work?.cancel()
+        work = null
+        readingFile = false
+        pendingKind = null
+    }
+    fun closePassphraseDialog() {
+        abandonRead()
+        // The typed passphrase goes with the dialog, not just when the next file is picked.
+        pickedFileUri = null
+        passphrase = ""
+        dialogError = null
+    }
+    BackHandler(enabled = inCore) {}
+    BackHandler(enabled = !inCore && readingFile) {
+        abandonRead()
+        onBack()
     }
 
     Surface(modifier = Modifier.fillMaxSize(), color = FerrumColors.Background) {
@@ -213,11 +299,17 @@ fun ImportScreen(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack) {
+                IconButton(
+                    onClick = {
+                        abandonRead()
+                        onBack()
+                    },
+                    enabled = !inCore,
+                ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Back",
-                        tint = FerrumColors.TextPrimary,
+                        tint = if (inCore) FerrumColors.TextTertiary else FerrumColors.TextPrimary,
                     )
                 }
                 Text(text = "Import", color = FerrumColors.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
@@ -244,6 +336,7 @@ fun ImportScreen(
                         icon = R.drawable.ic_vault_file,
                         title = "Ferrum vault file",
                         subtitle = ".ferrumvault, encrypted",
+                        enabled = !busy,
                         onClick = { pickFile(PendingImportKind.FERRUM_VAULT) },
                     )
                     Spacer(modifier = Modifier.height(12.dp))
@@ -253,6 +346,7 @@ fun ImportScreen(
                         icon = R.drawable.ic_google_auth,
                         title = "Google Authenticator",
                         subtitle = "Scan its export QR codes",
+                        enabled = !busy,
                         onClick = onGoogleAuth,
                     )
                     Spacer(modifier = Modifier.height(12.dp))
@@ -264,6 +358,7 @@ fun ImportScreen(
                         icon = R.drawable.ic_download,
                         title = "Other authenticator apps",
                         subtitle = "Aegis, 2FAS, Ente Auth, Proton",
+                        enabled = !busy,
                         onClick = onOtherApps,
                     )
                     Spacer(modifier = Modifier.height(12.dp))
@@ -276,12 +371,13 @@ fun ImportScreen(
                         icon = R.drawable.ic_exchange,
                         title = "Credential Exchange file",
                         subtitle = "CXF 1.0 JSON",
+                        enabled = !busy,
                         onClick = {
                             cxfError = null
                             pickFile(PendingImportKind.CXF)
                         },
                     )
-                    if (importing && pendingKind == PendingImportKind.CXF) {
+                    if (busy && pendingKind == PendingImportKind.CXF) {
                         Spacer(modifier = Modifier.height(8.dp))
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), color = FerrumColors.Accent, strokeWidth = 2.dp)
                     }
@@ -296,6 +392,7 @@ fun ImportScreen(
                         icon = R.drawable.ic_plain_list,
                         title = "Plain otpauth:// list",
                         subtitle = "One URI per line",
+                        enabled = !busy,
                         onClick = onPlainList,
                     )
                 }
@@ -324,7 +421,8 @@ fun ImportScreen(
 
     if (pickedFileUri != null) {
         AlertDialog(
-            onDismissRequest = { if (!importing) { pickedFileUri = null; passphrase = ""; dialogError = null } },
+            // Not while the core has the file — the key is being derived, or the import saved.
+            onDismissRequest = { if (!inCore) closePassphraseDialog() },
             containerColor = FerrumColors.Surface,
             title = { Text(text = "Enter passphrase", color = FerrumColors.TextPrimary) },
             text = {
@@ -339,7 +437,7 @@ fun ImportScreen(
                         value = passphrase,
                         onValueChange = { passphrase = it; dialogError = null },
                         singleLine = true,
-                        enabled = !importing,
+                        enabled = !busy,
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = SecretFieldKeyboard.options,
                         colors = OutlinedTextFieldDefaults.colors(
@@ -349,6 +447,12 @@ fun ImportScreen(
                             unfocusedTextColor = FerrumColors.TextPrimary,
                         ),
                     )
+                    // Half an emoji cannot be part of any passphrase: said under the field,
+                    // and Import stays off, rather than the file being called wrong.
+                    val passphraseProblem = UsableText.passphraseProblem(passphrase)
+                    if (passphraseProblem != null) {
+                        FieldProblemText(passphraseProblem)
+                    }
                     if (dialogError != null) {
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(text = dialogError ?: "", color = FerrumColors.Danger, fontSize = 13.sp)
@@ -356,23 +460,27 @@ fun ImportScreen(
                 }
             },
             confirmButton = {
-                if (importing) {
+                if (busy) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(20.dp),
                         color = FerrumColors.Accent,
                         strokeWidth = 2.dp,
                     )
                 } else {
-                    TextButton(onClick = { runFerrumVaultImport() }) {
+                    TextButton(
+                        onClick = { runFerrumVaultImport() },
+                        enabled = UsableText.isWellFormed(passphrase),
+                    ) {
                         Text(text = "Import", color = FerrumColors.Accent, fontWeight = FontWeight.SemiBold)
                     }
                 }
             },
             dismissButton = {
                 TextButton(
-                    enabled = !importing,
-                    // The typed passphrase goes with the dialog, not just when the next file is picked.
-                    onClick = { pickedFileUri = null; passphrase = ""; dialogError = null },
+                    // Cancel abandons a file that is still being read. Once the core has it,
+                    // there is nothing to walk away from until it answers.
+                    enabled = !inCore,
+                    onClick = { closePassphraseDialog() },
                 ) {
                     Text(text = "Cancel", color = FerrumColors.TextSecondary)
                 }
@@ -382,13 +490,13 @@ fun ImportScreen(
 }
 
 @Composable
-private fun ImportSourceRow(icon: Int, title: String, subtitle: String, onClick: () -> Unit) {
+private fun ImportSourceRow(icon: Int, title: String, subtitle: String, enabled: Boolean, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(FerrumColors.Surface)
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -475,26 +583,10 @@ private fun LastImportCard(outcome: ImportOutcome) {
                     }
                 }
             }
-            is ImportOutcome.ThirdParty -> {
-                if (outcome.skipped.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = com.ferrumsec.authenticator.ImportResultFormatting.skippedCountSummary(outcome.skipped.size, outcome.total),
-                        color = FerrumColors.AmberText,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    outcome.skipped.forEach { warning ->
-                        Text(
-                            text = com.ferrumsec.authenticator.ImportResultFormatting.skippedWarningDescription(warning),
-                            color = FerrumColors.TextSecondary,
-                            fontSize = 12.5.sp,
-                            fontFamily = FontFamily.Monospace,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
-                    }
-                }
-            }
+            // A Ferrum vault file's left-out entries are shown exactly as another app's are:
+            // the same component, the same wording.
+            is ImportOutcome.ThirdParty -> SkippedRecords(outcome.skipped, outcome.total)
+            is ImportOutcome.FerrumVault -> SkippedRecords(outcome.skipped, outcome.total)
             is ImportOutcome.Ente -> {
                 if (outcome.badLines.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(12.dp))
@@ -515,7 +607,6 @@ private fun LastImportCard(outcome: ImportOutcome) {
                     }
                 }
             }
-            is ImportOutcome.FerrumVault -> Unit
         }
     }
 }

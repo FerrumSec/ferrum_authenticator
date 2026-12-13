@@ -12,6 +12,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import uniffi.ferrum_ffi.FfiVaultException
 import uniffi.ferrum_ffi.VaultHandle
+import uniffi.ferrum_ffi.VaultHandleInterface
 
 /** The app-private path `core/ffi`'s `VaultHandle` opens/writes (task requirement #5). */
 object VaultPaths {
@@ -35,6 +36,13 @@ class VaultSession internal constructor(
     /** The core's wipe. A parameter so a test can hold one open, as a save in flight does. */
     private val lockHandle: (VaultHandle) -> Unit = { it.lock() },
 ) {
+
+    /**
+     * What the app is given to call: the same handle, behind the one place that deals with a
+     * string the core cannot be handed (`CoreBoundary.kt`). The real [handle] stays in here,
+     * for the lock.
+     */
+    internal val guarded: VaultHandleInterface = GuardedVault(handle)
 
     private val wiped = CountDownLatch(1)
 
@@ -232,14 +240,17 @@ class VaultRepository(
         }
     }
 
-    /** The open handle. Throws [FfiVaultException.Locked] when the vault is not open. */
-    fun requireHandle(): VaultHandle = session?.handle ?: throw FfiVaultException.Locked()
+    /**
+     * The open handle — as [GuardedVault], which is the only form of it the app ever holds.
+     * Throws [FfiVaultException.Locked] when the vault is not open.
+     */
+    fun requireHandle(): VaultHandleInterface = session?.guarded ?: throw FfiVaultException.Locked()
 
     /**
      * A synchronous read for something that is being drawn: [call]'s value, or [whenLocked] if
      * the vault is not open or locks under the call. Any other vault error propagates.
      */
-    fun <T> read(whenLocked: T, call: (VaultHandle) -> T): T =
+    fun <T> read(whenLocked: T, call: (VaultHandleInterface) -> T): T =
         try {
             call(requireHandle())
         } catch (e: FfiVaultException.Locked) {
@@ -264,9 +275,9 @@ class VaultRepository(
      * thread [lock] runs on, so there is no window between the check and the caller using the
      * result.
      */
-    suspend fun <T> inSession(work: suspend (VaultHandle) -> T): T {
+    suspend fun <T> inSession(work: suspend (VaultHandleInterface) -> T): T {
         val started = session ?: throw FfiVaultException.Locked()
-        val result = work(started.handle)
+        val result = work(started.guarded)
         if (session !== started) {
             LateResults.discard(result)
             throw FfiVaultException.Locked()

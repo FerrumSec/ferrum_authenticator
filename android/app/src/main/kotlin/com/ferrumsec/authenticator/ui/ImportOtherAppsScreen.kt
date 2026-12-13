@@ -1,6 +1,7 @@
 package com.ferrumsec.authenticator.ui
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,6 +31,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,22 +47,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.ferrumsec.authenticator.FfiErrorMessages
+import com.ferrumsec.authenticator.ImportCall
+import com.ferrumsec.authenticator.ImportChoicesController
+import com.ferrumsec.authenticator.ImportChoicesEnded
+import com.ferrumsec.authenticator.ImportExtras
+import com.ferrumsec.authenticator.ImportOrigin
 import com.ferrumsec.authenticator.ImportOutcome
 import com.ferrumsec.authenticator.ImportResultFormatting
 import com.ferrumsec.authenticator.ImportSizeLimit
 import com.ferrumsec.authenticator.OwnPickerAutoLock
 import com.ferrumsec.authenticator.R
 import com.ferrumsec.authenticator.ThirdPartySource
-import com.ferrumsec.authenticator.VaultRepository
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
 import com.ferrumsec.authenticator.ui.theme.FerrumIconTint
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import uniffi.ferrum_ffi.FfiVaultException
-import uniffi.ferrum_ffi.VaultHandle
+import uniffi.ferrum_ffi.FfiImportWarning
 
 /**
  * Import > Other authenticator apps (FR-IM-5), matching the Quar design file's `s7_apps` row
@@ -77,16 +81,19 @@ import uniffi.ferrum_ffi.VaultHandle
  */
 @Composable
 fun ImportOtherAppsScreen(
-    vaultRepository: VaultRepository,
     ownPickerAutoLock: OwnPickerAutoLock,
+    importChoices: ImportChoicesController,
     onBack: () -> Unit,
     onDone: (ImportOutcome) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var pendingImport by remember { mutableStateOf<((VaultHandle, String) -> ImportOutcome)?>(null) }
-    var importing by remember { mutableStateOf(false) }
+    var pendingImport by remember { mutableStateOf<OtherAppImport?>(null) }
+    // The import this screen has under way, from the pick of a file to its result — and
+    // whether it is still at the shell's own read of that file, which can be walked away from.
+    var work by remember { mutableStateOf<Job?>(null) }
+    var readingFile by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var result by remember { mutableStateOf<ImportOutcome?>(null) }
 
@@ -105,32 +112,47 @@ fun ImportOtherAppsScreen(
         }
         errorText = null
         result = null
-        importing = true
-        scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val me = coroutineContext[Job]
             try {
-                // Bounded: never more than the import limit is read (see ImportSizeLimit).
-                val text = withContext(Dispatchers.IO) { ImportSizeLimit.readText(context.contentResolver, uri) }
-                result = vaultRepository.inSession { handle ->
-                    withContext(Dispatchers.IO) { importFn(handle, text) }
+                // The shell's own reading of the picked file — and the only thing "This file
+                // couldn't be read." is ever said about. Bounded in size (ImportSizeLimit), not
+                // in time: the stream is another app's. So it can be abandoned — see `leave`.
+                val text = try {
+                    ImportSizeLimit.readText(context.contentResolver, uri)
+                } catch (e: ImportSizeLimit.TooLargeException) {
+                    errorText = ImportSizeLimit.TOO_LARGE_MESSAGE
+                    return@launch
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    errorText = "This file couldn't be read."
+                    return@launch
+                } finally {
+                    if (work === me) readingFile = false
                 }
-            } catch (e: FfiVaultException) {
-                // FR-IM-5: a wrong-format pick (e.g. a .ferrumvault file on the Aegis row) must
-                // fail with a specific reason, not a crash or a silent zero-import — the native
-                // parser already distinguishes "not valid Aegis JSON" from "encrypted", etc.
-                errorText = FfiErrorMessages.forVaultError(e)
-            } catch (e: ImportSizeLimit.TooLargeException) {
-                errorText = ImportSizeLimit.TOO_LARGE_MESSAGE
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                errorText = "This file couldn't be read."
+                when (val call = importFn(text)) {
+                    // Not started: this screen is no longer the one on top.
+                    null -> Unit
+                    // FR-IM-5: a wrong-format pick (e.g. a .ferrumvault file on the Aegis row)
+                    // fails with a specific reason — the core tells "not valid Aegis JSON" from
+                    // "encrypted", and so on — never a crash or a silent zero-import.
+                    is ImportCall.Failed -> errorText = call.message
+                    // Done — or the file asks which accounts to keep, and this screen is the
+                    // choices screen until that ends; its result comes back through
+                    // `importChoices.ended`.
+                    is ImportCall.Answered -> call.report?.let { report -> result = call.extras.outcome(report) }
+                }
             } finally {
-                importing = false
+                if (work === me) work = null
             }
         }
+        work = job
+        readingFile = true
+        job.start()
     }
 
-    fun pickFile(importFn: (VaultHandle, String) -> ImportOutcome) {
+    fun pickFile(importFn: OtherAppImport) {
         pendingImport = importFn
         val launch = openDocumentLauncher.launch(arrayOf("*/*"))
         if (launch != PickerLaunch.LAUNCHED) {
@@ -140,17 +162,54 @@ fun ImportOtherAppsScreen(
         }
     }
 
+    // An import started here that asked which accounts to keep has ended: show what it did, or
+    // why it did nothing — as an import that asked nothing would have.
+    LaunchedEffect(importChoices.ended) {
+        when (val ended = importChoices.takeEnded(ImportOrigin.OTHER_APPS)) {
+            is ImportChoicesEnded.Imported -> {
+                errorText = null
+                result = ended.extras.outcome(ended.report)
+            }
+            is ImportChoicesEnded.Failed -> errorText = ended.message
+            is ImportChoicesEnded.Cancelled, null -> Unit
+        }
+    }
+
+    // While it is waiting, this screen is the choices screen: see [ImportChoicesScreen].
+    val waiting = importChoices.pending
+    if (waiting != null && waiting.origin == ImportOrigin.OTHER_APPS) {
+        ImportChoicesScreen(waiting, importChoices)
+        return
+    }
+
+    // While the core has this screen's import call, the screen is not left: what comes back — a
+    // result, or questions — has nowhere else to arrive. Only for that long. While the picked
+    // file is still being read, Back works and abandons the read: that read is another app's
+    // document provider answering, or not answering, and nobody is kept here waiting for it.
+    val inCore = importChoices.inFlight == ImportOrigin.OTHER_APPS
+    val busy = work != null || inCore
+    fun leave() {
+        if (readingFile) {
+            work?.cancel()
+            work = null
+            readingFile = false
+        }
+        onBack()
+    }
+    BackHandler(enabled = inCore) {}
+    BackHandler(enabled = !inCore && readingFile) { leave() }
+
     Surface(modifier = Modifier.fillMaxSize(), color = FerrumColors.Background) {
         Column(modifier = Modifier.fillMaxSize()) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = { leave() }, enabled = !inCore) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Back",
-                        tint = FerrumColors.TextPrimary,
+                        tint = if (inCore) FerrumColors.TextTertiary else FerrumColors.TextPrimary,
                     )
                 }
                 Text(
@@ -174,11 +233,14 @@ fun ImportOtherAppsScreen(
                 OtherAppRow(
                     title = "Aegis",
                     subtitle = "Plaintext JSON export",
-                    enabled = !importing,
+                    enabled = !busy,
                     onClick = {
-                        pickFile { handle, text ->
-                            val r = handle.importAegis(text)
-                            ImportOutcome.ThirdParty(r.report, r.total, r.skipped, ThirdPartySource.AEGIS)
+                        pickFile { text ->
+                            importChoices.importing(
+                                ImportOrigin.OTHER_APPS,
+                                { it.outcome },
+                                { ImportExtras.ThirdParty(it.total, it.skipped, ThirdPartySource.AEGIS) },
+                            ) { handle -> handle.importAegis(text) }
                         }
                     },
                 )
@@ -186,11 +248,14 @@ fun ImportOtherAppsScreen(
                 OtherAppRow(
                     title = "2FAS",
                     subtitle = "Plaintext backup (no password)",
-                    enabled = !importing,
+                    enabled = !busy,
                     onClick = {
-                        pickFile { handle, text ->
-                            val r = handle.importTwofas(text)
-                            ImportOutcome.ThirdParty(r.report, r.total, r.skipped, ThirdPartySource.TWOFAS)
+                        pickFile { text ->
+                            importChoices.importing(
+                                ImportOrigin.OTHER_APPS,
+                                { it.outcome },
+                                { ImportExtras.ThirdParty(it.total, it.skipped, ThirdPartySource.TWOFAS) },
+                            ) { handle -> handle.importTwofas(text) }
                         }
                     },
                 )
@@ -198,11 +263,14 @@ fun ImportOtherAppsScreen(
                 OtherAppRow(
                     title = "Ente Auth",
                     subtitle = "Plaintext export",
-                    enabled = !importing,
+                    enabled = !busy,
                     onClick = {
-                        pickFile { handle, text ->
-                            val r = handle.importEnte(text)
-                            ImportOutcome.Ente(r.report, r.badLines)
+                        pickFile { text ->
+                            importChoices.importing(
+                                ImportOrigin.OTHER_APPS,
+                                { it.outcome },
+                                { ImportExtras.Ente(it.badLines) },
+                            ) { handle -> handle.importEnte(text) }
                         }
                     },
                 )
@@ -210,16 +278,19 @@ fun ImportOtherAppsScreen(
                 OtherAppRow(
                     title = "Proton Authenticator",
                     subtitle = "JSON export (no password)",
-                    enabled = !importing,
+                    enabled = !busy,
                     onClick = {
-                        pickFile { handle, text ->
-                            val r = handle.importProton(text)
-                            ImportOutcome.ThirdParty(r.report, r.total, r.skipped, ThirdPartySource.PROTON)
+                        pickFile { text ->
+                            importChoices.importing(
+                                ImportOrigin.OTHER_APPS,
+                                { it.outcome },
+                                { ImportExtras.ThirdParty(it.total, it.skipped, ThirdPartySource.PROTON) },
+                            ) { handle -> handle.importProton(text) }
                         }
                     },
                 )
 
-                if (importing) {
+                if (busy) {
                     Spacer(modifier = Modifier.height(20.dp))
                     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = FerrumColors.Accent)
@@ -321,26 +392,8 @@ internal fun ThirdPartyResultCard(outcome: ImportOutcome) {
         }
 
         when (outcome) {
-            is ImportOutcome.ThirdParty -> {
-                if (outcome.skipped.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = ImportResultFormatting.skippedCountSummary(outcome.skipped.size, outcome.total),
-                        color = FerrumColors.AmberText,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    outcome.skipped.forEach { warning ->
-                        Text(
-                            text = ImportResultFormatting.skippedWarningDescription(warning),
-                            color = FerrumColors.TextSecondary,
-                            fontSize = 12.5.sp,
-                            fontFamily = FontFamily.Monospace,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
-                    }
-                }
-            }
+            is ImportOutcome.ThirdParty -> SkippedRecords(outcome.skipped, outcome.total)
+            is ImportOutcome.FerrumVault -> SkippedRecords(outcome.skipped, outcome.total)
             is ImportOutcome.Ente -> {
                 if (outcome.badLines.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(12.dp))
@@ -361,10 +414,40 @@ internal fun ThirdPartyResultCard(outcome: ImportOutcome) {
                     }
                 }
             }
-            is ImportOutcome.FerrumVault, is ImportOutcome.GoogleAuthenticator, is ImportOutcome.PlainOtpauthList -> Unit
+            is ImportOutcome.GoogleAuthenticator, is ImportOutcome.PlainOtpauthList -> Unit
         }
     }
 }
+
+/**
+ * The records of an imported file that could not become accounts — "2 of 7 records could not be
+ * imported:" and one line each, with the reason. One component for every file that has such
+ * rows: another app's export and a Ferrum vault file alike, on the result card here and on the
+ * Import screen's "Last import" card.
+ */
+@Composable
+internal fun SkippedRecords(skipped: List<FfiImportWarning>, total: UInt) {
+    if (skipped.isEmpty()) return
+    Spacer(modifier = Modifier.height(12.dp))
+    Text(
+        text = ImportResultFormatting.skippedCountSummary(skipped.size, total),
+        color = FerrumColors.AmberText,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.SemiBold,
+    )
+    skipped.forEach { warning ->
+        Text(
+            text = ImportResultFormatting.skippedWarningDescription(warning),
+            color = FerrumColors.TextSecondary,
+            fontSize = 12.5.sp,
+            fontFamily = FontFamily.Monospace,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+    }
+}
+
+/** One row's import: runs the row's own core call on the picked file's text, through the controller. */
+private typealias OtherAppImport = suspend (text: String) -> ImportCall<*>?
 
 @Composable
 private fun ThirdPartyResultStat(count: UInt, label: String) {

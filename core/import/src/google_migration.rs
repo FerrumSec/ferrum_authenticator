@@ -64,9 +64,13 @@ pub struct GoogleMigrationBatch {
     /// Total `OtpParameters` records found in the payload, including ones
     /// this version could not convert (e.g. MD5).
     pub total: usize,
-    /// How many of `total` were skipped as unsupported (unrecognized
-    /// algorithm — MD5 is the one defined-but-unsupported case per the
-    /// PRD — or an otherwise malformed record), not crashed on.
+    /// How many of `total` were left out, not crashed on — for any of
+    /// these reasons, which the one number does not tell apart: an
+    /// unrecognized otp type, algorithm (MD5 is the one
+    /// defined-but-unsupported case per the PRD) or digit count; an empty
+    /// secret; or an issuer, an account name or a secret over its length
+    /// limit (`FORMAT.md` §3a). The name says less than that, and is the
+    /// interface's: "left out" is what it counts.
     pub unsupported: usize,
     /// Google's own `batch_size`/`batch_index` fields (payload fields 3
     /// and 4), when present — `None` if the producer omitted them (older

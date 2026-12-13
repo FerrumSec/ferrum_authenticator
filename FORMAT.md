@@ -13,7 +13,8 @@ change to this format after this sprint needs an explicit, deliberate
 decision — see the PRD's invariant I9 ("old files stay readable") and risk R8
 ("the vault format is frozen with a mistake in it").
 
-**Recorded decisions since the freeze.** Twelve, all dated 2026-12-11.
+**Recorded decisions since the freeze.** Fourteen: twelve dated 2026-12-11
+and two dated 2026-12-12.
 (1) An export's payload is encrypted under a random key generated for that
 export, and its `passphrase` slot wraps that key — no longer the on-device
 vault key. This is a writer-side change only: the file's shape, every field
@@ -43,8 +44,25 @@ an HOTP entry without a `counter` is imported (at counter 0), the rule for a
 repeated `id` is restated so that it cannot lose a code or a deletion, and
 rule 7's wording is made exact. (12) An entry's `secret` is at most 1,024
 characters as stored — 640 bytes — like the three text limits and by the
-same rule. §10 holds the full record of all twelve; the format is still
-frozen, and nothing has been released under it yet.
+same rule. (13) An import asks which one to keep. *Decided by the owner:*
+the entries of one file are never duplicates of each other, so a question
+arises only about an account the vault already had; nothing is imported
+until the user has chosen, for each such account, between the vault's
+entry, the file's and both; and an entry identical to the vault's is
+skipped as before. *Chosen while that was implemented, and the owner's to
+revise:* what "differs" means — the import asks only where the file's
+entry offers something the vault's has not got — and that *Use the file's*
+changes exactly that and nothing else. (14) An import asks about an entry
+it finds by its `id`, too. *Decided by the owner:* the full question on
+such a pair as well — the copy changed later no longer replaces the other
+without a word. *Chosen while that was implemented, and the owner's to
+revise:* the two copies are compared as two entries of one account are,
+with the names added; a copy that offers nothing is skipped whatever the
+dates say, and its star, its place and its dates are never taken; an entry
+with another secret under a live `id` is another entry; and what comes in
+beside an entry that has its `id` comes in under a new one. §10 holds the
+full record of all fourteen; the format is still frozen, and nothing has
+been released under it yet.
 
 ## 1. Scope: one format, three jobs
 
@@ -215,7 +233,7 @@ A live entry:
 | `favorite` | boolean | `bool` | Defaults to `false` when absent. |
 | `sort` | integer | `i64` | Defaults to `0` when absent. Organization only; no particular unit or scale is implied. |
 | `created_at` | integer (Unix seconds) | `i64` | Required. |
-| `updated_at` | integer (Unix seconds) | `i64` | Required. Decides merge precedence (§6). |
+| `updated_at` | integer (Unix seconds) | `i64` | Required. When the entry was last changed. Between a vault and an imported file it decides nothing (§6 rule 1, since 2026-12-12); of several entries one *file* holds under one `id`, the newest is the one considered. |
 | `deleted_at` | — | — | Never present on a live entry (a `null` is read as absent and is not written back). Its presence is what makes an element a tombstone; see below. |
 | *(anything else)* | any | captured in `Entry::ext` | Any JSON key on a live entry that isn't one of the above is preserved verbatim on a round trip, not dropped. This is what lets an entry field added by a later release survive being opened and re-saved by this version. It travels with the entry: into an export, and through an import (§7). |
 
@@ -389,8 +407,9 @@ forgotten**. The live entries are taken in the order they are in the file:
 Nothing here is random, so the same file always opens as the same vault,
 and the first save writes the settled state, in which every `id` is on one
 live entry or one tombstone. An **imported** file is not settled: its
-tombstones are ignored anyway, and its live entries are merged one at a
-time by the rules of §6, which leave each `id` live at most once.
+tombstones are ignored anyway, and its live entries are merged by the
+rules of §6, which read a file as holding one entry of each `id` — the
+newest — and leave each `id` live at most once.
 
 Chosen while the review of 2026-12-11 was being implemented, and restated
 after its second pass (§10); the owner's to revise.
@@ -607,55 +626,374 @@ already has.
 
 ## 6. Merge rules on import
 
-These rules are implemented as a pure function,
-`vault::merge_entries(existing: &VaultContents, incoming: &[Entry], now: i64) -> (VaultContents, MergeReport)`.
+These rules are implemented as two pure functions, because an import may
+have to stop and ask (rules 1 and 2):
+
+- `vault::prepare_import(existing: &VaultContents, incoming: Vec<Entry>) -> PreparedImport`
+  reads the file's entries against the vault and decides what the import
+  will do with each. It changes nothing. What it returns says which
+  entries need the user's answer (`PreparedImport::conflicts`) and what
+  the import does apart from those (`PreparedImport::forecast`);
+- `PreparedImport::apply(existing: &VaultContents, choices: &[ConflictChoice], now: i64) -> Result<(VaultContents, MergeReport), ImportError>`
+  carries it out, given one answer for each question, in their order.
+
 `existing` is the vault being imported into — its live entries, its
 tombstones and everything it carries. `incoming` is the *live entries* of
-what is being imported, and `now` is the time of the import (the function
-has no clock and no other side effect). It does not care where `incoming`
-came from.
+what is being imported, and `now` is the time of the import (neither
+function has a clock or any other side effect). Neither cares where
+`incoming` came from.
+
+**`existing` must be the same vault, unchanged, in both calls, and that is
+the caller's to guarantee.** What `prepare_import` decided is about that
+vault entry for entry, and `apply` cannot tell whether it still is. It
+checks three things, and refuses (`ImportError::VaultChanged`) if one
+fails: the number of live entries, the number of tombstones, and that each
+position the import names — an entry it asks about (rules 1 and 2) —
+still holds an entry with the `id` it had. It does not look at
+what any entry holds. An entry changed where it stands — renamed, given a
+note, its counter moved on — passes, and so does a reordering of entries
+the import does not name; either can change what should have been asked.
+So an implementation has to see to it that nothing changes the vault
+between the two calls. This one does: the `ffi` crate ends an import that
+is waiting for answers whenever a call that changes the vault is made
+(§10, "In the interface"), so `apply` is never reached with a vault that
+has changed, and its own check is a backstop.
 
 **An import adds and restores. It never deletes or hides an entry that is
 live in the vault** (decided 2026-12-11; §10).
 
-1. **Match by `id` against a live entry.** If an incoming entry's `id` is
-   that of a live entry in the vault, the one with the newer `updated_at`
-   wins (replaces the other); otherwise the incoming one is skipped.
-2. **No live entry has that `id`, but one has the same `secret` + `issuer`
-   + `account`:** keep the existing entry; count the incoming one as a
-   duplicate (skipped). Neither silently overwritten nor silently dropped —
-   it's explicitly accounted for in the report. Only live entries are
-   compared: a tombstone has no secret, issuer or account, so a deleted
-   account is never a duplicate of anything, and adding or importing it
-   again, from any source, adds it.
+**Where the file holds something the vault already has, and the two
+differ, the import asks which to keep** — an entry the file holds under
+the same `id` (rule 1), and an account it holds under another (rule 2).
+That it asks was decided by the owner on 2026-12-12, for both (§10, two
+entries). What follows was chosen while implementing those decisions and
+is the owner's to revise (§10): **an import changes an entry of the vault
+only through an answer.** Nothing is replaced because it was changed
+later — between the vault and a file, `updated_at` decides nothing — and
+where the file's copy offers nothing, nothing of it is taken at all: not
+its star, its place in the list, its dates or its unknown fields.
+
+*What "differ" means* — **the import asks only when the file's entry
+offers something the vault's has not got, and *Use the file's* then
+changes exactly what was shown as different, and nothing else** — and how
+rule 1 is carried out, were chosen while those decisions were implemented,
+and are the owner's to revise (§10).
+
+**A file is read as holding one entry of each `id`.** Of several entries of
+the imported file with the same `id`, only the one with the newest
+`updated_at` is considered (the earliest of them in the file, if they are
+equal); the others are skipped and counted as skipped. No file this
+version writes holds an `id` twice, and no importer of another format
+produces one (rule 4); this settles what a file from elsewhere means, so
+that every rule below is about entries whose `id`s differ.
+
+It does not ask whether the entries under one `id` are the same account.
+**If a file from elsewhere puts two different accounts under one `id`,
+only the one changed later is considered at all.** The other is counted as
+skipped
+— it is not asked about, and it is not reported as left out (that report
+is for rules 6 and 7) — so an account of the file is then missing from the
+vault with nothing but that count to say so.
+
+The entries considered are taken in the file's order:
+
+1. **Match by `id` against a live entry.** An incoming entry *E* whose
+   `id` is that of a live entry *P* of the vault is one of two things, by
+   its `secret` (compared as stored):
+
+   - **The same secret: the same entry.** *E* and *P* are two copies of
+     one entry, and are compared as rule 2 compares two entries of one
+     account: by what *E* offers that *P* has not got ("Nothing to
+     choose", under rule 2 — where the names are part of it).
+     1. **If *E* offers nothing, it is skipped** and counted as skipped —
+        whichever of the two has the newer `updated_at`, and whatever
+        else differs. `favorite`, `sort`, `created_at`, `updated_at` and
+        unknown fields are not compared and **not taken**: a star, a
+        place in the list or a date does not come across to an entry the
+        vault has.
+     2. **Otherwise, if the vault has *E*'s version elsewhere, *E* is
+        skipped** too: among the entries rule 2 would measure *E* against
+        — live before the import, with *E*'s `secret`, `issuer` and
+        `account`, not themselves in the file — there is one with nothing
+        to choose against *E*. (This is what makes an import repeatable
+        after *Keep both*.)
+     3. **Otherwise it is a conflict** between *E* and *P*, and the import
+        does nothing with *E* until the user has chosen one of the three
+        things of rule 2. *Use the file's* edits *P*; *Keep both* adds
+        *E* beside it, under a new `id`.
+   - **Another secret: another entry.** A secret is never changed once an
+     entry exists, so no file this version writes holds an entry's `id`
+     with another secret, and a file that does is not holding that entry.
+     *E* is dealt with as an entry whose `id` is not live — by rule 2 —
+     except that, if it comes in, it comes in under a new `id`. It never
+     replaces *P*, edits *P* or is asked about against *P*, and *P* is not
+     "in the file" for rule 2. **No import, whatever is answered, takes a
+     secret out of the vault.**
+
+   **An entry whose `id` is live in the vault never comes in under that
+   `id`**; it stays with the vault's entry. *A new `id`* is one that
+   nothing uses: not the `id` of a live entry or of a tombstone of the
+   vault, not the `id` of any entry of the imported file that is handed to
+   the merge (whatever the import then does with it), and not one given to
+   another entry by this import. (An entry the import left out under rule
+   6 or 7, and a tombstone of the file, are not handed to the merge: a new
+   `id` can be the `id` one of those has in the file. Neither is in the
+   vault, so nothing collides.) Which one is the implementation's choice, and nothing may
+   depend on it. (This implementation counts up: the first entry that
+   needs one gets the first number after its own `id` that nothing uses,
+   and each later one the first after the last one given — an `id` read
+   as a number of 128 bits. Counting on from one place, rather than
+   afresh from each entry's own `id` as §3b does, keeps the cost in
+   proportion to the import's size: no `id` in use is passed twice.)
+
+   Until 2026-12-12 this rule read: the one with the newer `updated_at`
+   wins — an incoming entry that was newer replaced the vault's entry
+   whole, one that was not was skipped, and nothing was asked (§10).
+2. **No live entry is that entry** — its `id` is not live in the vault,
+   or is live with another secret (rule 1) — **but the vault already had
+   the same account**: a live entry with the same `secret` + `issuer` +
+   `account`.
+   The three are compared as stored, character for character; an absent
+   `issuer` and an empty one are different.
+
+   Everything this rule does comes from one comparison.
+
+   **Nothing to choose.** Between an entry *P* of the vault and an entry
+   *F* of the file that are a pair — the same entry (rule 1) or the same
+   account (this rule) — there is *nothing to choose* exactly when all of
+   these hold, each read as the app reads it:
+
+   | Setting | *F* has |
+   | --- | --- |
+   | `issuer` | **no issuer** — absent or empty — or exactly *P*'s |
+   | `account` | **no account name** — empty — or exactly *P*'s |
+   | `type` | *P*'s type |
+   | `algorithm` | *P*'s algorithm (absent is `SHA1`) |
+   | `digits` | *P*'s digits (absent is 6) |
+   | period | between two `totp` entries: *P*'s period, an absent one being 30 |
+   | counter | between two `hotp` entries: a counter **not higher** than *P*'s, an absent one being 0 |
+   | `note` | **no note** — absent or empty — or exactly *P*'s note |
+
+   Otherwise *F* **offers** every setting in which that fails: the issuer
+   and the account name, where *F* has one that is not *P*'s — which can
+   only be between two copies of one entry: two entries of one account
+   have the same names by definition; the type;
+   the algorithm; the digits; the period (also where the types differ: one
+   of the two has a period and the other none); the counter — where *F*'s
+   is higher, or the types differ; and the note, where *F* has one that is
+   not *P*'s.
+
+   The comparison is one-way on purpose: it asks what the *file* has that
+   the *vault* lacks. A vault entry that has moved its counter on, or been
+   given a note, lacks nothing that the file it once came from has; a file
+   that says nothing about the note — most formats carry none — does not
+   differ in the note; and an old export never offers to wind a counter
+   back. A `period` on a `hotp` entry and a `counter` on a `totp` entry
+   are not read. Not compared at all: `favorite`, `sort`, `created_at`,
+   `updated_at` and unknown fields. (This is not §3b's "show the same
+   codes": there an absent `period` and a `period` of 30 are different,
+   because that rule is about a file as written; this one is about what a
+   person would be shown, and would be asked to choose between.)
+
+   **What an incoming entry is measured against.** For an incoming entry
+   *E*, take the entries that were live in the vault **before this
+   import**, that have *E*'s `secret`, `issuer` and `account`, and that
+   are **not themselves in the imported file** — the same entry as an
+   entry of the file, by rule 1: its `id` and its `secret`. (An entry of
+   the vault whose `id` the file uses for an entry with another secret is
+   not in the file, and is measured against like any other.) Then:
+
+   1. **If there is nothing to choose between one of them and *E*,** *E*
+      is skipped and counted as skipped; nothing is asked. One is enough,
+      wherever it is among them.
+   2. **Otherwise *E*'s candidates are those of them that the file does
+      not itself hold** — the *P* against which **no** entry of the file
+      has nothing to choose. ("Entry of the file": any entry of it that is
+      considered, whether or not its own `id` is live in the vault.) With
+      no candidate, *E* is added (or restored, rule 3).
+   3. **Otherwise it is a conflict**, between *E* and the **first
+      candidate in the vault's stored order**, and the import does nothing
+      with *E* until the user has chosen one of three things for it. What
+      there is to show for the pair is what *E* offers that candidate — at
+      least one setting, or step 1 would have skipped it.
+
+   Three things follow, and each is the point of a clause above:
+
+   - *The entries of one file are never duplicates of each other.* Nothing
+     this import has added, restored or changed is measured against by a
+     later entry of the same file. A file that holds an account twice —
+     the user kept both — brings in both.
+   - *An entry of the file that is the vault's own entry, by `id`, is not
+     also what the file's other entries are measured against.* If the
+     vault has an entry and the file has that entry (rule 1) **and** a
+     second one of the same account, the second is the file's other
+     account of that name. So a backup holding such a pair, restored onto
+     the phone it was made on, restores the pair without a question about
+     the second. (The first is the phone's own entry, by rule 1: skipped
+     if the backup's copy offers nothing, asked about if it does.)
+   - *A vault entry whose version the file itself holds is nobody's
+     candidate* (step 2). It is the same thing for a file whose `id`s
+     mean nothing here — another app's export, another vault's backup: if
+     the file has an entry that is the vault's (nothing to choose), then
+     the file's *other* entry of that account is the file's other account
+     of that name, and comes in. Were it asked about against the vault's
+     entry instead, *Use the file's* would leave the vault with one of
+     the file's two — and without the one that both had.
+
+   Only live entries are compared: a tombstone has no secret, issuer or
+   account, so a deleted account is never measured against, and adding or
+   importing it again, from any source, adds it.
+
+   **The three choices.**
+
+   | Choice | What happens | Counted as |
+   | --- | --- | --- |
+   | *Keep the vault's* | The incoming entry is not imported. The vault's entry, and a tombstone of the incoming entry's `id` if there is one, stay as they are. | skipped |
+   | *Use the file's* | The vault's entry is **edited**: each setting the incoming entry offers is set to the incoming entry's, and `updated_at` becomes the time of the import. Nothing else of the vault's entry changes, and nothing else of the incoming entry is taken. | updated |
+   | *Keep both* | The incoming entry is added, whole, as if it had no candidate — restored over its tombstone if rule 3 applies, or under a new `id` if its own is live in the vault (rule 1). | added |
+
+   ***Use the file's* changes exactly what was shown as different.** "Set
+   to the incoming entry's" means the fields as the file has them: for
+   the issuer, `issuer`; for the account name, `account`; for
+   the type, `type`; for the period, `period`; for the counter, `counter`;
+   for the note, `note`. A setting that is *not* offered is not touched —
+   neither its value nor the way it is written (an absent `period` stays
+   absent). So:
+
+   - the vault's entry keeps its `id` and its `secret`, its `favorite`
+     and `sort`, its `created_at`, and its unknown fields;
+   - it keeps its `issuer` and its `account` wherever the file's entry
+     has none, and takes them only where they are names of the file's
+     own — which, between two entries of one account, they never are;
+   - it keeps its note wherever the file's entry has none, and takes the
+     file's note only where that is a note of the file's own;
+   - between two `hotp` entries its counter is never lowered: the file's
+     counter is taken only where it is the higher. (Where the type itself
+     changes, the entry's period and counter become the file's: a `totp`
+     entry has no counter to keep.)
+   - the incoming entry's own `id`, its dates, its `favorite` and `sort`
+     and its unknown fields are not taken. No tombstone is made, no `id`
+     stops being live, and a tombstone of the incoming entry's `id`
+     stays. Someone who wants the file's entry whole chooses *Keep both*.
+
+   After it, there is nothing to choose between the vault's entry and
+   that entry of the file: the same file imported again skips it.
+
+   Choices are applied in the file's order. **Several entries of one file
+   may be in conflict with the same vault entry** — each is its own
+   question, about the vault's entry as it was before the import. If *Use
+   the file's* is chosen for more than one of them, the first edits the
+   vault's entry and each later one is added beside it, as *Keep both*
+   would (and is counted as added): what the first was used for is not
+   undone by the second, and no entry of the file that was asked for is
+   dropped. (Those are entries found by their account. An entry found by
+   its `id` is the only one asked about against the vault's entry of that
+   `id`: that entry is in the file, so no other entry of the file is
+   measured against it.)
+
+   **Nothing changes until every question is answered.** An import with a
+   conflict is not carried out in part: the entries it has no question
+   about are added and skipped together with the ones that were asked
+   about, in one save, or — if the user gives up — not at all.
 3. **Deleted entries.**
    - *An incoming entry whose `id` has a tombstone in the vault is
-     restored*, whatever the timestamps say (and unless rule 2 applies — an
-     account the user has already added back by hand is not restored a
-     second time beside it). The tombstone is removed, the entry is live
+     restored*, whatever the timestamps say — if it comes in under its own
+     `id` at all, which rule 2 decides: with no candidate, or with *Keep
+     both*, it is restored; with nothing to choose against an entry the
+     vault has, it is skipped, and it stays deleted; in conflict it is a
+     question like any other. (So an account the user has already added
+     back by hand is not restored a second time beside it if the backup's
+     copy has nothing the new one lacks; if it has, it is asked about.)
+     The tombstone is removed, the entry is live
      again exactly as the imported file has it, and its `updated_at` becomes
      the time of the import if that is later than its own: it changed in
      this vault now — after the delete, and after any export made while it
      was deleted. It is counted as added.
    - *A tombstone in the imported file does nothing.* It does not delete or
      hide the vault's entry of that `id`, however new it is; it is not kept
-     in the vault; and it is not counted in the report. (`merge_entries` is
+     in the vault; and it is not counted in the report. (`prepare_import` is
      not given the imported file's tombstones at all.)
    - The vault's other tombstones are left as they are.
+   - An `id` is never both live and deleted in a vault (§3b), so this rule
+     and rule 1 never meet: an entry that comes in beside the vault's
+     entry of its `id` (*Keep both*, or another secret) comes in under a
+     new `id`, and no tombstone is involved.
 4. **Entries imported from a third-party app (not a `.ferrumvault` file)
    always get a new `id`.** This is the *caller's* responsibility, applied
-   **before** calling `merge_entries` — a pure function has no way to know
+   **before** calling `prepare_import` — a pure function has no way to know
    whether `incoming` came from another Ferrum vault file (where `id`s are
    meaningful and should be matched as-is) or a third-party importer (where
    they are not). The `import` crate assigns fresh `Uuid::new_v4()` values
    to every entry it produces from a non-Ferrum source before the list is
-   handed to `merge_entries`; such an entry is therefore either a duplicate
-   under rule 2 or new.
-5. **Report counts.** `merge_entries` returns a `MergeReport { added,
-   updated, skipped }` — every import flow's result screen is expected to
-   surface these three numbers. `added` includes restored entries.
+   handed to `prepare_import`; rule 1 therefore never applies to such an
+   entry — it is new, or skipped, or asked about, by rule 2.
+   (So the same file from another app, imported a second time, adds
+   nothing and asks nothing **for as long as the vault's entries still
+   have everything the file's entries offer**. They do while they are as
+   the first import left them — a question answered *Keep the vault's*
+   apart: it is asked again, **with one exception, which adds instead of
+   asking.** If the file holds an account in two versions neither of which
+   the vault had, and one was answered *Use the file's* and the other
+   *Keep the vault's*, the vault's entry is afterwards the first of the
+   two — a version the file itself holds — so at the next import of that
+   file the second is "the file's other account of that name" (rule 2)
+   and comes in without a question, although it was declined the first
+   time. Nothing is lost by it; an entry is added. They still do after notes have been written
+   on accounts whose entries in the file have none, and after its `hotp`
+   accounts have been used: a note the file lacks and a counter that is
+   behind are nothing the vault lacks. Three things that happen to the
+   vault in between end it:
+   - **a note the file has, rewritten or removed in the vault.** The
+     file's note is then one the vault's entry has not got, and it is
+     asked about at every import of that file until *Use the file's* or
+     *Keep both* is chosen. (Of the formats read, Aegis's and Proton Authenticator's
+     carry notes; so does a `.ferrumvault` file from another vault.)
+   - **an issuer or account name changed in the vault.** The file's entry
+     is then no longer that account. It is added again, without a
+     question, and the vault has the account twice.
+   - **a setting of the vault's entry changed by a later import** (*Use
+     the file's*). The first file then offers the old setting again, and
+     is asked about.)
+5. **Report counts.** `PreparedImport::apply` returns a `MergeReport {
+   added, updated, skipped }` — every import flow's result screen is
+   expected to surface these three numbers:
+   - `added`: entries that are new in the vault — with no candidate,
+     restored (rule 3), or put beside the vault's own by a choice (*Keep
+     both*, or a second *Use the file's* for one vault entry);
+   - `updated`: vault entries edited by *Use the file's*, and nothing
+     else: without an answer no entry of the vault changes;
+   - `skipped`: incoming entries not imported — nothing the vault's entry
+     of that `id` has not got, or a version the vault has elsewhere
+     (rule 1), an
+     older entry of an `id` the file holds twice (which can be another
+     account altogether: see "A file is read as holding one entry of each
+     `id`" above), nothing the vault's entry has not got (rule 2), or
+     *Keep the vault's*.
+
+   Every entry given to `prepare_import` is counted once. Before any
+   question is answered, `PreparedImport::forecast` gives two numbers —
+   added and skipped — for the entries that are *not* in conflict: what
+   the import will do whatever is chosen. (There is no "updated" in it,
+   because there is none without an answer.) It is a forecast and not a
+   report: until
+   `apply` has run, and its result has been saved, nothing has been
+   imported.
 
 An incoming entry none of rules 1–3 applies to is added.
+
+Chosen while the decision of 2026-12-12 was being implemented, and the
+owner's to revise (§10): that the comparison is one-way ("nothing to
+choose"), with a counter that is behind and a note that is missing being
+no difference; both exceptions to what an entry is measured against — a
+vault entry whose `id` is in the file, and one whose version the file
+holds; everything about *Use the file's* — that it is an edit of exactly
+what was shown, and that a second one for the same vault entry adds; how
+a file that holds an `id` twice is read; and everything in rule 1 beyond
+"it asks": that two copies of one entry are compared as two entries of
+one account are, with the names added; that a copy offering nothing is
+skipped whatever the dates say, and nothing but what is offered is ever
+taken; that a version the vault has elsewhere is not asked about; that
+another secret under a live `id` is another entry; and what a new `id` is.
 
 **Nothing but entries is imported.** The vault's `vault_id` and everything
 it carries for a later version (§7) come out of a merge exactly as they went
@@ -664,7 +1002,7 @@ unknown fields, within rule 7; its top-level fields, its slots, its
 payload-level fields and its tombstones are not brought into the vault.
 
 Two more rules apply to the live entries of an imported **`.ferrumvault`
-file** *before* they are given to `merge_entries`
+file** *before* they are given to `prepare_import`
 (`import::check_ferrumvault_entries`; both decided 2026-12-11, §10). That a
 file decrypts says that whoever imports it knows its passphrase, not that
 this app wrote what is in it.
@@ -695,12 +1033,12 @@ this app wrote what is in it.
    code (`import::ferrumvault::why_not_an_account`) — so an account that
    can be added on a device is one this rule takes: **no account this
    version adds is refused by this rule when its backup is imported**.
-   (That is this rule's promise, not the whole import's. Rule 2 still
-   applies to what this rule takes, and at present it also compares the
-   entries of one file with each other: of two accounts with the same
-   `secret`, `issuer` and `account` — a pair the user kept with "Keep
-   both" — the second is counted as a duplicate of the first, and the
-   backup brings back one of them.) The test suite
+   (And since 2026-12-12 rule 2 does not take it away again: the entries
+   of one file are never measured against each other, so of two accounts
+   with the same `secret`, `issuer` and `account` — a pair the user kept
+   with "Keep both" — both come back. Until then the second was counted as
+   a duplicate of the first, and a backup of such a vault brought back one
+   of each pair.) The test suite
    holds the rule to that from the other side as well: across every
    combination of values at and just outside each range, an entry is
    taken by this rule exactly when the app can show a code for it.
@@ -708,13 +1046,16 @@ this app wrote what is in it.
    **Dates.** `created_at` and `updated_at` are brought into the range from
    0 to the time of the import — a value later than the import becomes the
    time of the import, a negative one becomes 0 — and the entry is taken.
-   A date is never a reason to skip an entry. Without this, an entry dated
-   in the future would win rule 1 against everything edited before that
-   date, on this import and on every later one; dated 2⁶³−1, for ever.
-   Stored as changed at the moment it was imported, it wins the import it
-   arrives in and nothing after it. (What this does not prevent: the same
-   file imported again wins again. A file someone chooses to import is one
-   whose accounts they are asking for.)
+   A date is never a reason to skip an entry. Nothing can have been
+   changed later than the moment it is imported; an entry that comes in
+   keeps its dates, and one dated in the future would be stored and
+   exported as a change that has not happened yet, and would mislead
+   whatever goes by dates — of two entries a file holds under one `id`,
+   the one with the newer `updated_at` is the one considered. (When this
+   was decided more hung on it: rule 1 then went by `updated_at`, and an
+   entry dated in the future won against everything edited before that
+   date, on that import and on every later one. Since 2026-12-12 rule 1
+   does not go by dates at all.)
 7. **An entry may carry at most 64 KiB of unknown fields.** The unknown
    fields of a live entry are taken with it (§7) if their *size* is at most
    65,536 bytes. An entry over that is **skipped** — never imported with
@@ -766,12 +1107,16 @@ this app wrote what is in it.
    alike, and it errs on the side of refusing.
 
 An entry that fails rule 6 or rule 7 is **left out of the merge
-altogether**: it does not replace the live entry with its `id` (rule 1),
-does not bring a deleted entry back (rule 3), and is not what a duplicate
-is measured against (rule 2). Whatever the vault holds under that `id`
-stays exactly as it was. It is reported as skipped — by its position among
-the file's live entries (counting from 1), its name, and what was wrong
-with it — and the rest of the file is imported.
+altogether**: it is not given to `prepare_import`. It is not set beside
+the live entry with its `id` (rule 1), does not bring a deleted entry back
+(rule 3), is never asked about, and is not "an entry of the imported
+file" for rule 2 — neither by its `id` nor as holding a vault entry's
+version. Whatever the vault holds
+under that `id` stays exactly as it was. It is reported as left out — by
+its position among the file's live entries (counting from 1), its name,
+and what was wrong with it — separately from rule 5's three counts, which
+are about the entries that were merged; and the rest of the file is
+imported.
 
 Neither rule applies to the on-device vault, which is never second-guessed
 (§10). **The writer keeps its side of both**, so that a backup it writes
@@ -785,17 +1130,27 @@ exported
   (§3a) — which only a vault from before the limits, or from a later
   version, can hold.
 
-In the second case the entry can be found and put right on the device: the
-list of entries has every field but the secret, the limits are counted as
-§3a says, and an edit that shortens a text is accepted. (An entry whose
-*secret* is over the limit cannot be put right, only removed — and nothing
-this version shows says which entry it is: the list of entries does not
-carry the secret. No way into this version makes such an entry; only a
-vault written before the limits, or by a later version with a higher one,
-could hold it.) (An entry that fails rule 6 for another reason — a digit
+Which entries those are is something the implementation says
+(`vault::VaultContents::entries_blocking_export`, and through the
+interface `VaultHandle::entries_blocking_export`): each such entry's `id`,
+with every reason that applies to it — which of the four texts is over its
+limit, or that its unknown fields are over the cap. It is worked out by
+the same test of each entry as the refusal itself, so an entry is named
+exactly when the vault is refused on some entry's account. (The two other
+refusals — more than 5,000 entries, or a file over 8 MiB — are no one
+entry's, and name none.)
+
+In the second case the entry can be put right on the device: an edit that
+shortens a text is accepted. (An entry whose *secret* is over the limit
+cannot be put right, only removed: a secret is never edited. No way into
+this version makes such an entry; only a vault written before the limits,
+or by a later version with a higher one, could hold it. Until 2026-12-12
+nothing this version showed said which entry it was — the list of entries
+does not carry the secret.) (An entry that fails rule 6 for another reason — a digit
 count out of range, a secret that does not decode — cannot be added by
 this app and shows no code; if a device file holds one, it is exported
-with the rest, and the import skips and counts it.)
+with the rest, and the import leaves it out and reports it — its position,
+its name and the reason — in none of rule 5's three counts.)
 
 **What bounds what** (with the three text fields bounded):
 
@@ -1334,7 +1689,10 @@ down here so that a change to this document is never a silent edit.
   interface between the core and the two apps currently returns three
   counts for a `.ferrumvault` import and no rows, so a skipped entry is
   counted under "skipped" and that is all the person importing sees until
-  that interface next changes.
+  that interface next changes. *(It changed on 2026-12-12: a
+  `.ferrumvault` import now returns each such entry as a row — position,
+  name, reason — and no longer counts it under "skipped", which is for
+  entries the vault already has. See the entry of that date.)*
 
 ### 2026-12-11 — what the third review found unwritten
 
@@ -1408,7 +1766,9 @@ correct one, and is the owner's to revise.
   account is in the list with all its fields, and shortening the field is
   an ordinary edit. What the app must do for that — say *which* account —
   the core's fixed error text cannot; the apps find it by measuring the
-  listed entries by §3a's rule, until the interface can name it.
+  listed entries by §3a's rule, until the interface can name it. *(It can
+  since 2026-12-12: `entries_blocking_export` — §6 — names each such
+  account and why, a long secret included.)*
 - **What this bounds, and what it does not.** §6 ("What bounds what"). In
   one sentence: an entry's texts and unknown fields are now bounded, an
   import is bounded, and the vault is not — the number of imports, and so
@@ -1516,3 +1876,408 @@ still opens in full in the version that wrote it.
 - **What did not change.** The file's shape, `version` and `schema`; every
   fixture.
 
+### 2026-12-12 — an import asks which one to keep
+
+- **Before.** §6 rule 2 read: an incoming entry whose `id` is not live
+  here, but which has the `secret`, `issuer` and `account` of a live
+  entry, is a duplicate — the existing entry is kept and the incoming one
+  is counted as skipped. "A live entry" meant live *at that moment of the
+  merge*, which included every entry the same import had already added.
+  And nothing but those three fields was looked at. So:
+  - a backup of a vault in which the user had kept two accounts side by
+    side ("Keep both", when adding the second) came back with the second
+    of each pair missing. Reproduced in the review of the limits batch
+    (2026-12-12, in both phone builds, and older than that batch): a vault
+    of six accounts in three such pairs, exported and imported into an
+    empty vault, reported "3 added, 3 skipped" and had lost an eight-digit
+    twin, an HOTP twin and a note;
+  - an account in a file that differed from the vault's in its digits, its
+    period, its counter or its note was dropped in favour of the vault's
+    without anything being said beyond the count.
+- **Decided (owner).** The import asks which one to keep.
+  1. *Only against the phone.* A question arises only when an account in
+     the file matches one already in the vault (same secret, issuer and
+     account). Accounts of one imported file are never duplicates of each
+     other: they all come in, so a backup with "Keep both" pairs restores
+     as it was saved.
+  2. *One list screen.* After the file is read, one screen lists the
+     matching accounts with what differs; each has *Keep the phone's* /
+     *Use the file's* / *Keep both*. Nothing changes until the user
+     confirms; cancelling imports nothing.
+  3. *Exact twins are skipped without asking.* When the two are identical
+     in every setting — type, algorithm, digits, period, counter, note —
+     the incoming one is skipped and counted as skipped, as before.
+- **Now.** §6: the opening (two functions, one that decides and one that
+  carries out), rule 2, rule 3's first clause, rule 4's last sentence and
+  rule 5. The screen is the two apps'; what this document fixes is what is
+  asked, about which entry, and what each answer does to the vault.
+- **One principle, chosen while implementing it.** Built first to the
+  letter of the three decisions, the rule asked questions nobody could
+  usefully answer, and *Use the file's* could change things the screen had
+  not shown. What §6 now says follows one principle instead: **the import
+  asks only when the file offers something the vault has not got, and
+  *Use the file's* changes exactly what was shown as different — nothing
+  else.** It is not the owner's decision: it was chosen on 2026-12-12
+  while the decision was being implemented, to make the decision do what
+  it was for, and it is the owner's to revise. **It departs from the
+  letter of the decisions in four places, each of which a person can
+  see** — which is why it is stated here and not folded silently into
+  them:
+  - *from decision 3* ("identical in every setting"), in two: an entry of
+    the file that differs from the vault's only in having no note, or only
+    in a counter that is behind, is skipped without a question though the
+    two are not identical (parts 2 and 3 below);
+  - *from decision 2* ("one screen lists the matching accounts with what
+    differs"), in two more: an account of the file that matches one in the
+    vault and differs from it is **not listed, and comes in without a
+    question, when the file also holds the vault's own version of that
+    account**. The phone has an account X with 6 digits, and the file
+    holds X with 6 digits and X with 8: nothing is asked, the screen says
+    "1 added, 1 skipped", and the phone has X twice (part 1 below). The
+    same when the file holds the phone's entry under its own `id` and X
+    with 8 digits under another: nothing is asked, "1 added, 1 skipped"
+    (part 5 below). A file holding only the X with 8 digits asks, in both
+    cases.
+
+  Its four parts:
+  1. *A vault entry whose version the file itself holds is nobody's
+     candidate* (rule 2, step 2). As first built, a file that held an
+     account twice — once exactly as the vault had it, once differently —
+     had the first skipped as identical and the second asked about against
+     that same vault entry; and *Use the file's* then left the vault with
+     one of the file's two, without the one both had. The file's own entry
+     is the vault's; its other one is its other account of that name.
+     This is "accounts of one file are never duplicates of each other"
+     for a file whose `id`s mean nothing here, as part 5 below is for a
+     file whose `id`s do.
+  2. *A file that says nothing about the note does not differ in the
+     note.* The note is a difference only when the file's entry has a
+     non-empty note that is not the vault entry's. Otherwise every account
+     the user had annotated was asked about on each re-import of a format
+     that carries no notes at all — a plain `otpauth://` list, a migration
+     code — with nothing on offer but the loss of the note.
+  3. *A counter that is behind is not a difference.* Between two HOTP
+     entries the counter is a difference only when the file's is higher.
+     Otherwise an HOTP account that had been used since it was imported
+     was asked about when the old file was imported again, and the file's
+     answer was to wind its counter back — to codes the service has
+     already seen.
+  4. *Use the file's is an edit, not a replacement.* As first written it
+     was rule 1's replacement under the vault entry's `id`: the file's
+     entry whole. An account replaced from another app's file then lost
+     its star, its place in the list, the date it was added and whatever a
+     later version had stored on it — none of which the screen had shown
+     as differing. Now the vault's entry takes the settings the question
+     showed, and is otherwise itself (rule 2, "the three choices").
+
+  With these, "nothing to choose", what is skipped, what is asked, what
+  the question shows and what *Use the file's* changes are one comparison
+  (§6 rule 2), and cannot drift apart: an entry is asked about exactly
+  when there is something to show for it, and what is shown is exactly
+  what an answer can change.
+- **Also chosen while implementing it** — each stated here so that it is
+  not implicit, and each the owner's to revise:
+  5. *An entry of the vault whose `id` is also in the file is not measured
+     against* (rule 2). It is "accounts of one file are never duplicates
+     of each other" carried through rule 1: when the file holds an entry
+     under the vault entry's own `id`, that is the vault's entry, and the
+     file's second entry of the same account is the file's *other* one.
+     Without it, decision 1 would hold for a new phone and fail for the
+     phone the backup was made on.
+  6. *The settings are read as the app reads an entry*: an absent period
+     is 30 and an absent counter 0, and a period on an HOTP entry or a
+     counter on a TOTP one is not a setting.
+  7. *The question is about the first candidate in the vault's order*,
+     and one entry anywhere among them against which there is nothing to
+     choose settles it without a question. A vault can hold an account any
+     number of times.
+  8. *Use the file's changes a setting only if it was shown*, down to how
+     it is written. Said loosely — "takes the type, algorithm, digits,
+     period and counter" — the edit would also have rewritten settings
+     that were not offered: an absent period as 30, a counter spelled
+     differently, a period carried by an HOTP entry. It takes the fields
+     that the question named, and no others.
+  9. *Use the file's, chosen twice for one vault entry*, edits it once and
+     adds the second beside it. Applied literally, in file order, the
+     second would undo the first — and an entry of the file that the user
+     had asked to be used would be gone, with "2 updated" on the screen.
+  10. *"The file holds the vault's version"* (part 1) is asked of every
+      entry of the file that is considered, including one that is found by
+      its `id` under rule 1.
+  11. *A file that holds an `id` twice is read as holding its newest
+      entry of that `id`.* Until now such entries were merged one at a
+      time, the second against whatever the first had become; with a
+      question in between, what the second means would depend on the
+      answer to the first. No file this version writes, and no importer,
+      produces one. The entry that results is the one it was whenever
+      nothing is asked and neither copy is skipped as a duplicate (the
+      newest copy wins); two things differ. The counts: the older copy is
+      now always "skipped", where it could be "added" and then "updated" by
+      the newer one. And an older copy that follows a newer one which rule
+      2 skips is no longer considered on its own.
+
+      **An account can be left out this way.** Nothing here asks whether
+      the entries under one `id` are the same account. A file that puts
+      two different accounts under one `id` — other names, other secrets
+      — brings in the one changed later and no other: the older is counted
+      as "skipped", with no question and no row among the entries left out
+      (reproduced in the review of this change, with a hand-made
+      `.ferrumvault` file: "1 added, 1 skipped", and one of the file's two
+      accounts not in the vault). **No file this app writes has an `id`
+      twice** — a device vault that somehow does is settled when it is
+      opened (§3b), before anything can be exported from it — and no
+      importer of another app's format produces one (rule 4). Only a
+      `.ferrumvault` file made by something else can.
+  12. *The time of the import* that rules 2 and 3 stamp is the moment the
+      import is carried out, not the moment the file was read — an entry
+      changed by an answer is changed when the answer is given — and never
+      earlier than the moment the file was read (rule 6 dated the file's
+      entries against that).
+  13. *An entry left out by rule 6 or 7 is not asked about*, and is not
+      "an entry of the file" for parts 1, 5 or 10.
+- **What a person will notice.** An import now stops with a question in
+  one kind of case that used to pass silently: the file has an account
+  with a type, an algorithm, a digit count or a period that the vault's
+  entry of that account has not got, a counter that is ahead of it, or a
+  note of its own. Before, the file's entry of such an account was dropped
+  without a word; now the user is asked. It does not stop for an account
+  that has only been annotated or used on the phone since the file was
+  made. It stops again at every import of the same file for an account
+  whose note in the file is not the phone's — a note rewritten or removed
+  on the phone since — until the file's note is taken or both are kept
+  (rule 4).
+
+  This entry alone was **not** "nothing is lost without an answer". It
+  left rule 1 as it was — an entry found by its own `id` was replaced
+  whole by the one changed later, without a question — which the next
+  entry changes. And still: an entry that offers nothing is skipped
+  without a question, and where the file holds the vault's version of an
+  account beside another, the other comes in without one (above).
+- **What did not change.** The file's shape, `version` and `schema`: this
+  is a rule about what a reader does with two vaults' entries, not about
+  what is written. Rule 1 — by this decision: a backup restored onto the
+  phone it was made on was still matched entry for entry by `id`, the
+  copy changed later replacing the other whole, with nothing asked. What
+  that could cost was reproduced in the review of this change and put to
+  the owner the same day; the example and the decision are the next
+  entry.
+
+  Also unchanged: rules 6 and 7. The check made when
+  one account is added by hand or from a code (`find_duplicate`: same
+  secret, issuer and account as a live entry — "Keep both or Cancel"),
+  which is about one draft and never was part of an import. That an import
+  never deletes: no choice removes an `id` from the vault or makes a
+  tombstone. And every fixture, which reads and writes as before.
+- **In the interface.** Every import call of the `ffi` crate ends in one
+  of two ways that share nothing: *imported*, with the report of rule 5;
+  or *needs choices*, with the questions and a forecast, having changed
+  neither the vault in memory nor the file. A question carries the
+  account's issuer and name, every setting of both entries as the app
+  reads them, the list of the settings the file's entry *offers* — the
+  only ones to show, and the only ones *Use the file's* changes — and the
+  file's note. "Nothing that is not on offer" is true of the note alone:
+  the file's note is in a question only where it would be taken. The
+  file's settings are all in it, offered or not — a counter in the file
+  that is behind the vault's is there as it is, and is not in the list.
+  No seed is in a question; its names and its note are the user's own
+  data, for the screen that asks and never for a log.
+
+  The import that waits holds the file's entries — seeds included — in
+  the same place as the vault's own, where locking overwrites them; it is
+  ended, and overwritten, by an answer (whether the save then succeeds,
+  fails, or is broken off by a panic), by a cancel, by any call that
+  changes the vault, by the start of another import, and by a lock. (An
+  answer that names another import, or does not give one choice for each
+  question, is refused before anything is touched and ends nothing: the
+  import goes on waiting, its seeds held, until one of those.)
+
+  An answer names the import it is for, by a number that import was
+  given, and is applied only to the import waiting under that number —
+  which any change to the vault since would have ended. That much the
+  core holds. It cannot see which questions were on the screen when the
+  choices were made: it checks the number and how many choices came with
+  it. Within one run of the app no number is used twice. Across runs: as
+  first built the count began at 1 in every run, so the first import to
+  wait in each was number 1, and a shell that had kept a list of
+  questions across the death of its process (Android can restore a
+  screen) would have had its answers applied to the first import to wait
+  in the next run, if that had as many questions. Since the review of
+  this change each run starts counting at a random point among 2⁶², and
+  a number from another run names an import here only by a coincidence:
+  at most one chance in 2⁶² for each import the run has asked about. A
+  shell is still not to keep a number across a run. Two things that had
+  waited for an interface change came with it: a `.ferrumvault` import
+  returns the entries it left out as rows — position, name, reason — and
+  no longer counts them under "skipped"; and the accounts that keep a
+  vault from being exported can be named (§6).
+
+### 2026-12-12 — an import asks about an entry it finds by its `id`, too
+
+- **Before.** §6 rule 1 read: if an incoming entry's `id` is that of a
+  live entry in the vault, the one with the newer `updated_at` wins. A
+  newer incoming entry replaced the vault's entry whole — every field of
+  it — and an older one was skipped. Nothing was compared but the two
+  dates, nothing of the two entries was combined, and nothing was asked.
+  The entry above, which made an import ask, was about an account under
+  *another* `id` and left this alone.
+
+  What that could cost, as reproduced in the review of that change:
+  phones A and B hold one HOTP account under one `id` — B was set up from
+  A's backup. On A it is used 35 times, so that its counter stands at 40,
+  and it is given a note; A last changed it at time 100. On B, where the
+  counter is still 5, it is starred, later, at time 200. B's backup is
+  imported into A. The screen said "1 updated", and A's entry was B's,
+  whole: **the counter back from 40 to 5** — the next 35 codes ones the
+  service had already seen — **and the note gone.** Nothing was asked, and
+  nothing but that count was shown. (The other way, A's backup into B,
+  A's copy was the older and was skipped whole: its 35 uses and its note
+  did not arrive on B either. Rule 1 took one copy or the other; it never
+  combined them.)
+- **Decided (owner).** Asked whether the old rule 1 — "the more recently
+  changed copy silently replaces the other, whole" — should be left alone,
+  get a guard for the counter only, or get "the full question on
+  same-entry pairs as well", the answer was: **"Full question as well."**
+  That is the decision, and all of it. (Recorded here as it was passed on
+  to the implementer on 2026-12-12.)
+- **Now.** §6: the opening, rule 1 rewritten, rule 2's two definitions
+  (the names are part of "nothing to choose"; a vault entry is "in the
+  file" by its `id` *and* its secret), the three choices, rules 3 and 5,
+  and rule 6's paragraph on dates.
+- **Chosen while implementing it** — how the question is put, under the
+  principle of the entry above (the import asks only when the file offers
+  something the vault has not got; *Use the file's* changes exactly what
+  was shown). None of this is the owner's decision; each is the owner's
+  to revise:
+  1. *Another secret is another entry.* An incoming entry with the `id`
+     of a live entry and another secret is not that entry: it goes by
+     rule 2 like an entry whose `id` is not live, and if it comes in, it
+     comes in under a new `id`. It never replaces, edits or is asked about
+     against the vault's entry of that `id`. A secret cannot be edited
+     once an entry exists, so no file this app writes has such a pair —
+     and so no import, whatever is answered, can take a seed away. (Until
+     now it could: a file with a newer date and another secret under a
+     live `id` replaced that account's seed.) The vault's entry is then
+     not "in the file", and the file's other entries of its account are
+     measured against it.
+  2. *One comparison, with the names added.* "Nothing to choose" gains
+     the issuer and the account name: each is a difference only when the
+     file's is non-empty and is not the vault entry's — the rule the note
+     already followed; an absent issuer is "empty". Between two entries
+     of one account the names are equal by definition and are never
+     named, so one comparison serves both rules.
+  3. *Nothing offered: skipped, whatever the two `updated_at` say.* The
+     file's `favorite`, `sort`, `created_at`, `updated_at` and unknown
+     fields are not taken. An import no longer changes an entry of the
+     vault in any way except through an answer.
+  4. *Something offered: asked, whichever copy is newer — unless the
+     vault already has that version elsewhere:* an entry rule 2 would
+     measure the file's against (the file's own `secret`, `issuer` and
+     `account`; live before the import; not itself in the file) with
+     nothing to choose. Then it is skipped. Without this, a pair answered
+     *Keep both* would be asked about again at every import of the file.
+  5. *The three answers.* *Keep the vault's*: nothing changes. *Use the
+     file's*: the vault's entry is edited — exactly the settings shown,
+     now including the names — and is otherwise itself. *Keep both*: the
+     vault's entry stays and the file's copy is added beside it **under a
+     new `id`**, otherwise whole. The two are separate entries from then
+     on.
+  6. *`updated_at` decides nothing between the vault and a file.* There
+     is no replacement of a whole entry left, "updated" counts only *Use
+     the file's*, and a forecast has no "updated" at all. (Which of two
+     entries a *file* holds under one `id` is considered is still decided
+     by `updated_at`: that is about the file.)
+  7. *What a new `id` is:* one nothing uses — no live entry or tombstone
+     of the vault, no entry of the file, no entry given one before. Which
+     one is not specified. This implementation counts up from the `id` of
+     the first entry that needs one, and on from the last one given,
+     instead of searching afresh from each entry's own `id` as §3b does:
+     a file whose `id`s sit side by side in their thousands would
+     otherwise make every search walk past all of them, with the vault
+     held for the whole import.
+  8. *An `id` that is live is never also deleted* (§3b), so *Keep both*
+     under rule 1 never meets a tombstone, and rule 3 is untouched.
+  9. *One entry of the file is asked about against the vault's entry of
+     its `id`, and no other.* That entry is in the file, so the file's
+     other entries of the account are not measured against it (rule 2).
+     "Use the file's, chosen twice for one vault entry" can therefore
+     still only arise between entries found by account.
+  10. *Rule 6 still brings dates into range*, though rule 1 no longer
+      goes by them: a date in the future is still not one to store.
+- **What a person will notice.**
+  - **The example above, now.** B's backup imported into A: nothing is
+    asked and nothing changes — B's copy has a counter that is behind and
+    no note, and a star is not something an import brings to an account
+    the phone has. A keeps its counter and its note. A's backup imported
+    into B: one question, showing the counter and the note; *Use the
+    file's* gives B's entry both and leaves its star. (So of the two
+    directions only one asks: the other has nothing to offer.)
+  - **Restoring an old backup onto the phone it was made on now asks**
+    about every account whose issuer or account name was changed on the
+    phone since, and every account whose note the backup has and the
+    phone has since rewritten or removed — the backup's old text is
+    something the phone's entry has not got. It used to skip them without
+    a word, as the older copies. (A note *added* on the phone since is
+    not asked about: the backup has none to offer.)
+  - **Keeping two phones in step by hand:** an account changed on the
+    other phone is asked about — if the change is something its copy
+    offers: a name, a note, a setting, a counter that is ahead — where it
+    used to be taken silently if it was the newer. Unless *Use the file's*
+    is answered, the phone's stays. (The two apps' screens start with
+    *Keep the phone's* chosen for every account. That is not part of this
+    format and not the owner's decision: it came with the screen's design,
+    2026-12-12, and is the owner's to revise.)
+  - **The same file again, after *Keep the vault's* for such a pair,
+    asks again** about it: the vault's entry still has not got what the
+    file's copy offers.
+  - **A star and the place in the list never come across** to an account
+    the phone already has. Nor do its dates, or anything a later version
+    of the app stored on it. They arrive only with an account that is new
+    to the phone.
+  - ***Keep both* on such a pair leaves two separate accounts.** The
+    file's copy comes in under a new `id`, and from then on has nothing
+    to do with the one it shared an `id` with: the same file imported
+    again asks nothing about it, and a later backup of this phone holds
+    both.
+  - **"Updated" on the result screen now only ever counts answers** of
+    *Use the file's*. An import that asked nothing updated nothing.
+- **What follows from it that may not be wanted** — said here so that it
+  is not found later:
+  - *Rearranging and starring are not carried by a backup onto a phone
+    that has the accounts.* Before, a newer backup brought them (with
+    everything else of the entry).
+  - *Removals are not carried either.* A note or an issuer removed on the
+    other phone is nothing its backup offers: the import neither asks
+    about it nor takes it, and this phone keeps the old text. Before, a
+    newer copy without the note replaced the one that had it.
+  - *An account an import adds from a `.ferrumvault` file keeps the
+    file's dates*, also under a new `id` (*Keep both*). So the vault does
+    not count as "changed since" a moment after those dates
+    (`has_changed_since`, which the apps' backup reminder asks), although
+    its last backup lacks the account. The account is in the file that
+    was imported; whether the reminder should speak anyway is open
+    (2026-12-12, found in the second review of this change; so already
+    for an account added from another vault's backup before it).
+  - *Keep the vault's can leave two entries alike.* If the file holds the
+    vault's entry under its `id` with other settings, and beside it —
+    under another `id` — an entry that is what the vault's is now, the
+    second comes in as the file's other account of that name (rule 2),
+    and with *Keep the vault's* for the first the vault has two entries
+    that show the same codes.
+  - *The product requirements still say "the newer `updated_at` wins"*
+    for an entry matched by `id`. This document and the code no longer
+    do.
+- **What did not change.** The file's shape, `version` and `schema`.
+  Rule 2's steps — only its two definitions gained what is said above —
+  and rules 3, 4, 6 and 7. That an import never deletes: no answer
+  removes an `id` from the vault, makes a tombstone, or — now — takes a
+  secret out of it. An import of another app's file, whose entries never
+  have a live `id`. The on-device reader's settling of a repeated `id`
+  (§3b). And every fixture.
+- **In the interface.** A question about a pair found by its `id` is the
+  same record as one about a pair found by its account. Its issuer and
+  account name are the *file's* entry's — the vault entry's own are on
+  the entry the app already lists, under the `id` the question gives —
+  and the list of what the file offers can now name the issuer and the
+  account name, ahead of the other settings. The forecast that comes with
+  the questions has two numbers, to be added and to be skipped, where it
+  had three: nothing is updated without an answer.

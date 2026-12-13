@@ -41,12 +41,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ferrumsec.authenticator.CodeAccessibility
+import com.ferrumsec.authenticator.Core
+import com.ferrumsec.authenticator.displayName
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
-import uniffi.ferrum_ffi.FfiCodeParams
 import uniffi.ferrum_ffi.FfiEntryDraft
-import uniffi.ferrum_ffi.FfiOtpException
 import uniffi.ferrum_ffi.FfiOtpType
-import uniffi.ferrum_ffi.generate
 
 /**
  * Confirm entry (FR-AC-5), matching the reference design's "5 Confirm entry" frame: issuer,
@@ -62,24 +61,10 @@ fun ConfirmEntryScreen(
     /** Why the last Save did not happen, or `null`. Fixed text only (I2). */
     errorText: String? = null,
 ) {
+    // No preview is the whole consequence of a code that cannot be made. The failure is not
+    // shown and not kept: its text is the core's, and this record carries the secret.
     val previewCode = remember(draft) {
-        try {
-            generate(
-                FfiCodeParams(
-                    otpType = draft.otpType,
-                    secretBase32 = draft.secretBase32,
-                    algorithm = draft.algorithm,
-                    digits = draft.digits,
-                    periodSecs = draft.periodSecs,
-                    counter = draft.counter,
-                ),
-                (System.currentTimeMillis() / 1000L).toULong(),
-            ).code
-        } catch (e: FfiOtpException) {
-            // No preview is the whole consequence. The failure is not shown and not kept: its
-            // text is the core's, and this record carries the secret.
-            null
-        }
+        Core.previewCode(draft, (System.currentTimeMillis() / 1000L).toULong())
     }
 
     Surface(modifier = Modifier.fillMaxSize(), color = FerrumColors.Background) {
@@ -148,7 +133,7 @@ fun ConfirmEntryScreen(
                     HorizontalDivider(color = FerrumColors.Border, thickness = 1.dp)
                     Spacer(modifier = Modifier.height(4.dp))
                     DetailRow("Type", if (draft.otpType == FfiOtpType.TOTP) "Time-based (TOTP)" else "Counter-based (HOTP)")
-                    DetailRow("Algorithm", draft.algorithm.name.replace("SHA", "SHA-"))
+                    DetailRow("Algorithm", draft.algorithm.displayName)
                     if (draft.otpType == FfiOtpType.TOTP) {
                         DetailRow("Digits and period", "${draft.digits} digits, ${draft.periodSecs ?: 30}s")
                     } else {

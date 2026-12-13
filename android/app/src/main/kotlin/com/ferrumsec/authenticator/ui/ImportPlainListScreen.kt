@@ -1,5 +1,6 @@
 package com.ferrumsec.authenticator.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -35,16 +36,18 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.ferrumsec.authenticator.FfiErrorMessages
+import com.ferrumsec.authenticator.ImportCall
+import com.ferrumsec.authenticator.ImportChoicesController
+import com.ferrumsec.authenticator.ImportChoicesEnded
+import com.ferrumsec.authenticator.ImportExtras
+import com.ferrumsec.authenticator.ImportOrigin
+import com.ferrumsec.authenticator.UsableText
+import androidx.compose.runtime.LaunchedEffect
 import com.ferrumsec.authenticator.ImportOutcome
 import com.ferrumsec.authenticator.ImportResultFormatting
 import com.ferrumsec.authenticator.ImportSizeLimit
-import com.ferrumsec.authenticator.VaultRepository
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import uniffi.ferrum_ffi.FfiVaultException
 
 /**
  * Import > Plain otpauth:// list (FR-IM-3): a paste area plus `core/ffi`'s
@@ -57,7 +60,7 @@ import uniffi.ferrum_ffi.FfiVaultException
  */
 @Composable
 fun ImportPlainListScreen(
-    vaultRepository: VaultRepository,
+    importChoices: ImportChoicesController,
     onBack: () -> Unit,
     onDone: (ImportOutcome.PlainOtpauthList) -> Unit,
 ) {
@@ -67,31 +70,70 @@ fun ImportPlainListScreen(
     var result by remember { mutableStateOf<ImportOutcome.PlainOtpauthList?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
+    // Half an emoji cannot be handed to the core at all: said under the field, with Import off.
+    val listProblem = remember(text) { UsableText.listProblem(text) }
+
     fun runImport() {
         errorText = null
+        if (listProblem != null) return
         if (!ImportSizeLimit.allows(text)) {
             errorText = ImportSizeLimit.TOO_LARGE_MESSAGE
             return
         }
+        // What an earlier import of this screen showed is not left under a new one: if the new
+        // one fails, or asks and is backed out of, the old counts would read as its result.
+        result = null
         importing = true
         scope.launch {
             try {
-                result = vaultRepository.inSession { handle ->
-                    withContext(Dispatchers.IO) {
-                        val r = handle.importPlainOtpauthList(text)
-                        ImportOutcome.PlainOtpauthList(r.report, r.badLines)
-                    }
+                val pasted = text
+                val call = importChoices.importing(
+                    ImportOrigin.PLAIN_LIST,
+                    { it.outcome },
+                    { ImportExtras.PlainOtpauthList(it.badLines) },
+                ) { handle -> handle.importPlainOtpauthList(pasted) }
+                when (call) {
+                    // Not started: this screen is no longer the one on top.
+                    null -> Unit
+                    // A failed save, for one. Fixed text only (I2) — and none at all if the
+                    // vault locked meanwhile.
+                    is ImportCall.Failed -> errorText = call.message
+                    // Done — or the list asks which accounts to keep, and this screen is the
+                    // choices screen until that ends; its result comes back through
+                    // `importChoices.ended`.
+                    is ImportCall.Answered ->
+                        call.report?.let { report -> result = ImportOutcome.PlainOtpauthList(report, call.result.badLines) }
                 }
-            } catch (e: FfiVaultException) {
-                // This call can throw (a failed save, for one) and nothing caught it before: the
-                // app would have gone down with it. Fixed text only (I2) — and none at all if
-                // the vault locked meanwhile.
-                errorText = FfiErrorMessages.forVaultError(e)
             } finally {
                 importing = false
             }
         }
     }
+
+    // An import started here that asked which accounts to keep has ended: show what it did, or
+    // why it did nothing — as an import that asked nothing would have.
+    LaunchedEffect(importChoices.ended) {
+        when (val ended = importChoices.takeEnded(ImportOrigin.PLAIN_LIST)) {
+            is ImportChoicesEnded.Imported -> {
+                errorText = null
+                result = ended.extras.outcome(ended.report) as? ImportOutcome.PlainOtpauthList
+            }
+            is ImportChoicesEnded.Failed -> errorText = ended.message
+            is ImportChoicesEnded.Cancelled, null -> Unit
+        }
+    }
+
+    // While it is waiting, this screen is the choices screen: see [ImportChoicesScreen].
+    val waiting = importChoices.pending
+    if (waiting != null && waiting.origin == ImportOrigin.PLAIN_LIST) {
+        ImportChoicesScreen(waiting, importChoices)
+        return
+    }
+
+    // While the list is being imported this screen is not left: what comes back — a result,
+    // or questions — has nowhere else to arrive.
+    val busy = importing || importChoices.inFlight == ImportOrigin.PLAIN_LIST
+    BackHandler(enabled = busy) {}
 
     Surface(modifier = Modifier.fillMaxSize(), color = FerrumColors.Background) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -99,11 +141,11 @@ fun ImportPlainListScreen(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = onBack, enabled = !busy) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Back",
-                        tint = FerrumColors.TextPrimary,
+                        tint = if (busy) FerrumColors.TextTertiary else FerrumColors.TextPrimary,
                     )
                 }
                 Text(text = "Plain otpauth:// list", color = FerrumColors.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
@@ -134,10 +176,11 @@ fun ImportPlainListScreen(
                             errorText = ImportSizeLimit.TOO_LARGE_MESSAGE
                         }
                     },
-                    enabled = !importing,
+                    enabled = !busy,
+                    isError = listProblem != null,
                     // Every line pasted here carries a secret: no learning keyboard.
                     keyboardOptions = SecretFieldKeyboard.options,
-                    modifier = Modifier.fillMaxWidth().height(220.dp),
+                    modifier = Modifier.fillMaxWidth().height(220.dp).fieldProblem(listProblem),
                     textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
                     placeholder = { Text(text = "otpauth://totp/Example:alice?secret=...") },
                     colors = OutlinedTextFieldDefaults.colors(
@@ -148,15 +191,19 @@ fun ImportPlainListScreen(
                     ),
                 )
 
+                if (listProblem != null) {
+                    FieldProblemText(listProblem)
+                }
+
                 Spacer(modifier = Modifier.height(16.dp))
                 Button(
                     onClick = { runImport() },
-                    enabled = !importing && text.isNotBlank(),
+                    enabled = !busy && text.isNotBlank() && listProblem == null,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = FerrumColors.Accent, contentColor = FerrumColors.AccentOnDark),
                 ) {
-                    if (importing) {
+                    if (busy) {
                         CircularProgressIndicator(modifier = Modifier.height(20.dp), color = FerrumColors.AccentOnDark, strokeWidth = 2.dp)
                     } else {
                         Text(text = "Import", fontWeight = FontWeight.SemiBold)
@@ -199,6 +246,8 @@ fun ImportPlainListScreen(
                     Spacer(modifier = Modifier.height(20.dp))
                     Button(
                         onClick = { onDone(currentResult) },
+                        // Not while another import of this screen is under way.
+                        enabled = !busy,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = FerrumColors.Surface, contentColor = FerrumColors.TextPrimary),

@@ -77,10 +77,138 @@ there until JNA is raised.)
   throws for a call that met the lock, and the same one `requireHandle()` throws when nothing is
   open. `FfiErrorMessages.forVaultError` returns `null` for it: a locked vault is not an error
   to show.
+- **Calling the core** goes through `CoreBoundary.kt` and nowhere else: `Core` for the four
+  free functions (`parseOtpauth`, `validateManualEntry`, `passphraseStrength`, `previewCode`),
+  and `GuardedVault`, the `VaultHandleInterface` that `VaultRepository` hands out in place of
+  the generated `VaultHandle`. The reason is one failure the generated binding has of its own:
+  a Kotlin `String` holding half of a surrogate pair (a paste, a scanned code, a link from
+  another app, a file can all deliver one) cannot be encoded for the core, and the binding
+  throws `java.nio.charset.CharacterCodingException` — which no caller of the core catches, so
+  it used to end the process. The boundary turns it into the refusal that call already has:
+  a link or a scanned code "isn't a valid otpauth:// link", a file is unreadable, an entry id
+  is not found, a typed field says "… has a character that can't be saved. Delete it and try
+  again." (`UsableText`, `FieldLimits`), under the field, with the action off. Nothing is
+  repaired or stripped. `GuardedVault` is written out method by method, not delegated with
+  `by`, so a method the core gains does not compile until someone has decided what it does
+  with such a text; its `lock()` refuses, because the vault is locked through
+  `AppViewModel.lockVault()` only.
 - **`checkSeedHandling`** (a Gradle task every build runs) fails the build if a file outside its
   short list names `FfiEntryDraft`, `FfiCodeParams`, `FfiCxfExportResult` or `secretBase32` —
   generated records whose `toString()` prints the secret — or if app code calls a logging or
   saved-instance-state API. A draft travels inside `PendingDraft`, whose text form says nothing.
+  Its third rule keeps the core behind the two files above, and is an allow-list rather than a
+  list of the functions there happen to be: outside `CoreBoundary.kt`, a reference to
+  `uniffi.ferrum_ffi.<name>` — imported or written out, in any spacing, across lines, in
+  backticks, with a comment in the middle, or inside a string — may only name one of the
+  interface's records, enums and errors (`Ffi…`, but none of the binding's `FfiConverter…`
+  objects), `VaultHandleInterface`, or the binding's `InternalException`; no file may declare
+  itself part of the generated package; and outside `VaultRepository.kt` the name `VaultHandle`
+  does not appear in code at all. The exceptions are made for those files by their one path,
+  not their name. It scans every source set except the one generated file and the tests,
+  after taking the comments out with something that knows a comment from a string, and refuses
+  a Java source file outright (Java reads `\u…` escapes before anything else, so a scan of its
+  text does not see what its compiler sees; the app has none). What a text scan cannot see
+  stays open: a name assembled at run time for reflection.
+
+### An import that asks which one to keep
+
+Every `import_*` call ends one of two ways: the import is done, or the file holds accounts the
+phone already has with something different — and then nothing has been imported, and the import
+waits in the vault handle for one answer per account (`FORMAT.md` §6; the design's `s10`).
+`ImportChoices.kt` is everything about that wait that is not drawing; `ui/ImportChoicesScreen.kt`
+draws it.
+
+- **`ImportChoicesController`** is owned by `AppViewModel`, and is the only caller of
+  `resolveImport` and `cancelImport`. `lockVault()` drops what it holds — the questions, the
+  answers so far, the import's number, what the first call returned — and an answer that comes
+  back after a lock, or into a later session, is shown to nobody (`inSession`, then
+  `pending === mine`).
+- **Every `import_*` call goes through `ImportChoicesController.importing`**, which runs it on
+  the view model's scope, not the screen's, and deals with the outcome before handing it back.
+  A screen's scope ends when the screen is left or re-created, and a result returned to an
+  ended scope is thrown away — which, for an import that asks, left it waiting in the core with
+  the file's seeds and nobody to answer or cancel it. What it hands back is an `ImportCall`:
+  `Answered`, or `Failed` with the sentence to show. The four import screens have no `catch`
+  for the core: what a failed import says is decided there, once, for all of them.
+- **Questions are only ever held for the screen that is on top when they arrive**, and an
+  import that asks and is not taken up is ended in the core (`cancelImport`), on every way out:
+  the screen left, the scope cancelled, an exception. "On top" is what the navigation's
+  destination listener last said (`onScreenShown`, told synchronously as the destination
+  changes — the instant Back is pressed), not whether the screen's coroutines are alive: a
+  screen that has been left stays composed for the whole of its exit animation, and an import
+  that came back in that time used to be parked behind the screen that then was on top.
+- **A screen is not left while the core has its import call** — and only for that long. Back
+  (the control and the system's) is off while the call is in the core, as Cancel is in the
+  passphrase dialog: what comes back — a result or questions — has nowhere else to arrive. The
+  rule above is what holds if a screen is left all the same.
+- **A screen can always be left while it is still reading the picked file.** That read is the
+  shell's own, before anything is handed to the core, and it is another app's document
+  provider answering — or not: its size is bounded (`ImportSizeLimit`), its time is not. So
+  `ImportSizeLimit.readText` / `readBytes` are abandonable: Back, or Cancel in the passphrase
+  dialog, cancels the read, the caller is free at once, the stream is closed under the read,
+  and whatever the read returns afterwards reaches nobody (and `importing` would not start a
+  call for a screen that is not on top). The read runs on a thread of its own, so a provider
+  that never answers cannot use up the threads the calls into the core need. One case keeps
+  that thread: Android does not pass a request to stop on to a document provider that is still
+  *opening* a document, so such a provider holds the thread until it answers or its process
+  ends. `StallingDocumentsProvider`, in the test APK only, is a provider that never answers,
+  for checking this by hand on the emulator.
+- **The core breaking off a call** (a panic there arrives as the binding's `InternalException`,
+  which is not an `FfiVaultException`) leaves nothing behind on these paths and does not take
+  the app down: an answer that meets one reads "This import was interrupted. Import the file
+  again.", a first call "Ferrum couldn't finish this import. Nothing was imported." on every
+  import screen (`ImportCall.Failed`), a cancel ends quietly. The exception's text is never
+  read, shown, or carried in another exception. Outside the imports nothing catches it yet.
+- **The screen is not a navigation destination.** The import screen that started the import
+  draws it in place of itself while its import is waiting, so Back — the control or the
+  system's — returns to that screen as it was, and no other screen, and so no change to the
+  vault, can be reached from the questions. Back drops the import in the core: no dialog, no
+  result.
+- **A link from another app waits** while an import call is in the core, while questions are
+  up, and while what came of an import — its result or the reason it failed, whether it asked
+  first or went straight in — is on the screen that started it
+  (`ImportChoicesController.holdsLinks`, read by `AppViewModel.canOpenDeepLink`), as it does
+  behind the Lock screen. Confirm entry over a call that is in the core would have its
+  questions arrive for a screen that is no longer on top; over the questions, it would leave
+  them unanswered, and saving the new account would end the import; over a result, the user
+  would never see it (an import's result is dropped when another screen covers the import
+  screens). The link opens when the questions are backed out of, or when the screen showing
+  the result is left. **It does not wait for a file that is only being read**, on purpose: a
+  read can stall for as long as a document provider likes. The link opens, the read is
+  abandoned, and nothing reaches the core.
+- **Nothing of it is saved.** No `rememberSaveable`, no `SavedStateHandle`, nothing `Parcelable`:
+  the import's number means something only inside the process that was given it, and the cards
+  hold account names and notes. The choices survive a rotation (they live in the controller);
+  after process death there is no choices screen to come back to. Every type that holds a name
+  or a note has a `toString()` that does not print it.
+- **A question is its position in the list**, never the entry's id: one file can ask twice about
+  the same account on the phone.
+- **Rows come from `differs` only**, in its order, through one `when` over `FfiConflictField`
+  with no `else` (`ImportChoicesCopy.row`) — a field the core adds does not compile until it has
+  a label and both values. The card's header is the phone's entry, looked up by the conflict's
+  `entryId` in one place (`ImportChoicesCopy.card`): the names a conflict carries are the
+  file's, and where the two are copies of one entry that was renamed (a backup of this vault,
+  imported onto it) they are not what the account is called here — the "Issuer" and "Account"
+  rows show the phone's name against the file's.
+- **`resolveImport` can be refused with `NoImportWaiting`** — anything else that changes the
+  vault ends a waiting import, even a change the core refuses — and that reads "This import was
+  interrupted. Import the file again.", as does a wrong number of answers (after which the
+  import is cancelled, since that refusal alone leaves it waiting).
+- **A save that fails says so.** In an import flow the core's `Io` is the vault that could not
+  be saved — the core is handed bytes or text and reads no file; the shell's own failure to read
+  the picked file is the shell's own sentence — and from `resolveImport`, `Malformed` is the
+  save failing too (the read-back). Both read "Ferrum couldn't save your vault. Nothing was
+  imported." (`FfiErrorMessages.forImportError`, which every import screen uses, and
+  `ImportChoicesController.confirm`). The general mapper's "This file couldn't be read." for
+  `Io` is still what the other flows show.
+
+### An export an account is in the way of
+
+`exportToPassphrase` refuses a vault holding an account too long to export, with a `Malformed`
+whose text is not matched: on that failure `ExportBlockers` asks the core which accounts
+(`entriesBlockingExport()`) and the Export screen names up to five of them with the reason for
+each. If the core names none, or cannot be asked, the screen says "Ferrum couldn't write this
+backup." The two plain-text exports do not refuse such a vault.
 
 ### Length limits on what is typed
 
@@ -101,8 +229,9 @@ three on Entry detail — all go through it:
   a longer name or note, can still be edited and that field shortened.
 - A text with half an emoji in it (an unpaired surrogate, which a paste can deliver) cannot be
   handed to the core at all: the generated binding throws its own `CharacterCodingException`.
-  `FieldLimits` reports that under the field too. The passphrase fields and the pasted-list
-  field are not covered by it.
+  `FieldLimits` reports that under the field too, and `UsableText` does the same for the
+  passphrase fields and the pasted-list field. Behind them all is `CoreBoundary.kt` (above),
+  for the texts no field shows.
 
 Where the core refuses anyway — a scanned code, a link from another app — the refusal is a
 `Malformed` carrying one of four fixed texts, and `FfiErrorMessages` matches those exactly to say

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <!--
+            In the test APK only — never in the app. A document provider that never answers
+            (StallingDocumentsProvider), so that it can be checked by hand, on the emulator,
+            that an import screen can be left while it is still reading a picked file.
+        -->
+        <provider
+            android:name="com.ferrumsec.authenticator.StallingDocumentsProvider"
+            android:authorities="com.ferrumsec.authenticator.test.stalling"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+    </application>
+
+</manifest>

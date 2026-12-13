@@ -24,7 +24,7 @@ summary pointing to it. Where the two differ, `FORMAT.md` is right and this file
 | `period` | Seconds | TOTP only; default 30 |
 | `counter` | Integer | HOTP only; persisted, survives app kill |
 | `note`, `favorite`, `sort` | Text, flag, number | Organisation only. `note` at most 4,096 characters |
-| `created_at`, `updated_at` | Unix seconds | `updated_at` decides merge precedence |
+| `created_at`, `updated_at` | Unix seconds | `updated_at` decides nothing between a vault and an imported file (since 2026-12-12); it only says which of several entries one *file* holds under one `id` is considered |
 | `ext` | Map | Unknown fields must survive a round trip unchanged |
 
 Those are the fields of a **live** entry. A **deleted** entry is not an entry with a flag: deleting
@@ -123,21 +123,91 @@ whole entry with `deleted_at` set) still opens, as its `id` and `deleted_at` onl
 
 ## Merge rules on import
 
-An import adds and restores; it **never deletes or hides** a live entry (decided 2026-12-11,
-`FORMAT.md` §6).
+An import adds and restores; it **never deletes or hides** a live entry (owner, 2026-12-11).
+Where the file holds something the vault already has and the two differ, **it asks which to
+keep** (owner, 2026-12-12: of an account under another `id`, and — a second decision the same
+day — of an entry under the same `id`; `FORMAT.md` §10 has both entries). *Chosen while
+implementing those decisions, and the owner's to revise* (`FORMAT.md` §10): an import **changes
+an entry of the vault only through an answer** — `updated_at` decides nothing between the vault
+and a file, nothing is ever replaced whole, and a copy that offers nothing brings nothing (no
+star, place, dates or unknown fields); it asks only when the file offers something the vault
+has not got, "Use the file's" changes exactly what was shown as different and nothing else, and
+everything about how an entry found by its `id` is handled. It is two pure
+functions: `vault::prepare_import(existing, incoming)` decides and changes nothing;
+`PreparedImport::apply(existing, choices, now)` carries it out. There is no one-call merge any
+more — don't add one that picks an answer.
 
-1. Match by `id` against a live entry. The entry with the newer `updated_at` wins.
-2. No live `id` match, but same `secret` + `issuer` + `account` as a live entry: keep the existing
-   entry, count it as a duplicate (don't silently overwrite, don't silently drop the incoming one).
-   A tombstone never matches — a deleted account can always be added or imported again.
+One comparison decides everything in rule 2 — `vault::offered_by_the_file(in_the_vault,
+in_the_file)`, the settings the file's entry has that the vault's lacks. **Nothing to choose**
+(the list is empty) between two entries that are a pair — the same entry, or the same account —
+exactly when the file's entry has **no issuer and no account name of its own** (absent or empty,
+or exactly the vault's — always so between two entries of one account); the vault entry's type,
+algorithm and digits; for TOTP the same period (absent = 30); for HOTP a counter that is **not
+higher** (absent = 0); and **no note** (absent or empty) or exactly the vault's note. It is
+one-way on purpose. Don't write a second comparison beside it, in the core or
+in a shell: skipping, asking, what a question shows and what an answer changes must stay the same
+list.
+
+A file is read as holding one entry of each `id` (the newest; the others are skipped). Then:
+
+1. Its `id` is a live entry here. **Don't bring back "the newer wins".**
+   - **Same secret → the same entry.** Skipped if the file's copy offers nothing (whatever the
+     dates; its star, place, dates and unknown fields are never taken); skipped if the vault has
+     its version elsewhere (an entry rule 2 would measure it against, with nothing to choose);
+     otherwise a **conflict** with the vault's entry of that `id`. *Use the file's* edits it —
+     the names can be among what is shown; *Keep both* adds the file's copy **under a new `id`**.
+   - **Another secret → another entry.** It goes by rule 2, and if it comes in, under a new
+     `id`. It never replaces, edits or is asked about against the entry that has that `id`: no
+     import takes a secret out of the vault.
+   - An entry whose `id` is live never comes in under it. A new `id` is one nothing uses (no
+     live entry, tombstone, or entry of the file that was handed to the merge — entries left
+     out by rules 6 and 7 and the file's tombstones are not); `merge_state::NewIds` counts on from one
+     place so that the cost stays linear — don't search afresh from each entry's own `id`.
+2. Not that entry, but the vault **already had** the same account — same `secret` + `issuer` +
+   `account`. Measured against: entries live in the vault *before this import*, except any that
+   is itself in the file — the same `id` **and** secret (so the entries of one file are never
+   duplicates of each other, and a "Keep both" pair restores onto the phone it came from without
+   a question about the second). A tombstone is never measured against. Then, in this order:
+   - **nothing to choose** against one of them → skipped, nothing asked;
+   - otherwise the **candidates** are those of them the file does not itself hold — against
+     which *no* entry of the file has nothing to choose. A vault entry whose version is in the
+     file is the file's own; the file's other entries of that account are its other accounts
+     of that name. No candidate → added;
+   - otherwise a **conflict** with the *first candidate in the vault's order*, showing exactly
+     what the file's entry offers, and nothing is imported until the user chooses: *Keep the
+     vault's* (skipped) · *Use the file's* (updated) · *Keep both* (the file's entry added
+     whole). No choice makes a tombstone or removes an `id`.
+   - ***Use the file's* is an edit, not a replacement**: the vault's entry takes exactly the
+     settings the question showed (`ImportConflict::differs`) and `updated_at` = time of
+     import. It keeps its `id`, favorite, sort, `created_at`, unknown fields, its note where the
+     file has none, and its counter where the file's is not ahead (never lowered); a setting
+     that was not shown is not even respelled. Chosen for a second entry of the file against
+     the same vault entry, it adds that one instead (like *Keep both*).
+   - Not compared at all: favorite, sort, dates, unknown fields. This is **not**
+     `Entry::shows_the_same_codes_as` (§3b), where absent ≠ default.
 3. Deleted entries: an incoming entry whose `id` has a tombstone here is **restored**, whatever the
-   timestamps say (rule 2 is checked first); its `updated_at` becomes the time of the import if
-   that is later. A tombstone in the imported file does nothing — it is not applied, not kept and
-   not counted.
+   timestamps say, when it comes in under its own `id` — no candidate, or *Keep both*; with
+   nothing to choose against an entry the vault has, it stays deleted; in conflict it is asked
+   about. Its `updated_at` becomes the
+   time of the import if that is later. A tombstone in the imported file does nothing — it is not
+   applied, not kept and not counted.
 4. Entries imported from a third-party app (not a `.ferrumvault` file) always get a new `id` —
-   they're new to this merge graph.
+   they're new to this merge graph, so rule 1 never applies to them.
 5. Report counts of added / updated / skipped back to the caller — every import flow (FR-IM-1
-   through FR-IM-5) needs this for its result screen. A restored entry counts as added.
+   through FR-IM-5) needs this for its result screen. A restored entry, and one kept beside the
+   vault's, counts as added; **updated counts only "Use the file's"**. Before the questions are
+   answered there is only a *forecast* for the entries not asked about — added and skipped, no
+   "updated" — never show it as a result.
+
+Through the `ffi` crate: every `import_*` returns `Imported { report }` or `NeedsChoices {
+import_id, conflicts, rest }` having changed nothing; `resolve_import(import_id, choices)` /
+`cancel_import(import_id)` end it. The import that waits holds the file's seeds inside the
+handle's state, where `lock()` wipes it; any call that changes the vault, and the start of another
+import, ends it — and `resolve_import` uses it up even if it panics. A conflict record holds no
+seed, but its names (the *file's* entry's) and its note are the user's data: shown, never logged.
+An `import_id` means nothing in another run of the app (each run starts counting at a random
+point); a shell never keeps one. Entries left out by rules 6 and 7 below come back as rows (position, name,
+reason), not in the three counts.
 
 Before the merge, the live entries of an imported **`.ferrumvault`** file are checked
 (`import::check_ferrumvault_entries`; `FORMAT.md` §6 rules 6 and 7, both of 2026-12-11). The
@@ -161,13 +231,16 @@ on-device vault is never checked this way.
    **skipped**, never imported with the fields dropped — so a later version's backup restored here
    loses that whole account, not just its extra fields.
 
-An entry that fails 6 or 7 takes no part in the merge: it replaces nothing, restores nothing, is no
-one's duplicate, and is reported as skipped (position, sanitised name, fixed reason). The writer
+An entry that fails 6 or 7 takes no part in the merge: it replaces nothing, restores nothing, is
+never asked about, is not "an entry of the file" for rule 2 in any sense, and is reported as a row (position,
+sanitised name, fixed reason) — not under "skipped". The writer
 keeps its side: a vault with an entry over the cap or with a text over its limit — only a later
 version, or a vault from before the limits, can hold one — is not exported, since this version's
-import would bring the backup back one account short. (A long text can be found in
-`list_entries()` and shortened by an edit; then the vault exports. An over-limit secret cannot be
-edited — that account has to be removed.) Still unbounded: the vault's total size across imports.
+import would bring the backup back one account short. `entries_blocking_export`
+(`vault::VaultContents` and `VaultHandle`) names each such entry and every reason, from the same
+test the refusal uses. (A long text is shortened by an edit; then the vault exports. An over-limit
+secret cannot be edited — that account has to be removed.) Still unbounded: the vault's total size
+across imports.
 
 ## Mapping to other formats
 

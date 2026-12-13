@@ -12,9 +12,9 @@ bindings — they never parse untrusted input or run cryptography themselves (in
 | `otp` | HOTP (RFC 4226) / TOTP (RFC 6238) generation, with the RFCs' test vectors |
 | `uri` | `otpauth://` parsing and writing (the two round-trip exactly), Base32 secret normalization |
 | `crypto` | Argon2id key derivation (over the NFC form of the passphrase), XChaCha20-Poly1305, passphrase key wrapping, and `Secret` — the one wrapper every seed, key, passphrase and decrypted payload in the core is held in, overwritten when dropped |
-| `vault` | The entry and tombstone model, the vault/export file format (`FORMAT.md` at the repo root is its specification), merge rules on import, the limits on imported files |
+| `vault` | The entry and tombstone model, the vault/export file format (`FORMAT.md` at the repo root is its specification), merge rules on import — in two steps, `prepare_import` and `PreparedImport::apply`, because an import may have to ask — and the limits on imported files |
 | `import` | Importers for Google Authenticator migration codes, plain `otpauth://` lists, CXF 1.0, Aegis, 2FAS, Ente Auth and Proton Authenticator; the CXF writer; and the check every entry of an imported `.ferrumvault` file must pass before it is merged (`FORMAT.md` §6, rules 6 and 7) |
-| `ffi` | The UniFFI interface surface the shells call (crate name `ferrum-ffi`, lib name `ferrum_ffi`): parsing, code generation, and `VaultHandle` — open, save, import, export, lock |
+| `ffi` | The UniFFI interface surface the shells call (crate name `ferrum-ffi`, lib name `ferrum_ffi`): parsing, code generation, and `VaultHandle` — open, save, import (and its questions: `resolve_import`, `cancel_import`), export (and what is in its way: `entries_blocking_export`), lock |
 
 All six are implemented; none is a stub. `core/fuzz/` holds the fuzz targets (its own workspace, never
 part of a shipped build).
@@ -136,11 +136,99 @@ one, that's the point to switch to `xcodebuild -create-xcframework` (bundling bo
 `.a` files plus the headers/module map) rather than juggling two sets of
 `LIBRARY_SEARCH_PATHS`/`HEADER_SEARCH_PATHS` by build configuration.
 
+## An import that has to ask
+
+An import adds what is new and skips what the vault already has. When the file holds something
+the vault already has — **the same entry**, under the same `id` and with the same secret, or
+**the same account** (secret, issuer and account name) under another `id` — and the two differ,
+the core does not choose: it asks. An import changes an entry of the vault in no other way;
+nothing is replaced because it was changed later, and `updated_at` decides nothing between the
+vault and a file. The entries of one file are never measured against each other, only against
+what the vault had before the import.
+
+Whose rule this is, in two parts (`FORMAT.md` §10 has the record). **That the import asks** is
+the owner's decision of 2026-12-12: first of an account under another `id` (three decisions),
+then of an entry under the same `id` as well (a fourth, the same day). **What "differ" means** —
+the import asks only when the file's entry *offers something the vault's has not got* — what
+"use the file's" then changes, and how an entry found by its `id` is dealt with (another secret
+under a live `id` is another entry; what comes in beside an entry that has its `id` comes in
+under a new one) were chosen while those decisions were being implemented, and are the owner's
+to revise.
+
+Every `import_*` method of `VaultHandle` ends in one of two ways:
+
+| The result's `outcome` | What has happened | What the shell does |
+| --- | --- | --- |
+| `Imported { report }` | The import is merged, read back and saved. | Shows `report` (added / updated / skipped). |
+| `NeedsChoices { import_id, conflicts, rest }` | **Nothing.** The vault in memory and the file are as they were; the import waits in the handle. | Shows `conflicts` — one row each, with `on_phone`, `in_file`, `differs`, `file_note` — then calls `resolve_import(import_id, choices)` with one choice for each, or `cancel_import(import_id)`. |
+
+`rest` is a forecast for the entries that are not asked about, in a type of its own
+(`FfiImportForecast`): there is no report to show for an import that has not happened. It has two
+numbers, to add and to skip — nothing in the vault is updated without an answer. The rows an
+import has always returned — bad lines, records it could not use — come back from the first call
+either way.
+
+**One comparison decides all of it**: `vault::offered_by_the_file(in_the_vault, in_the_file)`, the
+settings the file's entry has that the vault's lacks. It is one-way — a counter in the file that is
+*behind* the phone's is not a difference, and neither is a note, an issuer or an account name the
+file does not have — so that an account used and annotated on the phone is not asked about when
+the file it came from is imported again. (The names can only differ between two copies of one
+entry; two entries of one account have the same names by definition.) Nothing else is compared
+and nothing else is ever taken: not a star, a place in the list, a date or an unknown field. An entry of the file that offers nothing is skipped; a phone entry the file holds
+the version of is the file's own, and is not what the file's other entries are asked about; what a
+question shows (`differs`) is that list; and `UseFile` sets exactly that list on the phone's entry.
+Nothing in the core or in a shell may compare the two sides a second way.
+
+`resolve_import` does everything in one save, all or nothing, and uses the import up whether that
+save succeeds, fails, or is broken off by a panic (a guard ends the import when the work is left,
+however it is left). Of the three choices, `UseFile` **edits** the phone's entry: it takes what
+`differs` names and is otherwise itself — its `id`, its secret, favourite mark, place in the
+list, `created_at` and unknown fields stay, and so do its names and its note where the file has
+none and its counter where the file's is not ahead. (Chosen for a second entry of the file
+against the same phone entry, it adds that one instead, as `KeepBoth` does.) `KeepBoth` adds the
+file's entry whole — under a new `id` where its own is live on the phone, as it always is
+between two copies of one entry. No answer, and no import, takes a secret out of the vault: an
+entry of the file with a live `id` and *another* secret is another entry, and never touches the
+one that has that `id`.
+
+The import that waits is ended — and its copy of the file's seeds overwritten —
+by `resolve_import`, by `cancel_import`, by the start of another import, by **any call that changes
+the vault** (add, edit, delete, reorder, favourite, an HOTP code), and by `lock`. Reading the vault
+does not end it. That is held by construction and by a test: reading goes through `unlocked`,
+which gives a shared reference a mutating method cannot be written against, and changing goes
+through `unlocked_to_change`, which ends a waiting import before it hands the vault out (the third
+way in, `unlocked_with_its_waiting_import`, is for `resolve_import` and `cancel_import` alone); and
+a test drives every exported method there is against a waiting import — a method added to the
+handle later fails it until it has been classified as reading or changing.
+
+**What ties an answer to its questions, and what does not.** `resolve_import` applies the choices
+to the import waiting under the `import_id` it is given, and to no other; and that import is
+still waiting only if nothing has changed the vault since its questions were made (above). That
+is the guarantee, and it is the handle's: `vault::PreparedImport::apply` checks only the number
+of live entries, the number of tombstones and the `id` at each position the import names — an
+entry edited where it stands would pass. What the core cannot check is that the choices were
+made looking at those questions; it sees a number and a count. Within one run of the app no
+`import_id` is used twice. Each run starts counting at a random point among 2⁶² (from the
+operating system's random source, through `crypto`) — it used to start at 1 in every run, so a
+shell that had kept a list of questions across the death of its process would have had its
+answers applied to the first import to wait in the next run, if that had as many questions. A
+number from another run now names an import only by a coincidence of, at most, one in 2⁶² for
+each import the run has asked about. **A shell still must not keep an `import_id` across a
+run**, and sends it back only with the answers to the conflicts it came with.
+
+A `.ferrumvault` import returns the entries it left out (`FORMAT.md` §6, rules 6 and 7) as rows —
+`skipped`, with `total` — like the third-party imports; they are not in the report's `skipped`,
+which counts entries the import read and did not bring in: ones the vault already has, and the
+older of two entries a file holds under one `id` (which, in a file from elsewhere, can be another
+account — it is then left out with no row and no question; no file this app writes has an `id`
+twice).
+
 ## Secrets in memory: what is wiped, when, and what cannot be
 
 `VaultHandle::lock()` is what a shell calls the moment the app locks. It overwrites the vault key
-and every seed the handle holds — **where they are, in the handle, by an explicit call, before
-anything is moved or dropped** — and then leaves the handle unusable for good: every later call
+and every seed the handle holds — the vault's, and those of an import that is waiting for the
+user's choices — **where they are, in the handle, by an explicit call, before anything is moved or
+dropped** — and then leaves the handle unusable for good: every later call
 fails with `FfiVaultError::Locked`, having read and written nothing. A call already running on another
 thread either finishes first (it was in the middle of changing or saving the vault; `lock` waits
 for it and its result stands) or ends in `Locked` with nothing written or returned (it was still
@@ -168,14 +256,16 @@ array, integer or struct field that can be moved.
 | What | Wiped when |
 | --- | --- |
 | The vault key a handle holds | `lock()`; the handle is dropped |
-| Every entry's seed in an open vault | `lock()`; the handle is dropped; the entry is deleted (once the save has succeeded) or replaced by an import; any copy made for a save, a merge or a roll-back, when that copy is dropped |
+| Every entry's seed in an open vault | `lock()`; the handle is dropped; the entry is deleted (once the save has succeeded); any copy made for a save, a merge or a roll-back, when that copy is dropped. (No import replaces an entry or its seed.) |
 | The key bytes passed to `VaultHandle::new` (the core's copy) | before `new` returns |
 | A passphrase (the core's copy) and its NFC-normalized form | before `export_to_passphrase` / `import_ferrumvault` / `passphrase_strength` returns |
 | The key derived from a passphrase, and the Argon2id working memory (64 MiB) it was derived in | before the derivation returns, on success and on error |
 | What `argon2` and `blake2` keep of the passphrase (initial hash, final block hash, BLAKE2b state and buffered input) | as each goes out of use (those crates' `zeroize` features) |
 | What the cipher keeps of a key (its copy of the key, the ChaCha20 state, the one-time Poly1305 key and state) | when each seal or open ends (`chacha20poly1305`'s and `poly1305`'s `zeroize` features) |
 | An export's own key, and the passphrase-derived key that wraps it (kept until the export has been read back) | when the export is sealed, or abandoned |
-| An imported `.ferrumvault` file's key, and its accounts before they are merged | before `import_ferrumvault` returns, merged or not |
+| An imported `.ferrumvault` file's key | before `import_ferrumvault` returns |
+| An import's accounts — every entry read from the file, of any format — when the import is carried out by the call that started it, or fails | before that `import_*` call returns |
+| The same, when the import has to ask: every entry of the file, held in the handle beside the vault (`WaitingImport`, in `VaultState`) | overwritten in place by `lock()`; by `resolve_import` (whether its save succeeds, fails, or panics); by `cancel_import`; when another import starts; when any call that changes the vault is made; and when the handle is dropped |
 | A decrypted payload; the payload as serialized for sealing | before the open / the save returns |
 | The fields of each payload element as read — including the secret of a deleted entry in a file from before 2026-12-11 | as soon as that element has been read |
 | A seed decoded to bytes for one code, one link or one draft; the Base32 text normalized on the way | before the call returns |
@@ -247,9 +337,21 @@ dropped, that the Argon2id memory is all zero at the moment it is freed, that th
 parsed payload element are each handed to the wipe, and — for `lock` — that the key and every
 seed are zero **in the handle's still-live state**, at the addresses they had before the lock,
 at the moment `lock` has wiped it and before it lets go of it (a hook `lock` calls there; the
-test fails if `lock` goes back to dropping a moved-out copy). No test reads freed memory, so none
-shows what the allocator hands out afterwards, and none can show that a copy never existed
-somewhere in the list above.
+test fails if `lock` goes back to dropping a moved-out copy) — and the same for the seeds of an
+import that is waiting, at a lock and at every other way such an import ends.
+
+One test looks from the other side: `ffi/tests/freed_blocks.rs` runs on an allocator that searches
+**every heap block as it is given back** for the seeds and the key the test uses, and walks an
+import that asks through every way it can end — resolved with each of the three choices, resolved
+with a save that fails, answered wrongly and left waiting, cancelled, displaced by a change or by
+another import, locked, dropped — and through a backup that asks about one entry by its `id` and
+another by its account, requiring that no block is freed still holding one. (A panic cannot be
+made from outside the crate; that an import is wiped in place when its answer panics is seen by
+a test inside it.) That catches a copy nobody meant to make (an outgrown buffer, a clone
+dropped as it was), which a test of the intended wipe cannot. It sees the heap only, a seed only
+when it is whole, and only what the core itself frees. No test reads memory after it has been
+freed, so none shows what the allocator hands out afterwards, and none can show that a copy never
+existed somewhere in the list above.
 
 ## What an error or an import report can contain
 
@@ -292,10 +394,31 @@ the start or after a space); and **at most 80 characters** (a longer name is cut
 characters and ends in `…`). Letters, digits, symbols, emoji and other punctuation are left as
 they are. Positions count from 1, like the line numbers of a plain list.
 
-A `.ferrumvault` import skips entries too (one no code could come from, or one carrying more than
-64 KiB of unknown fields — `FORMAT.md` §6), and `import::check_ferrumvault_entries` reports each
-the same way. The interface currently returns only counts for that import, so those rows reach
-the shell as a number under "skipped" and nothing more until the interface next changes.
+A `.ferrumvault` import skips entries too (one no code could come from, one with a text over its
+limit, or one carrying more than 64 KiB of unknown fields — `FORMAT.md` §6), and
+`import::check_ferrumvault_entries` reports each the same way; `import_ferrumvault` returns those
+rows (`FfiFerrumVaultImportResult::skipped`).
+
+**A question of an import holds no seed — and is still not something to log.** An
+`FfiImportConflict` holds the phone entry's `id`, the issuer and account name of the *file's*
+entry, how each side makes its codes (type, algorithm, digits, period, counter — numbers and
+enums), what the file's entry offers (`differs`), and the file's note — only where the note is on
+offer, so a shell cannot show a note that would not be taken. **The names and the note are the
+user's own data, and a note is where people keep recovery codes: they are for the screen that
+asks, and never for a log, a crash report or an analytics event, in a debug build or a release
+one.** They are raw fields the shell renders as text, not a sentence built in the core, so they
+are not put through `name_for_context`: a shell must show each as text in a place of its own, and
+must not splice them into a sentence.
+
+Between two entries of one account the file's names are the phone's too. Between two copies of
+one entry they can differ; `differs` then names `Issuer` or `Account`, and the phone's own names
+— like its note — are on the entry `list_entries` returns under `entry_id`, not in the question.
+So a list of questions is never larger than the file that raised them. (`in_file` carries every
+setting of the file's entry, offered or not: a counter that is behind is there as it is, and is
+not in `differs`. A shell shows the rows `differs` names and compares nothing itself.) The two
+errors of the second call hold no text of the file or the vault: `NoImportWaiting` holds nothing,
+and `WrongNumberOfChoices { expected, got }` the import's number of questions and the number of
+choices that came.
 
 ## Notes for later sprints
 
@@ -305,6 +428,10 @@ the shell as a number under "skipped" and nothing more until the interface next 
 - Keep the `ffi` surface small and typed — see the PRD's interface sketch (`parse_otpauth`,
   `generate`, `open_vault`, `seal_vault`, `export_vault`, `import_file`). Don't leak internal
   `otp`/`uri`/`vault`/`crypto`/`import` types across it without a reason a shell actually has.
+- `VaultHandle::entries_blocking_export` names the accounts that make `export_to_passphrase`
+  refuse a vault (a text over its limit, a secret over its limit, more than 64 KiB of unknown
+  fields), each with every reason — from the same per-entry test the refusal uses
+  (`vault::Entry::export_blocks`), so the two cannot disagree.
 - No networking crate may ever land in this workspace's default dependency tree (invariant I1).
   `cargo tree` after any dependency addition and confirm nothing networking-shaped rides along
   transitively. Phase 3+ network code, when it arrives, goes in its own crate behind a build flag.

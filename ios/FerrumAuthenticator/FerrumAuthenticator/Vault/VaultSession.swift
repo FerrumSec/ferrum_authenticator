@@ -811,16 +811,27 @@ final class VaultSession: ObservableObject {
     /// the vault is locked already; that is harmless.
     ///
     /// **How long this can hold up the main actor.** `VaultHandle.lock()`
-    /// waits only while another thread is inside the vault itself. Two
+    /// waits only while another thread is inside the vault itself. Three
     /// calls in this app run off the main actor at all — the encrypted
-    /// export and the import of one, `offMainActor` below — and neither
-    /// holds the vault while it derives its key, which is where their time
-    /// goes. So the most this can wait for is the short second half of one
-    /// of them: an export being serialized and encrypted in memory, or an
-    /// imported backup being merged and saved (at most 5,000 accounts
-    /// merged, sealed, read back and written to disk with a flush).
-    /// Everything else the app asks of the core runs on the main actor and
-    /// has therefore returned before this method can begin.
+    /// export, the import of one, and the carrying-out of an import that
+    /// asked (`resolveImport`), `offMainActor` below. The first two do not
+    /// hold the vault while they derive their key, which is where their
+    /// time goes. So the most this can wait for is the short second half
+    /// of one of them, or a resolve: an export being serialized and
+    /// encrypted in memory, or an import being merged and saved (at most
+    /// 5,000 accounts merged, sealed, read back and written to disk with a
+    /// flush). Everything else the app asks of the core runs on the main
+    /// actor and has therefore returned before this method can begin.
+    ///
+    /// An import that is waiting for the user's choices goes with the lock
+    /// on both sides: the core wipes its half with the handle, and the
+    /// shell's half — the accounts asked about, the import's id, what else
+    /// its first call returned — is one of the holders wiped in step 1
+    /// (`WaitingImports`). That holder otherwise tells the core to drop
+    /// whatever it lets go of; in a wipe it only forgets, because step 2
+    /// does the core's part — and whatever it still tries to tell the core
+    /// later is bound to this opening and does nothing in the next
+    /// (`dropOfImport`).
     func lock() {
         locksSoFar &+= 1
         secrets.wipeAll()
@@ -874,7 +885,21 @@ final class VaultSession: ObservableObject {
     /// of Argon2id each, more for an imported file that asks for more —
     /// run through here, off the main actor, so that the app goes on
     /// drawing, codes go on changing, and a lock is not held up behind
-    /// them.
+    /// them. So does the carrying-out of an import that asked
+    /// (`resolveImport`).
+    ///
+    /// **"Codes go on changing" is true of the key derivations only.** The
+    /// core does not hold the vault while it derives a key. It does hold
+    /// it for the rest of those two calls, and for the whole of a resolve
+    /// — the merge, the read-back and the save — and while it does, every
+    /// other call on the handle waits, `currentCode` included. The code
+    /// list asks for codes on the main actor once a second, so the main
+    /// actor can be held for that long after all. Measured on the Mac
+    /// this was written on, 2026-12-13: a resolve of 300 answers holds the
+    /// vault for about 50 ms in a release build of the core and 150 to
+    /// 350 ms in a debug one; of 5,000 answers, about 150 ms and about
+    /// 2 s (`ImportChoicesCoreTests` prints the figure for 300 on every
+    /// run). The tick has not been taken off the main actor for it.
     ///
     /// The handle the call runs on is the one open when it starts. If the
     /// vault locks while it runs, that handle is locked under it: the core
@@ -998,26 +1023,36 @@ final class VaultSession: ObservableObject {
     /// only refreshed after a successful merge.
     ///
     /// Runs off the main actor (one Argon2id derivation). If the vault
-    /// locks meanwhile, this throws `.notUnlocked` and no report is
+    /// locks meanwhile, this throws `.notUnlocked` and no result is
     /// returned — whether the core stopped the import (nothing was merged
     /// or written) or had just finished it (the accounts are in the vault,
     /// and will be in the list after the next unlock). The same if the
-    /// vault was locked and opened again: the report belongs to an opening
+    /// vault was locked and opened again: the result belongs to an opening
     /// that is over.
+    ///
+    /// **What every `import…` method here returns** (2026-12-12): a result
+    /// whose `outcome` is either `imported` — merged and saved, with the
+    /// report — or `needsChoices`: the file holds accounts the vault
+    /// already has, with something the vault's entries have not got, and
+    /// *nothing has been imported*. The import then waits in the core for
+    /// `resolveImport` or `cancelImport`; the screen that started it shows
+    /// the choices (`ImportChoicesView`).
     @discardableResult
-    func importFerrumvault(bytes: Data, passphrase: String) async throws -> FfiMergeReport {
-        let report = try await offMainActor { try $0.importFerrumvault(bytes: bytes, passphrase: passphrase) }
-        refreshEntries()
-        return report
+    func importFerrumvault(bytes: Data, passphrase: String) async throws -> FfiFerrumVaultImportResult {
+        let result = try await offMainActor { try $0.importFerrumvault(bytes: bytes, passphrase: passphrase) }
+        refreshEntries(after: result.outcome)
+        return result
     }
 
     /// FR-IM-2: imports one scanned Google Authenticator migration QR code.
     /// Called once per scanned code — the caller (`GoogleMigrationImportView`)
-    /// owns accumulating `n of m` progress across several calls.
+    /// owns accumulating `n of m` progress across several calls, and must
+    /// not start the next code while one is waiting for the user's choices
+    /// (starting an import ends the one that was waiting).
     @discardableResult
     func importGoogleMigration(migrationUri: String) throws -> FfiGoogleMigrationImportResult {
         let result = try onOpenVault { try $0.importGoogleMigration(migrationUri: migrationUri) }
-        refreshEntries()
+        refreshEntries(after: result.outcome)
         return result
     }
 
@@ -1026,8 +1061,91 @@ final class VaultSession: ObservableObject {
     @discardableResult
     func importPlainOtpauthList(text: String) throws -> FfiPlainListImportResult {
         let result = try onOpenVault { try $0.importPlainOtpauthList(text: text) }
-        refreshEntries()
+        refreshEntries(after: result.outcome)
         return result
+    }
+
+    /// An import that is waiting has changed nothing: the list is read
+    /// again only after one that was carried out.
+    private func refreshEntries(after outcome: FfiImportOutcome) {
+        if case .imported = outcome {
+            refreshEntries()
+        }
+    }
+
+    // MARK: An import that asked (owner's decision, 2026-12-12)
+
+    /// Carries out the import that is waiting in the core under `importId`,
+    /// with one choice for each account it asked about, in the order it
+    /// asked. Everything the import does happens in this one call — the
+    /// merge, the read-back and the save — so it runs off the main actor,
+    /// like the import of a backup. The report is for the whole import.
+    /// (Off the main actor is not the same as out of the vault's way: the
+    /// core holds the vault for the length of this call, and a call made
+    /// on the main actor meanwhile waits for it — see `offMainActor`.)
+    ///
+    /// The import is used up by this call whether or not the save
+    /// succeeds (the one exception: the wrong number of choices leaves it
+    /// waiting). What it throws, none of which has changed the vault:
+    ///
+    /// - `.notUnlocked`: the vault locked before the call, under it, or
+    ///   locked and was opened again before it came back. Whatever the
+    ///   core did, nothing is returned to an opening that did not ask.
+    /// - `FfiVaultError.NoImportWaiting`: the import is no longer there —
+    ///   another change to the vault, or another import, ended it. This is
+    ///   what keeps an answer from being applied to a vault other than the
+    ///   one the questions were about.
+    /// - `FfiVaultError.WrongNumberOfChoices`, `.Io`, `.Malformed`.
+    @discardableResult
+    func resolveImport(importId: UInt64, choices: [FfiConflictChoice]) async throws -> FfiMergeReport {
+        let report = try await offMainActor { try $0.resolveImport(importId: importId, choices: choices) }
+        refreshEntries()
+        return report
+    }
+
+    /// Drops the import that is waiting in the core under `importId`:
+    /// nothing is imported, and the core overwrites its copy of the file's
+    /// secrets. Says nothing either way — an import that is already gone,
+    /// and a vault that has locked (which wiped it), are both what a
+    /// cancel asks for.
+    func cancelImport(importId: UInt64) {
+        try? onOpenVault { try $0.cancelImport(importId: importId) }
+    }
+
+    /// The way for whoever holds the import that is waiting under
+    /// `importId` to tell the core to drop it later (`WaitingImports`
+    /// keeps it with the import, and uses it when the import leaves its
+    /// hands unresolved). **Bound to the opening of the vault it is made
+    /// in**, which is the one the import belongs to: called after a lock —
+    /// or after a lock and another unlock — it does nothing. The lock has
+    /// wiped the import, and what was asked for in one opening is not
+    /// asked of the next.
+    func dropOfImport(_ importId: UInt64) -> @MainActor @Sendable () -> Void {
+        let started = opening
+        return { [weak self] in
+            guard let self, (try? self.requireStill(started)) != nil else { return }
+            self.cancelImport(importId: importId)
+        }
+    }
+
+    /// An import whose answer has arrived with nobody left to show it to —
+    /// the screen that started it went away while the key was being
+    /// derived. If it is waiting for choices there is nobody to ask, and
+    /// it is dropped in the core; one that was carried out is in the vault
+    /// and in the list, and there is nothing to do.
+    func dropIfWaiting(_ outcome: FfiImportOutcome) {
+        if case .needsChoices(let importId, _, _) = outcome {
+            cancelImport(importId: importId)
+        }
+    }
+
+    /// The accounts that keep this vault from being exported as a
+    /// `.ferrumvault` backup, each with why — for the Export screen to
+    /// name them when an export is refused. In the vault's stored order,
+    /// not the list's: match by id. Empty for almost every vault, and also
+    /// when the vault is locked. Reads only.
+    func entriesBlockingExport() -> [FfiExportBlocker] {
+        (try? onOpenVault { try $0.entriesBlockingExport() }) ?? []
     }
 
     /// FR-LK-5: export, show-QR, and delete must each re-authenticate even
@@ -1097,7 +1215,7 @@ final class VaultSession: ObservableObject {
     @discardableResult
     func importCxf(text: String) throws -> FfiThirdPartyImportResult {
         let result = try onOpenVault { try $0.importCxf(text: text) }
-        refreshEntries()
+        refreshEntries(after: result.outcome)
         return result
     }
 
@@ -1107,7 +1225,7 @@ final class VaultSession: ObservableObject {
     @discardableResult
     func importAegis(text: String) throws -> FfiThirdPartyImportResult {
         let result = try onOpenVault { try $0.importAegis(text: text) }
-        refreshEntries()
+        refreshEntries(after: result.outcome)
         return result
     }
 
@@ -1116,7 +1234,7 @@ final class VaultSession: ObservableObject {
     @discardableResult
     func importTwofas(text: String) throws -> FfiThirdPartyImportResult {
         let result = try onOpenVault { try $0.importTwofas(text: text) }
-        refreshEntries()
+        refreshEntries(after: result.outcome)
         return result
     }
 
@@ -1127,7 +1245,7 @@ final class VaultSession: ObservableObject {
     @discardableResult
     func importEnte(text: String) throws -> FfiPlainListImportResult {
         let result = try onOpenVault { try $0.importEnte(text: text) }
-        refreshEntries()
+        refreshEntries(after: result.outcome)
         return result
     }
 
@@ -1137,7 +1255,7 @@ final class VaultSession: ObservableObject {
     @discardableResult
     func importProton(text: String) throws -> FfiThirdPartyImportResult {
         let result = try onOpenVault { try $0.importProton(text: text) }
-        refreshEntries()
+        refreshEntries(after: result.outcome)
         return result
     }
 

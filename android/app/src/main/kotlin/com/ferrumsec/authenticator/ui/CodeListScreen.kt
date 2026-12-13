@@ -686,16 +686,24 @@ private fun CodeRow(
         // instead of sharing a column squeezed beside the code block -- a long issuer/account
         // name used to truncate with an ellipsis well before it ran out of the row's actual
         // width. Avatar, code, and the trailing controls move to the row below this text.
+        //
+        // One line each, cut at the end: a name may be 255 characters, and a row that showed
+        // all of it was most of a screen tall. The whole name is on Entry detail, and a screen
+        // reader is still given all of it here.
         Text(
             text = entry.issuer ?: entry.account,
             color = FerrumColors.TextPrimary,
             fontSize = 16.sp,
             fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
         Text(
             text = entry.account,
             color = FerrumColors.TextSecondary,
             fontSize = 13.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
         Spacer(modifier = Modifier.height(10.dp))
 

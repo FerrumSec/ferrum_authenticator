@@ -41,13 +41,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
+import com.ferrumsec.authenticator.Core
 import com.ferrumsec.authenticator.ExportActions
+import com.ferrumsec.authenticator.ExportBlockers
 import com.ferrumsec.authenticator.ExportFileWriter
 import com.ferrumsec.authenticator.ExportValidation
 import com.ferrumsec.authenticator.FfiErrorMessages
@@ -56,6 +61,7 @@ import com.ferrumsec.authenticator.PendingExportBytes
 import com.ferrumsec.authenticator.R
 import com.ferrumsec.authenticator.SensitiveActionAuth
 import com.ferrumsec.authenticator.SettingsRepository
+import com.ferrumsec.authenticator.UsableText
 import com.ferrumsec.authenticator.VaultRepository
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
 import com.ferrumsec.authenticator.ui.theme.FerrumIconTint
@@ -65,7 +71,6 @@ import java.util.Locale
 import kotlinx.coroutines.launch
 import uniffi.ferrum_ffi.FfiPassphraseStrength
 import uniffi.ferrum_ffi.FfiVaultException
-import uniffi.ferrum_ffi.passphraseStrength
 
 /**
  * Export backup (FR-EX-1), matching the Quar design file's `s8` artboard ("8 Export"): a
@@ -103,6 +108,8 @@ fun ExportScreen(
         var passphrase by remember { mutableStateOf("") }
         var confirmation by remember { mutableStateOf("") }
         var errorText by remember { mutableStateOf<String?>(null) }
+        // An export refused because of particular accounts: which, and why — see [ExportBlockers].
+        var blockedBy by remember { mutableStateOf<ExportBlockers.Notice?>(null) }
         var exporting by remember { mutableStateOf(false) }
         // The sealed export, held only for the save picker's round trip and wiped on
         // every path that doesn't write it — see [PendingExportBytes].
@@ -138,10 +145,13 @@ fun ExportScreen(
             }
         }
 
-        val strength = remember(passphrase) { passphraseStrength(passphrase) }
+        val strength = remember(passphrase) { Core.passphraseStrength(passphrase) }
+        // Half an emoji cannot be part of a passphrase: said under the field, with Export off.
+        val passphraseProblem = remember(passphrase) { UsableText.passphraseProblem(passphrase) }
 
         fun startExport() {
             errorText = null
+            blockedBy = null
             val validationError = ExportValidation.validate(passphrase, confirmation)
             if (validationError != null) {
                 errorText = ExportValidation.message(validationError)
@@ -175,6 +185,17 @@ fun ExportScreen(
                     if (launch != PickerLaunch.LAUNCHED) {
                         pendingExport.wipe()
                         errorText = launch.failureMessage
+                    }
+                } catch (e: FfiVaultException.Malformed) {
+                    // The core will not write this backup. Nothing was wrong with a file — there
+                    // is none — so "isn't a valid Ferrum vault file" was never true here. Ask
+                    // the core whether particular accounts are in the way, and name them.
+                    when (val why = ExportBlockers.explain(e, vaultRepository)) {
+                        is ExportBlockers.Explanation.Accounts -> blockedBy = why.notice
+                        ExportBlockers.Explanation.General -> errorText = ExportBlockers.GENERAL
+                        // Not about the vault or any account: see [ExportBlockers.Explanation].
+                        ExportBlockers.Explanation.UnusablePassphrase -> errorText = UsableText.PASSPHRASE_PROBLEM
+                        ExportBlockers.Explanation.Locked -> Unit
                     }
                 } catch (e: FfiVaultException) {
                     errorText = FfiErrorMessages.forVaultError(e)
@@ -220,11 +241,15 @@ fun ExportScreen(
                     value = passphrase,
                     onValueChange = { passphrase = it; errorText = null },
                     singleLine = true,
+                    isError = passphraseProblem != null,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = SecretFieldKeyboard.options,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().fieldProblem(passphraseProblem),
                     colors = passphraseFieldColors(isValidLength = passphrase.length >= ExportValidation.MIN_PASSPHRASE_LENGTH),
                 )
+                if (passphraseProblem != null) {
+                    FieldProblemText(passphraseProblem)
+                }
 
                 Spacer(modifier = Modifier.height(10.dp))
                 StrengthMeter(strength = strength)
@@ -273,6 +298,10 @@ fun ExportScreen(
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(text = errorText ?: "", color = FerrumColors.Danger, fontSize = 13.sp)
                 }
+                blockedBy?.let { notice ->
+                    Spacer(modifier = Modifier.height(10.dp))
+                    ExportBlockedNotice(notice)
+                }
 
                 Spacer(modifier = Modifier.height(20.dp))
                 Column(
@@ -312,7 +341,7 @@ fun ExportScreen(
                 Spacer(modifier = Modifier.height(24.dp))
                 Button(
                     onClick = { startExport() },
-                    enabled = !exporting,
+                    enabled = !exporting && passphraseProblem == null,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -345,6 +374,40 @@ fun ExportScreen(
                 )
                 Spacer(modifier = Modifier.height(16.dp))
             }
+        }
+    }
+}
+
+/**
+ * Why the export was refused, when particular accounts are why: how many, up to five of them by
+ * name with what is too long, and what to do about it. One thing to a screen reader, read in
+ * order.
+ */
+@Composable
+private fun ExportBlockedNotice(notice: ExportBlockers.Notice) {
+    Column(modifier = Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = notice.asText }) {
+        Text(text = notice.header, color = FerrumColors.Danger, fontSize = 13.sp)
+        for (line in notice.lines) {
+            Spacer(modifier = Modifier.height(6.dp))
+            // The name can itself be hundreds of characters — that may be the very thing that
+            // is too long: one line, cut at the end.
+            Text(
+                text = line.name,
+                color = FerrumColors.TextPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(text = line.reasons, color = FerrumColors.TextSecondary, fontSize = 13.sp)
+        }
+        notice.more?.let {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(text = it, color = FerrumColors.TextSecondary, fontSize = 13.sp)
+        }
+        notice.hint?.let {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(text = it, color = FerrumColors.TextPrimary, fontSize = 13.sp)
         }
     }
 }

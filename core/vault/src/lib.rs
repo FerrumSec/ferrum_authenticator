@@ -496,7 +496,10 @@ pub struct Entry {
     pub sort: i64,
     /// Unix seconds.
     pub created_at: i64,
-    /// Unix seconds; decides merge precedence (see [`merge_entries`]).
+    /// Unix seconds: when the entry was last changed. Decides nothing
+    /// between a vault and an imported file ([`prepare_import`]); of
+    /// several entries a *file* holds under one `id`, the newest is the
+    /// one considered.
     pub updated_at: i64,
     /// Unknown fields, preserved verbatim on a round trip (I9) — except a
     /// key named in [`RESERVED_ENTRY_FIELDS`], which is never written.
@@ -527,6 +530,44 @@ impl Entry {
         text_field_over_limit(self.issuer.as_deref(), &self.account, self.note.as_deref())
             .or_else(|| TextField::Secret.is_too_long(self.secret.expose()).then_some(TextField::Secret))
     }
+
+    /// Everything about this entry that keeps a vault holding it from being
+    /// exported ([`ExportBlock`]): each text field over its limit, in the
+    /// order issuer, account, note, secret, and then its unknown fields if
+    /// they are over the cap. Nothing, for an entry this version made.
+    ///
+    /// Worked out as it is asked for, allocating nothing.
+    pub fn export_blocks(&self) -> impl Iterator<Item = ExportBlock> + '_ {
+        let texts = [
+            (TextField::Issuer, self.issuer.as_deref()),
+            (TextField::Account, Some(self.account.as_str())),
+            (TextField::Note, self.note.as_deref()),
+            (TextField::Secret, Some(self.secret.expose().as_str())),
+        ];
+        let too_long = texts
+            .into_iter()
+            .filter(|(field, text)| text.is_some_and(|text| field.is_too_long(text)))
+            .map(|(field, _)| ExportBlock::TextTooLong(field));
+        let too_much_unknown = std::iter::once(ExportBlock::UnknownFieldsTooLarge)
+            .filter(|_| unknown_fields_size(&self.ext) > MAX_IMPORT_ENTRY_UNKNOWN_BYTES);
+        too_long.chain(too_much_unknown)
+    }
+}
+
+/// One reason an entry keeps the vault it is in from being exported: this
+/// version's own import would skip the entry (`FORMAT.md` §6, rules 6 and
+/// 7), and a backup that comes back an account short is not written. See
+/// [`VaultContents::check_exportable`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportBlock {
+    /// This text field is longer than an entry may have ([`TextField`]).
+    /// An issuer, an account name or a note can be shortened by an edit; a
+    /// secret cannot be edited, so that account has to be removed.
+    TextTooLong(TextField),
+    /// The entry carries more unknown fields than an import accepts
+    /// ([`MAX_IMPORT_ENTRY_UNKNOWN_BYTES`]) — which only a later version of
+    /// the app can have written.
+    UnknownFieldsTooLarge,
 }
 
 /// How [`Entry::secret`] is written and read: as the JSON string it has
@@ -1107,19 +1148,50 @@ impl VaultContents {
     ///   limits, or from a later version, can hold one, and the entry can
     ///   be found (it is in the list) and shortened.
     ///
+    /// Which entries those are, the last two kinds, is what
+    /// [`VaultContents::entries_blocking_export`] answers — from the same
+    /// test of each entry ([`Entry::export_blocks`]), so the two cannot
+    /// disagree.
+    ///
     /// Derives nothing and allocates nothing, so that it can be asked
     /// before a key is derived.
     pub fn check_exportable(&self) -> Result<(), VaultError> {
         if self.entries.len() > MAX_IMPORT_ENTRIES {
             return Err(VaultError::Malformed(EXPORT_TOO_MANY_ENTRIES.to_string()));
         }
-        if self.entries.iter().any(|entry| unknown_fields_size(&entry.ext) > MAX_IMPORT_ENTRY_UNKNOWN_BYTES) {
+        let blocked_by = |wanted: fn(&ExportBlock) -> bool| {
+            self.entries.iter().any(|entry| entry.export_blocks().any(|block| wanted(&block)))
+        };
+        if blocked_by(|block| matches!(block, ExportBlock::UnknownFieldsTooLarge)) {
             return Err(VaultError::Malformed(EXPORT_ENTRY_UNKNOWN_FIELDS_TOO_LARGE.to_string()));
         }
-        if self.entries.iter().any(|entry| entry.text_field_over_limit().is_some()) {
+        if blocked_by(|block| matches!(block, ExportBlock::TextTooLong(_))) {
             return Err(VaultError::Malformed(EXPORT_ENTRY_TEXT_TOO_LONG.to_string()));
         }
         Ok(())
+    }
+
+    /// The live entries that keep this vault from being exported, each
+    /// with every reason it does ([`Entry::export_blocks`]), in the vault's
+    /// order. Empty for a vault no entry of which blocks an export — which
+    /// is every vault this version alone has written to.
+    ///
+    /// This is what lets an app say *which* account has to be shortened or
+    /// removed before a backup can be made: [`check_exportable`]'s refusal
+    /// is one fixed text for the whole vault. An entry is named here
+    /// exactly when that check fails on its account (and not for the two
+    /// reasons that are no one entry's: more accounts than a backup may
+    /// hold, or a file that would be too large).
+    ///
+    /// [`check_exportable`]: VaultContents::check_exportable
+    pub fn entries_blocking_export(&self) -> Vec<(Uuid, Vec<ExportBlock>)> {
+        self.entries
+            .iter()
+            .filter_map(|entry| {
+                let blocks: Vec<ExportBlock> = entry.export_blocks().collect();
+                (!blocks.is_empty()).then_some((entry.id, blocks))
+            })
+            .collect()
     }
 
     /// Overwrites every entry's secret **where it is**, now, without
@@ -1777,7 +1849,7 @@ pub fn open_vault(bytes: &[u8], vault_key: &crypto::VaultKey) -> Result<VaultCon
 /// so it opens the file however its characters were typed.
 ///
 /// What comes back is everything the file holds. An import
-/// ([`merge_entries`]) takes the live entries from it and nothing else.
+/// ([`prepare_import`]) takes the live entries from it and nothing else.
 ///
 /// # Limits
 ///
@@ -1840,8 +1912,12 @@ pub fn open_vault_with_passphrase(bytes: &[u8], passphrase: &str) -> Result<Vaul
 // ---------------------------------------------------------------------
 
 /// Counts reported back to an import flow's result screen (`FORMAT.md`
-/// rule 5): how many accounts were added (restored ones included), updated,
-/// or skipped (duplicates kept-as-existing and stale updates).
+/// rule 5): how many accounts were added (restored ones, and ones kept
+/// beside the vault's own, included), updated (edited from the file's
+/// entry, by the user's choice — an import changes an entry of the vault
+/// in no other way), or skipped (already here, an older copy of an `id`
+/// the file holds twice, or left as the vault has them by the user's
+/// choice).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MergeReport {
     pub added: usize,
@@ -1849,11 +1925,28 @@ pub struct MergeReport {
     pub skipped: usize,
 }
 
+/// What an import will do with the entries it has no question about,
+/// whatever is answered: how many it adds and how many it skips
+/// ([`PreparedImport::forecast`]). There is no "updated" in it because
+/// there is none without an answer: an import changes an entry of the
+/// vault only by the user's choice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ImportForecast {
+    pub added: usize,
+    pub skipped: usize,
+}
+
+/// The period of a TOTP entry that gives none (`FORMAT.md` §3a): 30
+/// seconds, as in an `otpauth://` link. The same number as
+/// `uri::DEFAULT_PERIOD_SECS` (the two crates do not depend on one another;
+/// `ffi`'s tests check that they agree).
+pub const DEFAULT_PERIOD_SECS: u64 = 30;
+
 /// The comparator behind `FORMAT.md` merge rule 2 ("no `id` match, but the
-/// same `secret` + `issuer` + `account` is the same account"). Shared by
-/// [`merge_entries`] (bulk import) and [`find_duplicate`] (a single
-/// not-yet-saved draft, e.g. FR-AC-6's scan-time duplicate check) so the
-/// definition of "same account" exists in exactly one place.
+/// same `secret` + `issuer` + `account` is the same account"), as
+/// [`find_duplicate`] asks it of one draft. An import asks the same
+/// question of a table instead of every entry in turn
+/// (`merge_state::Account`, which compares exactly these three fields).
 fn matches_secret_issuer_account(entry: &Entry, secret: &str, issuer: Option<&str>, account: &str) -> bool {
     #[cfg(test)]
     tests::note_entry_compared();
@@ -1861,13 +1954,11 @@ fn matches_secret_issuer_account(entry: &Entry, secret: &str, issuer: Option<&st
 }
 
 /// Finds the first entry in `existing` that is the "same account" as
-/// `secret`/`issuer`/`account`, per `FORMAT.md` merge rule 2 — the exact
-/// comparator [`merge_entries`] uses internally for its own duplicate
-/// detection, exposed here for a caller (ultimately `ffi`'s
-/// `VaultHandle::find_duplicate`, FR-AC-6) that wants to check a
-/// not-yet-saved draft against the vault *before* calling [`merge_entries`]
-/// or `VaultHandle::add_entry`, e.g. to warn "you already have this
-/// account" right after a QR scan or hand-typed entry.
+/// `secret`/`issuer`/`account`, per `FORMAT.md` merge rule 2 — for a caller
+/// (ultimately `ffi`'s `VaultHandle::find_duplicate`, FR-AC-6) that wants
+/// to check a not-yet-saved draft against the vault *before* adding it,
+/// e.g. to warn "you already have this account" right after a QR scan or
+/// hand-typed entry.
 ///
 /// `existing` is a vault's *live* entries. A deleted account can never
 /// match: its [`Tombstone`] has no secret, issuer or account to compare.
@@ -1888,23 +1979,387 @@ pub fn find_duplicate<'e>(
         .find(|e| matches_secret_issuer_account(e, secret, issuer, account))
 }
 
-/// Merges `incoming` — the live entries of an imported file — into
-/// `existing`, per `FORMAT.md` §6, and returns the vault as it should be
-/// saved together with what happened. **An import adds and restores; it
-/// never deletes** (decided 2026-12-11):
+/// One of the things in which a file's entry can offer something that the
+/// vault's entry it is set beside has not got — the vault's entry of the
+/// same `id` and secret (`FORMAT.md` §6 rule 1), or one of the same
+/// account under another `id` (rule 2): everything an import says about
+/// such a pair when it asks which to keep, and everything "use the file's"
+/// changes. See [`offered_by_the_file`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Setting {
+    /// The issuer — **only when the file's entry has one** (not absent, not
+    /// empty) **and it is not the vault entry's.** Never named for a pair
+    /// found by account: there the two issuers are the same by definition.
+    Issuer,
+    /// The account name — **only when the file's entry has one** (not
+    /// empty) **and it is not the vault entry's.** Never named for a pair
+    /// found by account, likewise.
+    Account,
+    /// TOTP or HOTP.
+    Type,
+    Algorithm,
+    Digits,
+    /// The period of a TOTP entry, an absent one being 30 seconds. Also
+    /// named when one of the two is a TOTP entry and the other is not: one
+    /// has a period and the other has none.
+    Period,
+    /// The counter of an HOTP entry, an absent one being 0 — **only when
+    /// the file's is ahead of the vault's.** A counter that is behind, or
+    /// level, is nothing the vault lacks: an old export must not offer to
+    /// wind a counter back. Also named when one of the two is an HOTP
+    /// entry and the other is not.
+    Counter,
+    /// The note — **only when the file's entry has one** (not absent, not
+    /// empty) **and it is not the vault entry's.** A file that says nothing
+    /// about the note does not differ in the note: most formats carry
+    /// none.
+    Note,
+}
+
+/// How an entry makes its codes, as the app reads it: what
+/// [`Entry::code_settings`] returns, and what an import shows of each side
+/// of a pair it asks about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CodeSettings {
+    pub entry_type: EntryType,
+    pub algorithm: Algorithm,
+    pub digits: u32,
+    /// A TOTP entry's period in seconds — [`DEFAULT_PERIOD_SECS`] if the
+    /// entry gives none. `None` for an HOTP entry, whatever `period` it
+    /// carries: it means nothing there.
+    pub period: Option<u64>,
+    /// An HOTP entry's counter — 0 if the entry gives none. `None` for a
+    /// TOTP entry, whatever `counter` it carries.
+    pub counter: Option<u64>,
+}
+
+/// The settings in which `in_the_file` offers something `in_the_vault` has
+/// not got, in the order of [`Setting`] — the one comparison an import
+/// makes between two entries once it has found them to be a pair: the same
+/// entry (the same `id` and secret), or the same account under another
+/// `id` (the same secret, issuer and account name). The secret is not
+/// looked at here.
 ///
-/// 1. **The incoming entry's `id` is a live entry here.** The one with the
-///    newer `updated_at` wins.
-/// 2. **No live entry has its `id`, but one has the same `secret` +
-///    `issuer` + `account`.** The existing entry is kept and the incoming
-///    one is counted as a duplicate (skipped).
+/// **Empty means there is nothing to choose between the two**, which is
+/// exactly when:
+///
+/// - the file's entry has **no issuer** — absent or empty — or exactly the
+///   vault entry's, and **no account name** or exactly the vault entry's
+///   (between two entries of the same account that is always so);
+/// - the file's entry has the vault entry's type, algorithm and digits;
+/// - for two TOTP entries, the same period (an absent one being 30);
+/// - for two HOTP entries, a counter that is **not higher** than the
+///   vault's (an absent one being 0);
+/// - and the file's entry has **no note** — absent or empty — or exactly
+///   the vault entry's note.
+///
+/// It is not symmetric, and is not meant to be: the question is what the
+/// *file* has that the *vault* lacks. A vault entry with a note and a
+/// counter of 40 lacks nothing that a file's entry without a note at
+/// counter 5 has; the other way round, it would.
+///
+/// Everything an import does with a pair comes from this one list:
+///
+/// - an entry of the file with nothing to choose against the vault's entry
+///   of its `id`, or against an entry the vault had of its account, is
+///   **skipped** without a question;
+/// - a vault entry that some entry of the file has nothing to choose
+///   against is **held by the file**, and is nobody's candidate;
+/// - what a question shows as differing ([`ImportConflict::differs`]) is
+///   this list, never empty there;
+/// - and "use the file's" ([`ConflictChoice::UseIncoming`]) sets exactly
+///   the settings in this list on the vault's entry, and nothing else.
+///
+/// Not part of it: `favorite`, `sort`, the two dates and unknown fields.
+/// And it is not [`Entry::shows_the_same_codes_as`], which is about a file
+/// as written: there an absent period and a period of 30 are different.
+pub fn offered_by_the_file(in_the_vault: &Entry, in_the_file: &Entry) -> Vec<Setting> {
+    // Taken apart by name, so that a setting added to `CodeSettings` does
+    // not compile here until it has been said what it means to offer it.
+    let CodeSettings { entry_type, algorithm, digits, period, counter } = in_the_vault.code_settings();
+    let theirs = in_the_file.code_settings();
+
+    let a_counter_ahead = match (counter, theirs.counter) {
+        (Some(here), Some(there)) => there > here,
+        (None, None) => false,
+        // One of them counts and the other does not.
+        (Some(_), None) | (None, Some(_)) => true,
+    };
+    // A text of the file's own: one it has — not absent, not empty — that
+    // is not the vault entry's. A file that says nothing offers nothing.
+    let of_its_own = |theirs: Option<&str>, here: Option<&str>| match theirs {
+        None | Some("") => false,
+        Some(text) => here != Some(text),
+    };
+
+    [
+        (Setting::Issuer, of_its_own(in_the_file.issuer.as_deref(), in_the_vault.issuer.as_deref())),
+        (Setting::Account, of_its_own(Some(in_the_file.account.as_str()), Some(in_the_vault.account.as_str()))),
+        (Setting::Type, entry_type != theirs.entry_type),
+        (Setting::Algorithm, algorithm != theirs.algorithm),
+        (Setting::Digits, digits != theirs.digits),
+        (Setting::Period, period != theirs.period),
+        (Setting::Counter, a_counter_ahead),
+        (Setting::Note, of_its_own(in_the_file.note.as_deref(), in_the_vault.note.as_deref())),
+    ]
+    .into_iter()
+    .filter_map(|(setting, offered)| offered.then_some(setting))
+    .collect()
+}
+
+impl Entry {
+    /// How this entry makes its codes, as the app reads it: an absent TOTP
+    /// period is 30 seconds and an absent HOTP counter is 0 (`FORMAT.md`
+    /// §3a), and a period on an HOTP entry, or a counter on a TOTP one, is
+    /// not a setting at all.
+    pub fn code_settings(&self) -> CodeSettings {
+        let (period, counter) = match self.entry_type {
+            EntryType::Totp => (Some(self.period.unwrap_or(DEFAULT_PERIOD_SECS)), None),
+            EntryType::Hotp => (None, Some(self.counter.unwrap_or(0))),
+        };
+        CodeSettings { entry_type: self.entry_type, algorithm: self.algorithm, digits: self.digits, period, counter }
+    }
+
+    /// Takes from `in_the_file` each of `settings`, and nothing else: what
+    /// [`ConflictChoice::UseIncoming`] does to the vault's entry, with the
+    /// settings [`offered_by_the_file`] named for the pair.
+    ///
+    /// A setting that is not named is not touched — not its value and not
+    /// the way it is written (an absent period stays absent). The entry's
+    /// `id` and secret, its `favorite` and `sort`, its `created_at`, its
+    /// unknown fields — and its names, its note and its counter, where the
+    /// file's were not offered — are as they were.
+    fn take_settings_from(&mut self, in_the_file: &Entry, settings: &[Setting]) {
+        for setting in settings {
+            match setting {
+                Setting::Issuer => self.issuer.clone_from(&in_the_file.issuer),
+                Setting::Account => self.account.clone_from(&in_the_file.account),
+                Setting::Type => self.entry_type = in_the_file.entry_type,
+                Setting::Algorithm => self.algorithm = in_the_file.algorithm,
+                Setting::Digits => self.digits = in_the_file.digits,
+                Setting::Period => self.period = in_the_file.period,
+                Setting::Counter => self.counter = in_the_file.counter,
+                Setting::Note => self.note.clone_from(&in_the_file.note),
+            }
+        }
+    }
+}
+
+/// What the user chose for one [`ImportConflict`]: an entry of the file
+/// that the vault already has — as the same entry, or as the same account
+/// under another `id` — where the file's offers something the vault's has
+/// not got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictChoice {
+    /// The vault's entry stays as it is and the file's is not imported.
+    /// Counted as skipped.
+    KeepExisting,
+    /// The vault's entry is **edited**: it takes from the file's entry
+    /// exactly the settings the conflict names as differing
+    /// ([`ImportConflict::differs`]) — and its `updated_at` becomes the
+    /// time of the import. Nothing else of it changes: its `id` and its
+    /// secret, its `favorite` and `sort`, its `created_at`, its unknown
+    /// fields stay, and so do its names and its note where the file has
+    /// none, and its counter where the file's is not ahead. Nothing else
+    /// of the file's entry is taken: not its `id`, its dates or its
+    /// unknown fields (someone who wants the file's entry whole keeps
+    /// both). Counted as updated.
+    ///
+    /// If this is chosen for more than one entry of the file against the
+    /// same vault entry, the first edits it and each later one is added
+    /// beside it instead, as [`ConflictChoice::KeepBoth`] would (counted
+    /// as added): one entry of a file does not undo what another has just
+    /// been used for.
+    UseIncoming,
+    /// The vault's entry stays as it is and the file's is added beside it,
+    /// whole — under its own `id`, brought back over its tombstone if that
+    /// `id` was deleted here; or **under a new `id`** if its own is live
+    /// here, which it always is when the pair is the same entry. Counted
+    /// as added.
+    KeepBoth,
+}
+
+/// An entry of an imported file that the vault already had, and that
+/// offers something the vault's entry has not got: the same entry — the
+/// same `id` and secret — or the same account — the same secret, issuer
+/// and account name — under another `id`. The import does nothing with it
+/// until the user has said which to keep ([`ConflictChoice`]).
+///
+/// It holds no secret, and nothing of either entry but how its codes are
+/// made: the names and the file's note are read from the file's entry
+/// ([`PreparedImport::incoming_of`]). Between two entries of the same
+/// account those names are the vault entry's too; between two copies of
+/// the same entry they need not be: `differs` names a name the file has
+/// that is not the vault's, and a name the file's entry lacks is simply
+/// absent there, whatever the vault's is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportConflict {
+    /// The `id` of the vault's entry.
+    pub existing_id: Uuid,
+    /// The vault entry's settings.
+    pub existing: CodeSettings,
+    /// The file entry's settings. (All of them, as the file has them —
+    /// also where they are not offered: a counter that is behind the
+    /// vault's is shown here as it is, and is not in `differs`.)
+    pub incoming: CodeSettings,
+    /// What the file's entry offers that the vault's has not got
+    /// ([`offered_by_the_file`]) — what there is to show for this pair,
+    /// and exactly what [`ConflictChoice::UseIncoming`] would change.
+    /// Never empty: a pair with nothing to choose is not a conflict.
+    pub differs: Vec<Setting>,
+    /// Where the vault's entry is among the vault's live entries.
+    position: usize,
+    /// Which of the import's entries the file's is.
+    index: usize,
+}
+
+/// Why [`PreparedImport::apply`] did nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ImportError {
+    /// One choice is needed for each conflict, in their order.
+    #[error("the import asks about {expected} accounts and was given {got} answers")]
+    WrongChoiceCount { expected: usize, got: usize },
+    /// The vault is seen not to be the one the import was prepared
+    /// against: it has another number of live entries or of tombstones, or
+    /// a position the import names no longer holds an entry of the `id` it
+    /// had. (That is all that is looked at — see [`PreparedImport::apply`].)
+    #[error("the vault has changed since the import was read")]
+    VaultChanged,
+}
+
+/// How an entry of the file comes in, if it comes in — decided by what the
+/// vault holds under its `id`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ComesIn {
+    /// Its `id` is new here: as it is.
+    AsItIs,
+    /// Its `id` was deleted here (rule 3): under that `id`, over its
+    /// tombstone, as changed now.
+    Restored,
+    /// Its `id` is live here, on an entry that stays: under a new `id`.
+    UnderANewId,
+}
+
+/// What an import will do with one entry of the file. Decided once, by
+/// [`prepare_import`], against the vault as it was; nothing a choice does
+/// changes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    /// Not imported, and not asked about: nothing the vault's entry of its
+    /// `id` has not got (rule 1), nothing an entry the vault had of its
+    /// account has not got (rules 1 and 2), or an older copy of an `id`
+    /// the file holds more than once.
+    Skipped,
+    /// New here: added.
+    Added(ComesIn),
+    /// The vault's entry at `position` is the same entry, or the same
+    /// account, and the file's offers something it has not got: the
+    /// user's to decide. `comes_in` for the case that both are kept.
+    Asks { position: usize, comes_in: ComesIn },
+}
+
+/// An import that has been read and decided, and not yet done: the entries
+/// of the file, what will happen to each, and the questions it has for the
+/// user (`FORMAT.md` §6). Made by [`prepare_import`]; carried out by
+/// [`PreparedImport::apply`].
+///
+/// **It holds the file's seeds** — every entry of the import, until it is
+/// dropped. Each is overwritten then (an entry's secret is a
+/// [`SecretString`]), and [`PreparedImport::wipe_secrets`] overwrites them
+/// all at once, where they are, without waiting for that. No secret is
+/// inline in this struct: moving it copies pointers. (It cannot be cloned:
+/// there is one copy of an import's seeds, and this is it.)
+#[derive(Debug)]
+pub struct PreparedImport {
+    /// The file's entries, in the file's order.
+    entries: Vec<Entry>,
+    /// What happens to each of `entries`.
+    verdicts: Vec<Verdict>,
+    /// The entries the user is asked about, in the file's order.
+    conflicts: Vec<ImportConflict>,
+    /// What the import does apart from those.
+    forecast: ImportForecast,
+    /// How many live entries and tombstones the vault had, and the `id` at
+    /// every position a verdict names: what [`PreparedImport::apply`]
+    /// checks before it believes the positions.
+    live_before: usize,
+    tombstones_before: usize,
+    positions_named: Vec<(usize, Uuid)>,
+}
+
+/// Reads `incoming` — the live entries of an imported file — against
+/// `existing` and decides, per `FORMAT.md` §6, what the import will do with
+/// each. Nothing is changed; [`PreparedImport::apply`] does that, once the
+/// user has answered whatever the import has to ask
+/// ([`PreparedImport::conflicts`]).
+///
+/// Whose rules these are (`FORMAT.md` §10 has the record):
+///
+/// - **An import adds and restores; it never deletes** — decided by the
+///   owner, 2026-12-11.
+/// - **Where the file holds something the vault already has, and the two
+///   differ, the import asks which to keep** — decided by the owner,
+///   2026-12-12: first of an account the file holds under another `id`,
+///   then of an entry it holds under the same `id` as well.
+/// - **An import changes an entry of the vault only through an answer,
+///   and `updated_at` decides nothing between the vault and the file** —
+///   chosen while implementing those decisions, and the owner's to
+///   revise: a copy that offers nothing brings nothing, not its star, its
+///   place, its dates or its unknown fields.
+/// - **What "differ" means** — the import asks only when the file's entry
+///   offers something the vault's has not got ([`offered_by_the_file`]),
+///   and "use the file's" changes exactly that — and how an entry found by
+///   its `id` is dealt with, as written out below, were chosen while those
+///   decisions were being implemented. They are the owner's to revise.
+///
+/// Of several entries of the file with one `id`, only the one with the
+/// newest `updated_at` is considered (the earliest in the file, if they are
+/// equal); the others are skipped. Then, for each entry considered, in the
+/// file's order:
+///
+/// 1. **Its `id` is a live entry here.**
+///    - *With the same secret, it is the same entry.* If the file's copy
+///      offers nothing the vault's has not got, it is skipped — whichever
+///      was changed later, and whatever else differs: its dates, its
+///      `favorite` and `sort` and its unknown fields are not compared and
+///      not taken. It is skipped, too, if the vault already has its
+///      version elsewhere: an entry rule 2 would measure it against, with
+///      nothing to choose. Otherwise it is an [`ImportConflict`] with the
+///      vault's entry of that `id`.
+///    - *With another secret, it is another entry.* A secret is never
+///      changed once an entry exists, so the file's entry is not the
+///      vault's, whatever its `id` says. It goes on to rule 2, like an
+///      entry whose `id` is not live here. No answer can take a secret
+///      out of the vault.
+///
+///    Either way, **an entry whose `id` is live here never comes in under
+///    that `id`**: the vault's entry keeps it. If the file's entry is
+///    added — it is another entry, or the user chose to keep both — it is
+///    given a new one.
+/// 2. **The vault already had the same account** — entries with the same
+///    `secret` + `issuer` + `account` that were live **before the import**
+///    and are not themselves in the file (the same entry as one of the
+///    file's, by rule 1). So the entries of one file are never measured
+///    against each other, and an entry the file holds under the vault
+///    entry's own `id` is that entry, and not what the file's other
+///    entries are measured against. Of those:
+///    - if there is **nothing to choose** between one of them and the
+///      file's entry ([`offered_by_the_file`] is empty), the file's entry
+///      is skipped;
+///    - otherwise its *candidates* are the ones the file does not itself
+///      hold: those against which **no** entry of the file has nothing to
+///      choose. A vault entry whose version is in the file is that entry
+///      of the file; the file's other entries of the account are its other
+///      accounts of that name, and come in. With no candidate left the
+///      entry is added;
+///    - otherwise it is an [`ImportConflict`] with the first candidate in
+///      the vault's order, settled by a [`ConflictChoice`].
 /// 3. **Its `id` is an entry that was deleted here** (there is a
-///    [`Tombstone`] for it), and rule 2 does not apply. It is restored,
-///    whatever the timestamps say: the tombstone is removed and the entry
-///    is live again, with its `updated_at` set to `now` if that is later
-///    than its own — it changed here, now. Counted as added. (Rule 2 comes
-///    first so that an account the user has already added back by hand is
-///    not restored a second time beside it.)
+///    [`Tombstone`] for it), and it comes in under that `id` — it is added,
+///    or the user chose to keep both. It is restored, whatever the
+///    timestamps say: the tombstone is removed and the entry is live
+///    again, with its `updated_at` set to the time of the import if that
+///    is later than its own — it changed here, now. Counted as added.
 ///
 ///    Tombstones in the imported file take no part at all: the caller does
 ///    not pass them, they delete nothing, they are not kept, and they are
@@ -1915,98 +2370,369 @@ pub fn find_duplicate<'e>(
 ///    function (a plain, pure function has no way to know whether
 ///    `incoming` came from another Ferrum vault file or a third-party
 ///    importer). The `import` crate assigns fresh `Uuid::new_v4()` ids to
-///    everything it produces, so such an entry is either a duplicate under
-///    rule 2 or new.
-/// 5. Returns a [`MergeReport`] of what happened, for the import result
-///    screen.
+///    everything it produces, so rule 1 never applies to such an entry.
+/// 5. [`PreparedImport::apply`] returns a [`MergeReport`] of what
+///    happened, for the import result screen;
+///    [`PreparedImport::forecast`] says beforehand what will, apart from
+///    the conflicts.
 ///
-/// An incoming entry none of rules 1–3 applies to is added.
-///
-/// Nothing else of `existing` changes: its `vault_id` and everything it
-/// carries are returned as they are. Nothing of the imported file other
-/// than its live entries (each with its own unknown fields) is taken.
-///
-/// `now` is the time of the import, in Unix seconds; this crate has no
-/// clock.
+/// An entry none of rules 1–3 applies to is added.
 ///
 /// # Cost
 ///
-/// Linear in the number of entries: each incoming entry is looked up by id
-/// and by account in tables built once ([`merge_state::Live`]), never by
-/// walking the vault. It runs with the vault locked against every other
-/// call, and an import is a file somebody else made: until 2026-12-11 each
-/// incoming entry was compared with every live one, and a 5,000-account
-/// file of long, nearly equal names held the vault for seconds.
-pub fn merge_entries(existing: &VaultContents, incoming: &[Entry], now: i64) -> (VaultContents, MergeReport) {
-    let mut report = MergeReport::default();
-    let mut live = merge_state::Live::of(&existing.entries);
-    let deleted_here: HashSet<Uuid> = existing.tombstones.iter().map(|tombstone| tombstone.id).collect();
-    let mut restored: HashSet<Uuid> = HashSet::new();
+/// Linear in the number of entries, whatever they are: each incoming entry
+/// is looked up by id, by account and by settings in tables built once
+/// ([`merge_state::Before`], [`merge_state::InTheFile`]), never by walking
+/// the vault or the file — including a vault that holds thousands of
+/// entries of one account, which it now can. "Nothing to choose" is not an
+/// equality (a counter may be behind, a note may be missing), so the tables
+/// are not sets of settings: for each kind of entry they keep the highest
+/// counter the vault has and the lowest the file has, overall and for each
+/// note. It runs with the vault locked against every other call, and an
+/// import is a file somebody else made: until 2026-12-11 each incoming
+/// entry was compared with every live one, and a 5,000-account file of
+/// long, nearly equal names held the vault for seconds.
+pub fn prepare_import(existing: &VaultContents, incoming: Vec<Entry>) -> PreparedImport {
+    use std::collections::hash_map::Entry as Slot;
 
-    for inc in incoming {
-        // Rule 1: match by id against a live entry. Newer `updated_at`
-        // wins.
-        if let Some(position) = live.position_of(inc.id) {
-            if inc.updated_at > live.updated_at(position) {
-                live.replace(position, inc);
-                report.updated += 1;
-            } else {
-                report.skipped += 1;
+    // Which of the file's entries is the one considered for each id: the
+    // newest, and of equals the earliest.
+    let mut considered: HashMap<Uuid, usize> = HashMap::with_capacity(incoming.len());
+    for (index, entry) in incoming.iter().enumerate() {
+        match considered.entry(entry.id) {
+            Slot::Vacant(slot) => {
+                slot.insert(index);
             }
+            Slot::Occupied(mut slot) => {
+                if entry.updated_at > incoming[*slot.get()].updated_at {
+                    slot.insert(index);
+                }
+            }
+        }
+    }
+
+    // What the file holds, entry by entry that is considered: asked of
+    // below, for each entry of the vault, to say whether the file has that
+    // entry's version of its account.
+    let mut in_the_file = merge_state::InTheFile::default();
+    for (index, entry) in incoming.iter().enumerate() {
+        if considered.get(&entry.id) == Some(&index) {
+            in_the_file.add(entry);
+        }
+    }
+
+    // Whether the file has an entry of the vault as the same entry: under
+    // its id, with its secret. (Another secret under that id is another
+    // entry, and the vault's is then measured against like any other.)
+    let is_in_the_file =
+        |in_the_vault: &Entry| considered.get(&in_the_vault.id).is_some_and(|index| incoming[*index].secret == in_the_vault.secret);
+    let before = merge_state::Before::of(&existing.entries, is_in_the_file, &in_the_file);
+    drop(in_the_file);
+    let deleted_here: HashSet<Uuid> = existing.tombstones.iter().map(|tombstone| tombstone.id).collect();
+
+    let mut verdicts = Vec::with_capacity(incoming.len());
+    let mut conflicts = Vec::new();
+    let mut forecast = ImportForecast::default();
+    let mut positions_named = Vec::new();
+
+    for (index, entry) in incoming.iter().enumerate() {
+        // An older copy of an id the file holds more than once.
+        if considered.get(&entry.id) != Some(&index) {
+            verdicts.push(Verdict::Skipped);
+            forecast.skipped += 1;
             continue;
         }
 
-        // Rule 2: no live id match — the same secret/issuer/account as a
-        // live entry is a duplicate. The same definition of "same account"
-        // as `find_duplicate`'s (`merge_state::Account`), asked of a table
-        // instead of every entry in turn.
-        if live.has_account_of(inc) {
-            report.skipped += 1;
-            continue;
-        }
+        // Rule 1: is its id a live entry here — and if so, the same entry,
+        // or another one that happens to have that id?
+        let by_id = before.by_id(entry);
+        // An id that is live here stays with the vault's entry: whatever
+        // comes in from the file under it gets a new one. Otherwise rule 3
+        // applies if the id was deleted here.
+        let comes_in = match by_id {
+            merge_state::ById::TheSameEntry(_) | merge_state::ById::AnotherEntry => ComesIn::UnderANewId,
+            merge_state::ById::NotLive if deleted_here.contains(&entry.id) => ComesIn::Restored,
+            merge_state::ById::NotLive => ComesIn::AsItIs,
+        };
 
-        // Rule 3: the entry was deleted here, and the file being imported
-        // still has it. Importing it is how the user asks for it back.
-        // (Its id is live from here on, so a second copy of it in the same
-        // file meets rule 1, not this.)
-        let mut entry = inc.clone();
-        if deleted_here.contains(&inc.id) {
-            restored.insert(inc.id);
-            entry.updated_at = entry.updated_at.max(now);
-        }
+        // The pair to ask about, if there is one: the vault's entry and
+        // what the file's offers that it has not got.
+        let asks = match by_id {
+            // The same entry. Nothing offered: skipped. Something offered,
+            // and the vault has that version elsewhere — an entry of the
+            // file's account, not itself in the file, with nothing to
+            // choose: skipped as well. Otherwise it is asked about,
+            // against the vault's entry of its id.
+            merge_state::ById::TheSameEntry(position) => {
+                let (existing_id, existing_settings, differs) = before.set_beside(position, entry);
+                let has_it_elsewhere =
+                    || matches!(before.candidate_for(entry), merge_state::Candidate::NothingToChoose);
+                (!differs.is_empty() && !has_it_elsewhere()).then_some((position, existing_id, existing_settings, differs))
+            }
+            // Rule 2: no entry here is this one — does the file's entry
+            // offer anything the vault's entries of its account have not
+            // got? Asked of tables, not of every entry in turn.
+            merge_state::ById::AnotherEntry | merge_state::ById::NotLive => match before.candidate_for(entry) {
+                merge_state::Candidate::None => {
+                    verdicts.push(Verdict::Added(comes_in));
+                    forecast.added += 1;
+                    continue;
+                }
+                merge_state::Candidate::NothingToChoose => None,
+                merge_state::Candidate::Ask(position) => {
+                    let (existing_id, existing_settings, differs) = before.set_beside(position, entry);
+                    Some((position, existing_id, existing_settings, differs))
+                }
+            },
+        };
 
-        // New here (or restored): added.
-        live.add(entry, inc);
-        report.added += 1;
+        match asks {
+            None => {
+                verdicts.push(Verdict::Skipped);
+                forecast.skipped += 1;
+            }
+            Some((position, existing_id, existing_settings, differs)) => {
+                verdicts.push(Verdict::Asks { position, comes_in });
+                positions_named.push((position, existing_id));
+                conflicts.push(ImportConflict {
+                    existing_id,
+                    existing: existing_settings,
+                    incoming: entry.code_settings(),
+                    differs,
+                    position,
+                    index,
+                });
+            }
+        }
     }
 
-    // Everything of `existing` but its entries is returned as it is — and
-    // its tombstones too, except those of the entries that came back.
-    let mut tombstones = existing.tombstones.clone();
-    if !restored.is_empty() {
-        tombstones.retain(|tombstone| !restored.contains(&tombstone.id));
+    PreparedImport {
+        entries: incoming,
+        verdicts,
+        conflicts,
+        forecast,
+        live_before: existing.entries.len(),
+        tombstones_before: existing.tombstones.len(),
+        positions_named,
     }
-    let result = VaultContents {
-        vault_id: existing.vault_id,
-        entries: live.into_entries(),
-        tombstones,
-        carried: existing.carried.clone(),
-    };
-
-    (result, report)
 }
 
-/// The live entries of a vault while an import is merged into it, with the
-/// two tables that make every lookup a single step.
+impl PreparedImport {
+    /// The entries of the file that the user has to decide about, in the
+    /// file's order: one [`ConflictChoice`] is needed for each. Empty for
+    /// an import that asks nothing.
+    pub fn conflicts(&self) -> &[ImportConflict] {
+        &self.conflicts
+    }
+
+    /// The file's entry a conflict is about: where its names and its note
+    /// are read from. (Between two entries of one account its issuer and
+    /// account are the vault entry's too; between two copies of one entry
+    /// they are the file's: `differs` names one where the file has a name
+    /// that is not the vault's, and a name the file lacks is absent here
+    /// whatever the vault's is.)
+    pub fn incoming_of(&self, conflict: &ImportConflict) -> &Entry {
+        &self.entries[conflict.index]
+    }
+
+    /// What the import will do **apart from the conflicts**: how many of
+    /// the file's entries it adds and how many it skips, whatever is
+    /// chosen. (None is "updated": an entry of the vault changes only by
+    /// an answer.) With no conflicts, this is what
+    /// [`PreparedImport::apply`] will report.
+    pub fn forecast(&self) -> ImportForecast {
+        self.forecast
+    }
+
+    /// The file's entries, in the file's order — every one of them, whether
+    /// or not it will be imported.
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    /// Overwrites the secret of every entry of the file **where it is**,
+    /// now, without waiting for this to be dropped — for the moment the
+    /// import is abandoned or the vault is locked. What is left is good for
+    /// nothing but being dropped.
+    pub fn wipe_secrets(&mut self) {
+        for entry in &mut self.entries {
+            entry.secret.zeroize();
+        }
+    }
+
+    /// Carries the import out: returns `existing` with the file's entries
+    /// merged into it as [`prepare_import`] decided and as `choices` say —
+    /// one for each of [`PreparedImport::conflicts`], in that order —
+    /// together with what happened. `now` is the time of the import, in
+    /// Unix seconds; this crate has no clock.
+    ///
+    /// `existing` must be the vault the import was prepared against,
+    /// unchanged. **That is the caller's to guarantee.** Three things are
+    /// checked, cheaply, and a vault that fails one is refused
+    /// ([`ImportError::VaultChanged`]): the number of live entries, the
+    /// number of tombstones, and that every position the import names — an
+    /// entry it asks about — still holds an entry with the `id` it had.
+    /// What the entries hold is not looked at: one changed where it stands
+    /// passes. The wrong number of choices is refused too. A refusal has
+    /// changed nothing: `existing` is not modified in any case, and
+    /// neither is this import.
+    ///
+    /// The choices are applied in the file's order. Several entries of the
+    /// file may be in conflict with the same vault entry — each was
+    /// measured against that entry as it was before the import. If
+    /// [`ConflictChoice::UseIncoming`] is chosen for more than one of
+    /// them, the first edits the vault's entry and each later one is added
+    /// beside it, exactly as [`ConflictChoice::KeepBoth`] would, and is
+    /// counted as added: what the first was used for is not undone by the
+    /// second.
+    ///
+    /// An entry that comes in while its own `id` is live here comes in
+    /// under a new one: an `id` nothing uses — no live entry and no
+    /// tombstone of the vault, no entry of the file that was handed to
+    /// [`prepare_import`], no entry given one before it
+    /// ([`merge_state::NewIds`]).
+    ///
+    /// Nothing else of `existing` changes: its `vault_id` and everything it
+    /// carries are returned as they are, and no entry that was live in it
+    /// is gone from the result — nor is any entry's secret. Nothing of the
+    /// imported file other than its live entries (each with its own
+    /// unknown fields) is taken.
+    pub fn apply(
+        &self,
+        existing: &VaultContents,
+        choices: &[ConflictChoice],
+        now: i64,
+    ) -> Result<(VaultContents, MergeReport), ImportError> {
+        if choices.len() != self.conflicts.len() {
+            return Err(ImportError::WrongChoiceCount { expected: self.conflicts.len(), got: choices.len() });
+        }
+        let still_there = |(position, id): &(usize, Uuid)| existing.entries.get(*position).is_some_and(|e| e.id == *id);
+        if existing.entries.len() != self.live_before
+            || existing.tombstones.len() != self.tombstones_before
+            || !self.positions_named.iter().all(still_there)
+        {
+            return Err(ImportError::VaultChanged);
+        }
+
+        let mut report = MergeReport::default();
+        let mut merged = merge_state::Merged::of(&existing.entries);
+        let mut restored: HashSet<Uuid> = HashSet::new();
+        // Made the first time an entry needs a new id, and not before.
+        let mut new_ids: Option<merge_state::NewIds> = None;
+        // The vault entries an entry of this file has been used for
+        // already, by the user's choice.
+        let mut edited_from_the_file: HashSet<usize> = HashSet::new();
+        // Each question with its answer, in the file's order — the order
+        // the verdicts that ask come in.
+        let mut answers = self.conflicts.iter().zip(choices);
+
+        for (entry, verdict) in self.entries.iter().zip(&self.verdicts) {
+            // Either the entry is dealt with here, or it is added below —
+            // `comes_in` saying under which id.
+            let comes_in = match *verdict {
+                Verdict::Skipped => {
+                    report.skipped += 1;
+                    continue;
+                }
+                Verdict::Added(comes_in) => comes_in,
+                Verdict::Asks { position, comes_in } => match answers.next() {
+                    Some((_, ConflictChoice::KeepBoth)) => comes_in,
+                    // The vault's entry takes the settings the question
+                    // showed as differing, and nothing else — once. If an
+                    // earlier entry of this file has been used for it
+                    // already, this one comes in beside it instead.
+                    Some((conflict, ConflictChoice::UseIncoming)) if edited_from_the_file.insert(position) => {
+                        merged.take_settings(position, entry, &conflict.differs, now);
+                        report.updated += 1;
+                        continue;
+                    }
+                    Some((_, ConflictChoice::UseIncoming)) => comes_in,
+                    // (There is a choice for every conflict: counted above.)
+                    Some((_, ConflictChoice::KeepExisting)) | None => {
+                        report.skipped += 1;
+                        continue;
+                    }
+                },
+            };
+
+            let mut entry = entry.clone();
+            match comes_in {
+                ComesIn::AsItIs => {}
+                // Rule 3: the entry was deleted here. Importing it is how
+                // the user asks for it back — changed here, now.
+                ComesIn::Restored => {
+                    restored.insert(entry.id);
+                    entry.updated_at = entry.updated_at.max(now);
+                }
+                // Its id is live here, on an entry that stays.
+                ComesIn::UnderANewId => {
+                    let given = entry.id;
+                    let ids = new_ids
+                        .get_or_insert_with(|| merge_state::NewIds::after(given, &existing.entries, &existing.tombstones, &self.entries));
+                    entry.id = ids.give();
+                }
+            }
+            merged.add(entry);
+            report.added += 1;
+        }
+
+        // Everything of `existing` but its entries is returned as it is —
+        // and its tombstones too, except those of the entries that came
+        // back.
+        let mut tombstones = existing.tombstones.clone();
+        if !restored.is_empty() {
+            tombstones.retain(|tombstone| !restored.contains(&tombstone.id));
+        }
+        let result = VaultContents {
+            vault_id: existing.vault_id,
+            entries: merged.into_entries(),
+            tombstones,
+            carried: existing.carried.clone(),
+        };
+
+        Ok((result, report))
+    }
+}
+
+/// The two views of a vault's live entries an import works through, each
+/// with the tables that make every lookup a single step: the vault as it
+/// was before the import ([`Before`], which is only ever read), and the
+/// vault as the import leaves it ([`Merged`], which is only ever written
+/// to, one entry at a time). And one view of the file's own entries
+/// ([`InTheFile`]): what the file holds, to say which of the vault's
+/// entries it holds too. ([`NewIds`] hands out the ids of entries that
+/// cannot come in under their own.)
 ///
-/// A module of its own so that the merge above *cannot* walk the entries:
-/// the list is private here, and what this module offers is a lookup by id,
-/// a lookup by account, and ways to change one entry. That an import costs
-/// time in proportion to its size, not to its size times the vault's, is
-/// then a property of this interface rather than of how carefully the loop
-/// was written.
+/// A module of its own so that the import above *cannot* walk the entries:
+/// the lists are private here, and what this module offers is a lookup by
+/// id, a lookup by account and settings, and ways to change one entry. That
+/// an import costs time in proportion to its size, not to its size times
+/// the vault's, is then a property of this interface rather than of how
+/// carefully the loops were written.
+///
+/// # How "nothing to choose" is looked up
+///
+/// [`offered_by_the_file`] is the definition; the tables here answer the
+/// two questions an import asks with it without comparing entry with
+/// entry. Between a vault entry and a file entry there is nothing to choose
+/// when they are of one [`Kind`] — the same account, type, algorithm,
+/// digits and period — and the file's counter is not higher, and the
+/// file's note is empty or the vault's own. So:
+///
+/// - *"Has the vault an entry this file entry adds nothing to?"*
+///   ([`Before`]): for each kind, the **highest** counter among the vault's
+///   entries, and the highest among those with each note. A file entry
+///   without a note needs the first to be at least its own counter; one
+///   with a note, the second, under that note.
+/// - *"Does the file hold this vault entry's version?"* ([`InTheFile`]):
+///   for each kind, the **lowest** counter among the file's entries with
+///   no note, and the lowest among those with each note. A vault entry is
+///   held if either the first, or the second under its own note, is at
+///   most its counter.
+///
+/// (A TOTP entry has no counter; it is looked up as if at 0.)
 mod merge_state {
-    use super::{Entry, HashMap, Uuid};
+    use super::{offered_by_the_file, Algorithm, CodeSettings, Entry, EntryType, HashMap, HashSet, Setting, Tombstone, Uuid};
 
     /// What makes two entries "the same account" (`FORMAT.md` §6 rule 2):
     /// the same secret, issuer and account name — exactly what
@@ -2014,7 +2740,7 @@ mod merge_state {
     /// themselves: no copy of a secret is made to index it. (The table
     /// hashes it with a key that is random per table, as every `HashMap`
     /// does, so a file cannot be written to make the lookups slow.)
-    #[derive(PartialEq, Eq, Hash)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
     struct Account<'a> {
         secret: &'a str,
         issuer: Option<&'a str>,
@@ -2027,77 +2753,208 @@ mod merge_state {
         }
     }
 
-    pub(super) struct Live<'a> {
-        /// The entries as the merged vault will have them.
-        entries: Vec<Entry>,
-        /// For each of `entries`, the entry it is a copy of — in the vault
-        /// being merged into, or in the import — whose secret, issuer and
-        /// account it therefore has: what its `Account` borrows from.
-        copied_from: Vec<&'a Entry>,
-        /// The position of the first live entry with each id.
-        by_id: HashMap<Uuid, usize>,
-        /// How many live entries are each account.
-        accounts: HashMap<Account<'a>, usize>,
+    /// Everything in which two entries must be *equal* for there to be
+    /// nothing to choose between them: the account, and the type,
+    /// algorithm, digits and period. (What is left — the counter and the
+    /// note — is compared one way only; see [`read`].)
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    struct Kind<'a> {
+        account: Account<'a>,
+        entry_type: EntryType,
+        algorithm: Algorithm,
+        digits: u32,
+        period: Option<u64>,
     }
 
-    impl<'a> Live<'a> {
-        /// The live entries of `existing`, copied, and indexed. One step
-        /// for each of them.
-        pub(super) fn of(existing: &'a [Entry]) -> Self {
-            let mut live = Live {
-                entries: Vec::with_capacity(existing.len()),
-                copied_from: Vec::with_capacity(existing.len()),
-                by_id: HashMap::with_capacity(existing.len()),
-                accounts: HashMap::with_capacity(existing.len()),
+    /// An entry's kind, its counter as it is compared — an HOTP entry's
+    /// counter, an absent one being 0; 0 for a TOTP entry, which has none —
+    /// and its note, an absent one being the empty text.
+    fn read<'a>(entry: &'a Entry) -> (Kind<'a>, u64, &'a str) {
+        // Taken apart by name: a setting added to `CodeSettings` has to be
+        // put somewhere here before this compiles.
+        let CodeSettings { entry_type, algorithm, digits, period, counter } = entry.code_settings();
+        let kind = Kind { account: Account::of(entry), entry_type, algorithm, digits, period };
+        (kind, counter.unwrap_or(0), entry.note.as_deref().unwrap_or(""))
+    }
+
+    /// What the file holds: every entry of it that is considered, by kind,
+    /// with the lowest counter among those without a note and among those
+    /// with each note.
+    #[derive(Default)]
+    pub(super) struct InTheFile<'a> {
+        lowest_without_a_note: HashMap<Kind<'a>, u64>,
+        lowest_with_note: HashMap<(Kind<'a>, &'a str), u64>,
+    }
+
+    impl<'a> InTheFile<'a> {
+        /// Takes note of one entry of the file.
+        pub(super) fn add(&mut self, entry: &'a Entry) {
+            step();
+            let (kind, counter, note) = read(entry);
+            let lowest = if note.is_empty() {
+                self.lowest_without_a_note.entry(kind).or_insert(counter)
+            } else {
+                self.lowest_with_note.entry((kind, note)).or_insert(counter)
             };
-            for entry in existing {
-                live.add(entry.clone(), entry);
-            }
-            live
+            *lowest = (*lowest).min(counter);
         }
 
-        /// Where the live entry with this id is, if there is one.
-        pub(super) fn position_of(&self, id: Uuid) -> Option<usize> {
-            step();
-            self.by_id.get(&id).copied()
+        /// Whether some entry of the file has nothing to choose against
+        /// `in_the_vault`: the file holds that entry's version of its
+        /// account.
+        fn holds(&self, in_the_vault: &Entry) -> bool {
+            let (kind, counter, note) = read(in_the_vault);
+            let not_ahead = |lowest: Option<&u64>| lowest.is_some_and(|lowest| *lowest <= counter);
+            not_ahead(self.lowest_without_a_note.get(&kind))
+                || (!note.is_empty() && not_ahead(self.lowest_with_note.get(&(kind, note))))
         }
+    }
 
-        /// The `updated_at` of the entry at `position`.
-        pub(super) fn updated_at(&self, position: usize) -> i64 {
-            step();
-            self.entries[position].updated_at
-        }
+    /// What the vault already had of an incoming entry's account.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Candidate {
+        /// Nothing to measure it against: the vault had no entry of its
+        /// account, or the file holds every one it had.
+        None,
+        /// An entry it adds nothing to.
+        NothingToChoose,
+        /// Entries the file does not hold, none of which has everything it
+        /// has. The position of the first, in the vault's order.
+        Ask(usize),
+    }
 
-        /// Whether a live entry has the same secret, issuer and account as
-        /// `entry`.
-        pub(super) fn has_account_of(&self, entry: &Entry) -> bool {
-            step();
-            self.accounts.contains_key(&Account::of(entry))
-        }
+    /// What the vault has under an incoming entry's id.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum ById {
+        /// No live entry.
+        NotLive,
+        /// A live entry with the incoming entry's secret, at this
+        /// position: the two are copies of one entry.
+        TheSameEntry(usize),
+        /// A live entry with another secret: another entry, whatever the
+        /// id says.
+        AnotherEntry,
+    }
 
-        /// Puts a copy of `with` in the place of the entry at `position`
-        /// (which is dropped, and its secret wiped with it).
-        pub(super) fn replace(&mut self, position: usize, with: &'a Entry) {
-            step();
-            let was = Account::of(self.copied_from[position]);
-            if let Some(count) = self.accounts.get_mut(&was) {
-                *count -= 1;
-                if *count == 0 {
-                    self.accounts.remove(&was);
+    /// The live entries of a vault as they were before an import, indexed.
+    pub(super) struct Before<'a> {
+        entries: &'a [Entry],
+        /// The position of the first live entry with each id.
+        by_id: HashMap<Uuid, usize>,
+        /// Among the entries an incoming one is measured against, for each
+        /// kind: the highest counter of any of them…
+        highest: HashMap<Kind<'a>, u64>,
+        /// …and of those with each note.
+        highest_with_note: HashMap<(Kind<'a>, &'a str), u64>,
+        /// For each account, the first of those entries, in the vault's
+        /// order, that the file does not itself hold.
+        first_to_ask_about: HashMap<Account<'a>, usize>,
+    }
+
+    impl<'a> Before<'a> {
+        /// The live entries of a vault, indexed: one step for each of
+        /// them. `is_in_the_file` says whether the file being imported has
+        /// an entry of the vault as the same entry — under its id, with
+        /// its secret; such an entry is found by its id and is not
+        /// measured against. (Of several live entries with one id — which
+        /// no vault this crate opens has — only the first is the one found
+        /// by that id.) `in_the_file` is what the file holds.
+        pub(super) fn of(entries: &'a [Entry], is_in_the_file: impl Fn(&Entry) -> bool, in_the_file: &InTheFile<'_>) -> Self {
+            let mut before = Before {
+                entries,
+                by_id: HashMap::with_capacity(entries.len()),
+                highest: HashMap::new(),
+                highest_with_note: HashMap::new(),
+                first_to_ask_about: HashMap::new(),
+            };
+            for (position, entry) in entries.iter().enumerate() {
+                step();
+                let found_by_its_id = *before.by_id.entry(entry.id).or_insert(position) == position;
+                if found_by_its_id && is_in_the_file(entry) {
+                    continue;
+                }
+                let (kind, counter, note) = read(entry);
+                let highest = before.highest.entry(kind).or_insert(counter);
+                *highest = (*highest).max(counter);
+                let highest = before.highest_with_note.entry((kind, note)).or_insert(counter);
+                *highest = (*highest).max(counter);
+                if !in_the_file.holds(entry) {
+                    before.first_to_ask_about.entry(kind.account).or_insert(position);
                 }
             }
-            *self.accounts.entry(Account::of(with)).or_insert(0) += 1;
-            self.copied_from[position] = with;
-            self.entries[position] = with.clone();
+            before
         }
 
-        /// Adds `entry`, which is a copy of `copy_of` (but for its
-        /// `updated_at`), after the others.
-        pub(super) fn add(&mut self, entry: Entry, copy_of: &'a Entry) {
+        /// What the vault has under `entry`'s id — `entry` being an entry
+        /// of the file.
+        pub(super) fn by_id(&self, entry: &Entry) -> ById {
             step();
-            self.by_id.entry(entry.id).or_insert(self.entries.len());
-            *self.accounts.entry(Account::of(copy_of)).or_insert(0) += 1;
-            self.copied_from.push(copy_of);
+            match self.by_id.get(&entry.id) {
+                None => ById::NotLive,
+                Some(position) if self.entries[*position].secret == entry.secret => ById::TheSameEntry(*position),
+                Some(_) => ById::AnotherEntry,
+            }
+        }
+
+        /// What the vault already had of `entry`'s account, as far as
+        /// `entry` — an entry of the file — is concerned.
+        pub(super) fn candidate_for(&self, entry: &Entry) -> Candidate {
+            step();
+            let (kind, counter, note) = read(entry);
+            // An entry it adds nothing to: of its kind, with a counter at
+            // least its own, and — if it has a note — with that note.
+            let highest = match note {
+                "" => self.highest.get(&kind),
+                note => self.highest_with_note.get(&(kind, note)),
+            };
+            if highest.is_some_and(|highest| *highest >= counter) {
+                return Candidate::NothingToChoose;
+            }
+            match self.first_to_ask_about.get(&kind.account) {
+                Some(position) => Candidate::Ask(*position),
+                None => Candidate::None,
+            }
+        }
+
+        /// The entry at `position` beside `entry`, an entry of the file:
+        /// its id, its settings, and what the file's entry offers that it
+        /// has not got.
+        pub(super) fn set_beside(&self, position: usize, entry: &Entry) -> (Uuid, CodeSettings, Vec<Setting>) {
+            step();
+            let existing = &self.entries[position];
+            (existing.id, existing.code_settings(), offered_by_the_file(existing, entry))
+        }
+    }
+
+    /// The live entries of a vault as an import leaves them.
+    pub(super) struct Merged {
+        entries: Vec<Entry>,
+    }
+
+    impl Merged {
+        /// The live entries of a vault, copied: one step for each of them.
+        pub(super) fn of(existing: &[Entry]) -> Self {
+            let mut entries = Vec::with_capacity(existing.len());
+            for entry in existing {
+                step();
+                entries.push(entry.clone());
+            }
+            Merged { entries }
+        }
+
+        /// Edits the entry at `position`: it takes `settings` from
+        /// `in_the_file`, and is changed at `now`. Nothing else of it is
+        /// touched, and nothing else of `in_the_file` is taken.
+        pub(super) fn take_settings(&mut self, position: usize, in_the_file: &Entry, settings: &[Setting], now: i64) {
+            step();
+            let entry = &mut self.entries[position];
+            entry.take_settings_from(in_the_file, settings);
+            entry.updated_at = now;
+        }
+
+        /// Adds `entry` after the others.
+        pub(super) fn add(&mut self, entry: Entry) {
+            step();
             self.entries.push(entry);
         }
 
@@ -2106,8 +2963,58 @@ mod merge_state {
         }
     }
 
+    /// The ids given to entries that come in while their own id is live
+    /// in the vault: each one an id that **nothing uses** — no live entry
+    /// and no tombstone of the vault, no entry of the file that was handed
+    /// to the merge (whatever the import does with it), and no entry given
+    /// one before. (Entries the caller left out beforehand — `FORMAT.md`
+    /// §6 rules 6 and 7 — and the file's tombstones are not seen here: a
+    /// new id can be one of theirs. Neither is in the vault.)
+    ///
+    /// They are counted up from one place: the first is the first number
+    /// after the id of the first entry that needs one that nothing uses,
+    /// and each later one is the first after the last one given — an id
+    /// being read as a number of 128 bits. Nothing depends on which ids
+    /// these are; what the counting is for is the cost. Looked for afresh
+    /// from each entry's own id — as an on-device file with a repeated id
+    /// is settled (`FORMAT.md` §3b) — a file whose ids sit side by side in
+    /// their thousands would make every search walk past all of them.
+    /// Counting on, no id in use is passed twice: all the searches of one
+    /// import together take at most as many steps as there are ids in use,
+    /// and one more for each id given.
+    pub(super) struct NewIds {
+        in_use: HashSet<Uuid>,
+        next: u128,
+    }
+
+    impl NewIds {
+        /// Starts counting after `first`, the id of the first entry that
+        /// needs a new one. One step for each id in use.
+        pub(super) fn after(first: Uuid, live: &[Entry], deleted: &[Tombstone], in_the_file: &[Entry]) -> Self {
+            let ids = live.iter().map(|e| e.id).chain(deleted.iter().map(|t| t.id)).chain(in_the_file.iter().map(|e| e.id));
+            let mut in_use = HashSet::with_capacity(live.len() + deleted.len() + in_the_file.len());
+            for id in ids {
+                step();
+                in_use.insert(id);
+            }
+            NewIds { in_use, next: first.as_u128().wrapping_add(1) }
+        }
+
+        /// An id nothing uses — in use from now on.
+        pub(super) fn give(&mut self) -> Uuid {
+            loop {
+                step();
+                let id = Uuid::from_u128(self.next);
+                self.next = self.next.wrapping_add(1);
+                if self.in_use.insert(id) {
+                    return id;
+                }
+            }
+        }
+    }
+
     /// One lookup or one change. Counted in test builds, so that a test can
-    /// say how much work a merge did without timing it.
+    /// say how much work an import did without timing it.
     #[inline(always)]
     fn step() {
         #[cfg(test)]
@@ -3043,39 +3950,345 @@ mod tests {
         VaultContents::with_entries(Uuid::new_v4(), entries)
     }
 
-    #[test]
-    fn merge_rule1_newer_updated_at_wins_by_id() {
-        let id = Uuid::new_v4();
-        let existing = vault_of(vec![entry(id, "Example", "alice@example.com", "SECRETAAAA", 100)]);
-        let mut newer = existing.entries[0].clone();
-        newer.account = "alice-new@example.com".to_string();
-        newer.updated_at = 200;
+    /// An import that is expected to ask nothing, carried out: prepared,
+    /// found to have no question, and applied. What was forecast for it is
+    /// what happened.
+    fn import_asking_nothing(existing: &VaultContents, incoming: &[Entry], now: i64) -> (VaultContents, MergeReport) {
+        let prepared = prepare_import(existing, incoming.to_vec());
+        assert_eq!(prepared.conflicts(), [], "this import was not expected to ask anything");
+        let (merged, report) = prepared.apply(existing, &[], now).expect("an import that asks nothing needs no choices");
+        let forecast = prepared.forecast();
+        assert_eq!(
+            report,
+            MergeReport { added: forecast.added, updated: 0, skipped: forecast.skipped },
+            "with nothing to ask, what was forecast is what happened"
+        );
+        (merged, report)
+    }
 
-        let (merged, report) = merge_entries(&existing, std::slice::from_ref(&newer), NOW);
-        assert_eq!(merged.entries, vec![newer], "taken as it is — an update is not re-stamped");
+    /// An import that asks, answered with `choices` — one for each
+    /// question, in the file's order.
+    fn import_choosing(
+        existing: &VaultContents,
+        incoming: &[Entry],
+        choices: &[ConflictChoice],
+        now: i64,
+    ) -> (VaultContents, MergeReport) {
+        let prepared = prepare_import(existing, incoming.to_vec());
+        assert_eq!(prepared.conflicts().len(), choices.len(), "one choice for each question");
+        prepared.apply(existing, choices, now).expect("the right number of choices, for the vault it was prepared against")
+    }
+
+    // ---- Rule 1: an entry found by its id (owner, 2026-12-12) -------------
+    //
+    // Until then the copy changed later replaced the other, whole, and
+    // nothing was asked. Now two copies of one entry are compared as two
+    // entries of one account are, with the names added; nothing of the
+    // vault's entry changes without an answer; `updated_at` decides
+    // nothing; and an entry that has another secret under a live id is
+    // another entry.
+
+    /// The id an entry is given when its own is live in the vault and
+    /// nothing else is in the way: the next number.
+    fn the_id_after(id: Uuid) -> Uuid {
+        Uuid::from_u128(id.as_u128().wrapping_add(1))
+    }
+
+    fn skipped(skipped: usize) -> MergeReport {
+        MergeReport { added: 0, updated: 0, skipped }
+    }
+
+    #[test]
+    fn merge_rule1_a_copy_that_differs_only_in_star_place_dates_or_unknown_fields_changes_nothing_and_asks_nothing() {
+        let here = Entry { sort: 2, ..entry(Uuid::new_v4(), "Example", "alice@example.com", "JBSWY3DPEHPK3PXP", 100) };
+        let vault = vault_of(vec![here.clone()]);
+
+        type Change = fn(&mut Entry);
+        let changes: [(&str, Change); 8] = [
+            ("the same in everything", |_| {}),
+            ("starred", |e| e.favorite = true),
+            ("moved in the list", |e| e.sort = 9),
+            ("changed later", |e| e.updated_at = 900),
+            ("changed earlier", |e| e.updated_at = 1),
+            ("added at another time", |e| e.created_at = 5),
+            ("carrying a field of a later version", |e| {
+                e.ext.insert("later".to_string(), serde_json::json!({ "kept": [1, 2] }));
+            }),
+            ("all of those, and its period not written out", |e| {
+                e.favorite = true;
+                e.sort = 9;
+                e.updated_at = 900;
+                e.created_at = 5;
+                e.period = None;
+                e.ext.insert("later".to_string(), serde_json::json!(1));
+            }),
+        ];
+        for (what, change) in changes {
+            let mut in_the_file = here.clone();
+            change(&mut in_the_file);
+            assert_eq!(offered_by_the_file(&here, &in_the_file), [], "{what}");
+            // Not replaced by the later copy, not re-stamped, not given
+            // the file's star, place, dates or unknown fields: as it was.
+            assert_eq!(import_asking_nothing(&vault, &[in_the_file], NOW), (vault.clone(), skipped(1)), "{what}");
+        }
+    }
+
+    #[test]
+    fn merge_rule1_two_copies_of_one_entry_are_asked_about_where_the_files_offers_something_and_each_answer_does_what_it_says() {
+        use ConflictChoice::{KeepBoth, KeepExisting, UseIncoming};
+        // The case reproduced in the review of 2026-12-12. Two phones hold
+        // one HOTP entry under one id: B was set up from A's backup. On A
+        // the account is then used 35 times — its counter goes from 5 to 40
+        // — and given a note; A last changed it at 100. On B, where the
+        // counter is still 5, it is starred, later, at 200.
+        let id = Uuid::new_v4();
+        let on_a = {
+            let mut e = entry(id, "Example", "alice", "JBSWY3DPEHPK3PXP", 100);
+            as_hotp(&mut e, Some(40));
+            e.note = Some("recovery codes: 1234 5678".to_string());
+            e
+        };
+        let on_b = {
+            let mut e = entry(id, "Example", "alice", "JBSWY3DPEHPK3PXP", 200);
+            as_hotp(&mut e, Some(5));
+            e.favorite = true;
+            e.sort = 3;
+            e
+        };
+        let (phone_a, phone_b) = (vault_of(vec![on_a.clone()]), vault_of(vec![on_b.clone()]));
+
+        // B's backup, imported into A. B's copy is the one changed later —
+        // which decides nothing. It offers nothing A's has not got: its
+        // counter is behind, it has no note, and a star is not something
+        // an import brings to an entry the vault has. Nothing is asked and
+        // nothing changes. (Until 2026-12-12: "1 updated" — A's entry
+        // replaced whole, its counter back at 5 and its note gone.)
+        assert_eq!(offered_by_the_file(&on_a, &on_b), []);
+        assert_eq!(import_asking_nothing(&phone_a, std::slice::from_ref(&on_b), NOW), (phone_a.clone(), skipped(1)));
+
+        // A's backup, imported into B. A's copy is the older one — which
+        // decides nothing either. It offers a counter that is ahead and a
+        // note: that is asked. (Until 2026-12-12: skipped, as the older.)
+        let prepared = prepare_import(&phone_b, vec![on_a.clone()]);
+        assert_eq!(prepared.forecast(), ImportForecast::default());
+        let [question] = prepared.conflicts() else { panic!("one question: {:?}", prepared.conflicts()) };
+        assert_eq!((question.existing_id, &question.differs), (id, &vec![Setting::Counter, Setting::Note]));
+        assert_eq!((question.existing.counter, question.incoming.counter), (Some(5), Some(40)));
+
+        // Keep the vault's: nothing changes.
+        let (kept, report) = prepared.apply(&phone_b, &[KeepExisting], NOW).unwrap();
+        assert_eq!((&kept, report), (&phone_b, skipped(1)));
+        // Use the file's: B's entry takes the counter and the note, and is
+        // otherwise itself — its star, its place, when it was added — as
+        // changed now.
+        let (edited, report) = prepared.apply(&phone_b, &[UseIncoming], NOW).unwrap();
         assert_eq!(report, MergeReport { added: 0, updated: 1, skipped: 0 });
+        assert_eq!(edited.entries, vec![Entry { counter: Some(40), note: on_a.note.clone(), updated_at: NOW, ..on_b.clone() }]);
+        // Keep both: B's entry stays as it is, and A's copy is added
+        // beside it — whole, with its own dates — under a new id.
+        let (both, report) = prepared.apply(&phone_b, &[KeepBoth], NOW).unwrap();
+        assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: 0 });
+        assert_eq!(both.entries, vec![on_b.clone(), Entry { id: the_id_after(id), ..on_a.clone() }]);
+
+        // The same backup again. After "use the file's" there is nothing
+        // left to choose; after "keep both" the vault has that version
+        // elsewhere: either way nothing is asked and nothing changes.
+        // After "keep the vault's" the question stands, and is asked
+        // again.
+        for after in [&edited, &both] {
+            assert_eq!(import_asking_nothing(after, std::slice::from_ref(&on_a), NOW), (after.clone(), skipped(1)));
+        }
+        assert_eq!(prepare_import(&kept, vec![on_a.clone()]).conflicts(), prepared.conflicts());
+        // And B's own backup, into B as "keep both" left it, is B's entry
+        // by its id — nothing to choose — and nothing more.
+        assert_eq!(import_asking_nothing(&both, &[on_b], NOW), (both.clone(), skipped(1)));
     }
 
     #[test]
-    fn merge_rule1_older_updated_at_is_skipped() {
+    fn merge_rule1_a_name_is_offered_only_where_the_file_has_one_that_is_not_the_vaults() {
         let id = Uuid::new_v4();
-        let existing = vault_of(vec![entry(id, "Example", "alice@example.com", "SECRETAAAA", 200)]);
-        let mut older = existing.entries[0].clone();
-        older.account = "alice-old@example.com".to_string();
-        older.updated_at = 100;
+        let here = entry(id, "Example", "alice", "JBSWY3DPEHPK3PXP", 100);
+        let unnamed_here = Entry { issuer: None, ..here.clone() };
+        let copy = |issuer: Option<&str>, account: &str| Entry {
+            issuer: issuer.map(str::to_string),
+            account: account.to_string(),
+            favorite: true,
+            updated_at: 900,
+            ..here.clone()
+        };
+        use Setting::{Account, Issuer};
 
-        let (merged, report) = merge_entries(&existing, &[older], NOW);
-        assert_eq!(merged, existing);
-        assert_eq!(report, MergeReport { added: 0, updated: 0, skipped: 1 });
+        // (the vault's entry, the file's copy of it, what the copy offers)
+        let cases: Vec<(&Entry, Entry, Vec<Setting>)> = vec![
+            (&here, copy(Some("Example"), "alice"), vec![]),
+            // Renamed in the file — or renamed here since the file was
+            // made: the file's name is one the vault's entry has not got.
+            (&here, copy(Some("Example Inc."), "alice"), vec![Issuer]),
+            (&here, copy(Some("Example"), "alice@example.com"), vec![Account]),
+            (&here, copy(Some("Bank"), "bob"), vec![Issuer, Account]),
+            // A file that says nothing about a name offers no name: an
+            // issuer that is absent or empty, an account name that is
+            // empty.
+            (&here, copy(None, "alice"), vec![]),
+            (&here, copy(Some(""), "alice"), vec![]),
+            (&here, copy(Some("Example"), ""), vec![]),
+            (&here, copy(None, ""), vec![]),
+            // The vault's entry has no issuer: one in the file is offered,
+            // none in the file is not.
+            (&unnamed_here, copy(Some("Example"), "alice"), vec![Issuer]),
+            (&unnamed_here, copy(None, "alice"), vec![]),
+            (&unnamed_here, copy(Some(""), "alice"), vec![]),
+        ];
+        for (in_the_vault, in_the_file, offered) in cases {
+            let what = format!("{:?} / {:?} in the file", in_the_file.issuer, in_the_file.account);
+            assert_eq!(offered_by_the_file(in_the_vault, &in_the_file), offered, "{what}");
+            let vault = vault_of(vec![in_the_vault.clone()]);
+            let prepared = prepare_import(&vault, vec![in_the_file.clone()]);
+            if offered.is_empty() {
+                assert_eq!(prepared.conflicts(), [], "{what}");
+                assert_eq!(prepared.apply(&vault, &[], NOW).unwrap(), (vault.clone(), skipped(1)), "{what}");
+                continue;
+            }
+            let asked: Vec<&Vec<Setting>> = prepared.conflicts().iter().map(|c| &c.differs).collect();
+            assert_eq!(asked, [&offered], "{what}");
+            // "Use the file's": the names the question showed, and
+            // nothing else of the file's copy — not its star, not its date.
+            let (edited, _) = prepared.apply(&vault, &[ConflictChoice::UseIncoming], NOW).unwrap();
+            let expected = Entry {
+                issuer: if offered.contains(&Issuer) { in_the_file.issuer.clone() } else { in_the_vault.issuer.clone() },
+                account: if offered.contains(&Account) { in_the_file.account.clone() } else { in_the_vault.account.clone() },
+                updated_at: NOW,
+                ..in_the_vault.clone()
+            };
+            assert_eq!(edited.entries, vec![expected], "{what}");
+            // And then the file's copy offers nothing more.
+            assert_eq!(import_asking_nothing(&edited, &[in_the_file], NOW), (edited.clone(), skipped(1)), "{what}");
+        }
+
+        // Between two entries of one account under different ids the
+        // names are never named: they are what made the two a pair.
+        let eight = twin(&here, |e| e.digits = 8);
+        assert_eq!(offered_by_the_file(&here, &eight), [Setting::Digits]);
+
+        // A copy under another name whose version the vault has elsewhere
+        // — an entry of that name, not itself in the file, with nothing to
+        // choose — is skipped, not asked about.
+        let renamed = copy(Some("Example"), "alice@example.com");
+        let elsewhere = twin(&renamed, |e| e.note = Some("kept under its new name".to_string()));
+        let vault = vault_of(vec![here.clone(), elsewhere]);
+        assert_eq!(import_asking_nothing(&vault, &[renamed], NOW), (vault.clone(), skipped(1)));
     }
 
     #[test]
-    fn merge_rule2_no_id_match_same_secret_issuer_account_is_duplicate() {
+    fn merge_rule1_another_secret_under_the_id_of_a_live_entry_is_another_entry_and_no_answer_takes_a_seed_away() {
+        // A secret is never changed once an entry exists, so no file this
+        // app writes holds an entry's id with another secret. A file from
+        // elsewhere may. Its entry is then not the vault's entry: it never
+        // replaces it, edits it or is asked about against it.
+        let id = Uuid::new_v4();
+        let here = entry(id, "Example", "alice", "JBSWY3DPEHPK3PXP", 100);
+        let vault = vault_of(vec![here.clone()]);
+        let added_one = MergeReport { added: 1, updated: 0, skipped: 0 };
+
+        // Another account altogether under that id, and the vault's own
+        // names with another secret: each is new here, and comes in under
+        // a new id. The vault's entry is as it was.
+        let another_account = entry(id, "Bank", "mallory", "KRSXG5CTMVRXEZLU", 900);
+        let same_names = Entry { secret: "KRSXG5CTMVRXEZLU".into(), digits: 8, updated_at: 900, ..here.clone() };
+        for in_the_file in [another_account.clone(), same_names] {
+            let (merged, report) = import_asking_nothing(&vault, std::slice::from_ref(&in_the_file), NOW);
+            assert_eq!(report, added_one);
+            assert_eq!(merged.entries, vec![here.clone(), Entry { id: the_id_after(id), ..in_the_file.clone() }]);
+            // The same file again: the vault has that entry now, under the
+            // id it was given, and it is not added a second time.
+            assert_eq!(import_asking_nothing(&merged, &[in_the_file], NOW), (merged.clone(), skipped(1)));
+        }
+
+        // It can be the same account as *another* entry of the vault. Then
+        // it is asked about against that one — found by account, as an
+        // entry with any other id would be — and whatever is answered,
+        // both of the vault's seeds are still there, each on its entry.
+        let bob = entry(Uuid::new_v4(), "Example", "bob", "KRSXG5CTMVRXEZLU", 100);
+        let two = vault_of(vec![here.clone(), bob.clone()]);
+        let bobs_under_alices_id = Entry { id, digits: 8, ..bob.clone() };
+        let prepared = prepare_import(&two, vec![bobs_under_alices_id.clone()]);
+        assert_eq!(prepared.conflicts().iter().map(|c| (c.existing_id, c.differs.clone())).collect::<Vec<_>>(), [(bob.id, vec![Setting::Digits])]);
+        for choice in [ConflictChoice::KeepExisting, ConflictChoice::UseIncoming, ConflictChoice::KeepBoth] {
+            let (merged, _) = prepared.apply(&two, &[choice], NOW).unwrap();
+            assert_eq!(merged.entries[0], here, "{choice:?}");
+            assert!(merged.entries[1].id == bob.id && merged.entries[1].secret == bob.secret, "{choice:?}");
+            match choice {
+                ConflictChoice::KeepExisting => assert_eq!(merged.entries, two.entries),
+                ConflictChoice::UseIncoming => assert_eq!(merged.entries[1], Entry { digits: 8, updated_at: NOW, ..bob.clone() }),
+                // Added beside bob — and not under alice's id.
+                ConflictChoice::KeepBoth => {
+                    assert_eq!(merged.entries[2], Entry { id: the_id_after(id), ..bobs_under_alices_id.clone() });
+                }
+            }
+        }
+
+        // And the vault's entry whose id the file uses for something else
+        // is not "in the file": the file's other entries of its account
+        // are measured against it, and asked about.
+        let alice_with_eight = twin(&here, |e| e.digits = 8);
+        let prepared = prepare_import(&vault, vec![another_account, alice_with_eight.clone()]);
+        assert_eq!(prepared.conflicts().iter().map(|c| c.existing_id).collect::<Vec<_>>(), [id]);
+        assert_eq!(prepared.forecast(), ImportForecast { added: 1, skipped: 0 });
+        // (With the file holding the vault's entry itself under that id,
+        // the eight-digit one is the file's other account of that name,
+        // and comes in without a question.)
+        let (_, report) = import_asking_nothing(&vault, &[here.clone(), alice_with_eight], NOW);
+        assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: 1 });
+    }
+
+    #[test]
+    fn an_entry_that_cannot_come_in_under_its_own_id_is_given_one_that_nothing_uses() {
+        // Five entries of the vault under the ids 100, 101, 104, 200 and
+        // 201; 102 was deleted here. The file uses 100, 200 and 201 for
+        // other accounts — other secrets — and also holds an entry under
+        // 103, twice, and one under 105.
+        let id = |n: u128| Uuid::from_u128(n);
+        let here = |n: u128| entry(id(n), "Example", &format!("here {n}"), "JBSWY3DPEHPK3PXP", 100);
+        let theirs = |n: u128, updated_at: i64| entry(id(n), "Elsewhere", &format!("theirs {n}"), "KRSXG5CTMVRXEZLU", updated_at);
+        let mut vault = vault_of(vec![here(100), here(101), here(104), here(200), here(201)]);
+        vault.tombstones.push(Tombstone { id: id(102), deleted_at: 50 });
+        let file = [theirs(100, 9), theirs(103, 9), theirs(103, 5), theirs(105, 9), theirs(200, 9), theirs(201, 9)];
+
+        let (merged, report) = import_asking_nothing(&vault, &file, NOW);
+        assert_eq!(report, MergeReport { added: 5, updated: 0, skipped: 1 });
+        let came_in_as: Vec<(String, u128)> = merged.entries[5..].iter().map(|e| (e.account.clone(), e.id.as_u128())).collect();
+        assert_eq!(
+            came_in_as,
+            [
+                // 100 is the vault's. Counted up from it: 101 is live, 102
+                // is deleted here, 103 is an entry of the file, 104 is
+                // live, 105 is an entry of the file — 106.
+                ("theirs 100".to_string(), 106),
+                // Not live here: under their own ids.
+                ("theirs 103".to_string(), 103),
+                ("theirs 105".to_string(), 105),
+                // 200 and 201 are the vault's. Counted on from the last
+                // one given, not from their own ids: 107 and 108.
+                ("theirs 200".to_string(), 107),
+                ("theirs 201".to_string(), 108),
+            ]
+        );
+        // Every id means one thing afterwards, and the deleted one is
+        // still deleted.
+        let ids = ids_of(&merged);
+        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), ids.len());
+        assert_eq!(merged.tombstones, vault.tombstones);
+        assert_eq!(merged.entries[..5], vault.entries[..]);
+    }
+
+    #[test]
+    fn merge_rule2_no_id_match_same_secret_issuer_account_and_settings_is_skipped_without_a_question() {
         let existing = vault_of(vec![entry(Uuid::new_v4(), "Example", "alice@example.com", "SECRETAAAA", 100)]);
-        // Different id, but same secret/issuer/account.
+        // Different id, but same secret/issuer/account — and the same
+        // settings: there is nothing to choose between.
         let incoming = entry(Uuid::new_v4(), "Example", "alice@example.com", "SECRETAAAA", 500);
 
-        let (merged, report) = merge_entries(&existing, &[incoming], NOW);
+        let (merged, report) = import_asking_nothing(&existing, &[incoming], NOW);
         assert_eq!(merged, existing, "existing entry is kept, not overwritten");
         assert_eq!(report, MergeReport { added: 0, updated: 0, skipped: 1 });
     }
@@ -3091,7 +4304,7 @@ mod tests {
         let mut existing = vault_of(vec![entry(Uuid::new_v4(), "Other", "bob@example.com", "SECRETBBBB", 50)]);
         existing.tombstones.push(Tombstone { id, deleted_at: 500 });
 
-        let (merged, report) = merge_entries(&existing, std::slice::from_ref(&from_the_backup), NOW);
+        let (merged, report) = import_asking_nothing(&existing, std::slice::from_ref(&from_the_backup), NOW);
 
         assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: 0 }, "a restored account is an added one");
         assert!(merged.tombstones.is_empty(), "the marker is gone: the entry is not deleted any more");
@@ -3114,27 +4327,73 @@ mod tests {
         existing.tombstones.push(Tombstone { id, deleted_at: 500 });
         let edited_later = entry(id, "Example", "alice@example.com", "SECRETAAAA", 20_000);
 
-        let (merged, report) = merge_entries(&existing, std::slice::from_ref(&edited_later), NOW);
+        let (merged, report) = import_asking_nothing(&existing, std::slice::from_ref(&edited_later), NOW);
         assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: 0 });
         assert_eq!(merged.entries, vec![edited_later]);
         assert!(merged.tombstones.is_empty());
     }
 
     #[test]
-    fn merge_rule3_does_not_restore_beside_a_copy_the_user_already_added_back() {
-        // Deleted, then added again by hand (a new id, the same account).
-        // The old backup's copy is that same account: a duplicate under
-        // rule 2, not a second entry.
+    fn merge_rule3_does_not_restore_beside_an_identical_copy_the_user_already_added_back() {
+        // Deleted, then added again by hand (a new id, the same account,
+        // the same settings). The old backup's copy is that same account,
+        // exactly: skipped under rule 2, not a second entry.
         let old_id = Uuid::new_v4();
         let added_back = entry(Uuid::new_v4(), "Example", "alice@example.com", "SECRETAAAA", 900);
         let mut existing = vault_of(vec![added_back]);
         existing.tombstones.push(Tombstone { id: old_id, deleted_at: 500 });
 
         let from_the_backup = entry(old_id, "Example", "alice@example.com", "SECRETAAAA", 100);
-        let (merged, report) = merge_entries(&existing, &[from_the_backup], NOW);
+        let (merged, report) = import_asking_nothing(&existing, &[from_the_backup], NOW);
 
         assert_eq!(merged, existing, "nothing changes — the marker for the old id included");
         assert_eq!(report, MergeReport { added: 0, updated: 0, skipped: 1 });
+    }
+
+    #[test]
+    fn merge_rule3_a_deleted_entry_added_back_with_other_settings_is_asked_about_like_any_other() {
+        // Deleted, then added again by hand — this time with eight digits.
+        // The old backup has it with six, under the id that was deleted.
+        let old_id = Uuid::new_v4();
+        let mut added_back = entry(Uuid::new_v4(), "Example", "alice@example.com", "SECRETAAAA", 900);
+        added_back.digits = 8;
+        let mut existing = vault_of(vec![added_back.clone()]);
+        existing.tombstones.push(Tombstone { id: old_id, deleted_at: 500 });
+        existing.tombstones.push(Tombstone { id: Uuid::new_v4(), deleted_at: 600 });
+        let from_the_backup = entry(old_id, "Example", "alice@example.com", "SECRETAAAA", 100);
+        let file = std::slice::from_ref(&from_the_backup);
+
+        let prepared = prepare_import(&existing, file.to_vec());
+        assert_eq!(prepared.conflicts().len(), 1, "one question: which of the two");
+        assert_eq!(prepared.conflicts()[0].existing_id, added_back.id);
+        assert_eq!(prepared.conflicts()[0].differs, [Setting::Digits]);
+        assert_eq!(prepared.forecast(), ImportForecast::default(), "and nothing else to do");
+
+        // Keep the vault's: nothing changes, and the entry stays deleted.
+        let (kept, report) = import_choosing(&existing, file, &[ConflictChoice::KeepExisting], NOW);
+        assert_eq!(kept, existing);
+        assert_eq!(report, MergeReport { added: 0, updated: 0, skipped: 1 });
+
+        // Use the file's: the one added back takes the backup's digits —
+        // what the question showed — and is otherwise itself. The id that
+        // was deleted stays deleted — nothing came back under it.
+        let (used, report) = import_choosing(&existing, file, &[ConflictChoice::UseIncoming], NOW);
+        assert_eq!(report, MergeReport { added: 0, updated: 1, skipped: 0 });
+        assert_eq!(used.entries, vec![Entry { digits: 6, updated_at: NOW, ..added_back.clone() }]);
+        assert_eq!(used.tombstones, existing.tombstones, "the marker of the old id is still there");
+
+        // Keep both: the one from the backup comes back under its own id —
+        // which is rule 3: its marker goes, and it changed here, now.
+        let (both, report) = import_choosing(&existing, file, &[ConflictChoice::KeepBoth], NOW);
+        assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: 0 });
+        assert_eq!(both.entries, vec![added_back.clone(), Entry { updated_at: NOW, ..from_the_backup.clone() }]);
+        assert_eq!(both.tombstones, existing.tombstones[1..], "only the marker of the entry that came back is gone");
+
+        // A copy edited somewhere else later than this import keeps its
+        // own time, as any restored entry does.
+        let edited_later = Entry { updated_at: NOW + 5, ..from_the_backup.clone() };
+        let (both, _) = import_choosing(&existing, std::slice::from_ref(&edited_later), &[ConflictChoice::KeepBoth], NOW);
+        assert_eq!(both.entries[1], edited_later);
     }
 
     #[test]
@@ -3165,7 +4424,7 @@ mod tests {
         // …and that is all that happens to them: `merge_entries` takes the
         // file's live entries and has no parameter a tombstone could come
         // in through.
-        let (merged, report) = merge_entries(&existing, &imported.entries, NOW);
+        let (merged, report) = import_asking_nothing(&existing, &imported.entries, NOW);
 
         assert_eq!(merged.entries.len(), 2);
         assert_eq!(merged.entries[0], existing.entries[0], "still there, still live, untouched");
@@ -3185,7 +4444,7 @@ mod tests {
         assert_eq!(find_duplicate(&existing.entries, "SECRETAAAA", Some("Example"), "alice@example.com"), None);
 
         let again = entry(Uuid::new_v4(), "Example", "alice@example.com", "SECRETAAAA", 600);
-        let (merged, report) = merge_entries(&existing, std::slice::from_ref(&again), NOW);
+        let (merged, report) = import_asking_nothing(&existing, std::slice::from_ref(&again), NOW);
         assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: 0 });
         assert_eq!(merged.entries, vec![again], "a new id matched no marker, so it is taken as it is");
         assert_eq!(merged.tombstones, existing.tombstones, "the old marker is a different id and stays");
@@ -3196,7 +4455,7 @@ mod tests {
         let existing = vault_of(vec![entry(Uuid::new_v4(), "Example", "alice@example.com", "SECRETAAAA", 100)]);
         let new_entry = entry(Uuid::new_v4(), "Other", "carol@example.com", "SECRETBBBB", 50);
 
-        let (merged, report) = merge_entries(&existing, std::slice::from_ref(&new_entry), NOW);
+        let (merged, report) = import_asking_nothing(&existing, std::slice::from_ref(&new_entry), NOW);
         assert_eq!(merged.entries.len(), 2);
         assert!(merged.entries.contains(&new_entry));
         assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: 0 });
@@ -3212,7 +4471,7 @@ mod tests {
         existing.carried = carried_sample();
 
         let incoming = entry(Uuid::new_v4(), "Other", "carol@example.com", "SECRETBBBB", 50);
-        let (merged, _) = merge_entries(&existing, &[incoming], NOW);
+        let (merged, _) = import_asking_nothing(&existing, &[incoming], NOW);
 
         assert_eq!(merged.vault_id, existing.vault_id);
         assert_eq!(merged.tombstones, existing.tombstones);
@@ -3220,7 +4479,1081 @@ mod tests {
         assert_eq!(merged.entries.len(), 2);
     }
 
-    // ---- find_duplicate (FR-AC-6), independent of merge_entries ---------
+    // ---- Rule 2: the import asks which one to keep (owner, 2026-12-12) -----
+    //
+    // Until then an incoming entry with the secret, issuer and account of a
+    // live one was a duplicate and was dropped — and "a live one" included
+    // the entries the same import had just added. A backup of a vault in
+    // which the user had kept two accounts side by side came back with one
+    // of each pair missing.
+    //
+    // One comparison decides everything here (`offered_by_the_file`): what
+    // the file's entry has that the vault's has not. Nothing — skipped. A
+    // vault entry the file has everything of — the file's own, nobody's
+    // candidate. Something — asked; and "use the file's" takes exactly that
+    // something.
+
+    /// The same account as `of` — its secret, issuer and account name —
+    /// under an id of its own, with `change` made to it.
+    fn twin(of: &Entry, change: impl FnOnce(&mut Entry)) -> Entry {
+        let mut twin = of.clone();
+        twin.id = Uuid::new_v4();
+        change(&mut twin);
+        twin
+    }
+
+    fn as_hotp(entry: &mut Entry, counter: Option<u64>) {
+        entry.entry_type = EntryType::Hotp;
+        entry.period = None;
+        entry.counter = counter;
+    }
+
+    /// The six accounts of the review of 2026-12-12: three pairs the user
+    /// kept with "Keep both" — the same secret, issuer and account twice,
+    /// the second one with eight digits, as an HOTP entry, and with a note.
+    fn three_pairs() -> Vec<Entry> {
+        let first = entry(Uuid::new_v4(), "GitHub", "alice", "JBSWY3DPEHPK3PXP", 100);
+        let second = entry(Uuid::new_v4(), "Example", "bob", "KRSXG5CTMVRXEZLU", 100);
+        let third = entry(Uuid::new_v4(), "Mail", "carol", "MZXW6YTBOI", 100);
+        vec![
+            first.clone(),
+            twin(&first, |e| e.digits = 8),
+            second.clone(),
+            twin(&second, |e| as_hotp(e, Some(7))),
+            third.clone(),
+            twin(&third, |e| e.note = Some("the one for work".to_string())),
+        ]
+    }
+
+    fn ids_of(vault: &VaultContents) -> Vec<Uuid> {
+        vault.entries.iter().map(|e| e.id).collect()
+    }
+
+    #[test]
+    fn the_entries_of_one_file_are_never_duplicates_of_each_other() {
+        // The review's reproduction: six accounts, three pairs, into an
+        // empty vault. It came back "3 added, 3 skipped" — without the
+        // eight-digit twin, the HOTP twin and the note.
+        let file = three_pairs();
+        let (merged, report) = import_asking_nothing(&vault_of(Vec::new()), &file, NOW);
+        assert_eq!(report, MergeReport { added: 6, updated: 0, skipped: 0 });
+        assert_eq!(merged.entries, file, "all six, as the file has them, in its order");
+
+        // Into a vault that holds other accounts: the same.
+        let others = vault_of(vec![entry(Uuid::new_v4(), "Other", "dave", "ONSWG4TFOQ", 100)]);
+        let (merged, report) = import_asking_nothing(&others, &file, NOW);
+        assert_eq!(report, MergeReport { added: 6, updated: 0, skipped: 0 });
+        assert_eq!(merged.entries[1..], file[..]);
+
+        // Two entries of a file that are the same in every setting are not
+        // each other's duplicates either: the file has two, and two come in.
+        let one = entry(Uuid::new_v4(), "Example", "erin", "JBSWY3DPEHPK3PXP", 100);
+        let exact_twins = vec![one.clone(), twin(&one, |_| {}), twin(&one, |_| {})];
+        let (merged, report) = import_asking_nothing(&vault_of(Vec::new()), &exact_twins, NOW);
+        assert_eq!(report, MergeReport { added: 3, updated: 0, skipped: 0 });
+        assert_eq!(merged.entries, exact_twins);
+
+        // Nor is an entry the duplicate of the one the file holds under
+        // the vault entry's own id. That one is the vault's entry — here
+        // with another digit count, so it is asked about — and the file's
+        // other entry of that account is another account, which comes in
+        // whatever is answered.
+        let here = entry(Uuid::new_v4(), "Example", "frank", "KRSXG5CTMVRXEZLU", 100);
+        let its_copy = Entry { digits: 8, updated_at: 200, ..here.clone() };
+        let its_twin = twin(&here, |e| e.digits = 7);
+        let vault = vault_of(vec![here.clone()]);
+        let prepared = prepare_import(&vault, vec![its_copy, its_twin.clone()]);
+        assert_eq!(prepared.conflicts().iter().map(|c| c.existing_id).collect::<Vec<_>>(), [here.id]);
+        assert_eq!(prepared.forecast(), ImportForecast { added: 1, skipped: 0 });
+        let (merged, report) = prepared.apply(&vault, &[ConflictChoice::UseIncoming], NOW).unwrap();
+        assert_eq!(report, MergeReport { added: 1, updated: 1, skipped: 0 });
+        assert_eq!(merged.entries, vec![Entry { digits: 8, updated_at: NOW, ..here.clone() }, its_twin]);
+
+        // A consequence, written down in `FORMAT.md` §10 so that it is
+        // not found later: if that other entry of the file is what the
+        // vault's entry is now, it still comes in — it is the file's
+        // other account — and with "keep the vault's" for the first, the
+        // vault has two entries alike.
+        let its_copy = Entry { digits: 8, ..here.clone() };
+        let alike = twin(&here, |_| {});
+        let prepared = prepare_import(&vault, vec![its_copy, alike.clone()]);
+        assert_eq!(prepared.conflicts().len(), 1);
+        let (merged, report) = prepared.apply(&vault, &[ConflictChoice::KeepExisting], NOW).unwrap();
+        assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: 1 });
+        assert_eq!(merged.entries, vec![here.clone(), alike.clone()]);
+        assert!(merged.entries[0].shows_the_same_codes_as(&merged.entries[1]));
+    }
+
+    #[test]
+    fn a_backup_restored_onto_the_vault_it_was_made_from_keeps_both_of_every_pair() {
+        let file = three_pairs();
+        let firsts = || vec![file[0].clone(), file[2].clone(), file[4].clone()];
+        let twins = || vec![file[1].clone(), file[3].clone(), file[5].clone()];
+
+        // The vault still has all six: each is found by its id, nothing is
+        // asked and nothing changes.
+        let all = vault_of(file.clone());
+        let (merged, report) = import_asking_nothing(&all, &file, NOW);
+        assert_eq!(merged, all);
+        assert_eq!(report, MergeReport { added: 0, updated: 0, skipped: 6 });
+
+        // The vault has the first of each pair and never had the twins.
+        // Each twin has the secret, issuer and account of an entry here —
+        // but that entry is in the file too, under its own id: the twin is
+        // the file's *other* account of that name, not a second copy of
+        // this one. All three come in, and nothing is asked. (Measured
+        // against the vault's entry, each would have been a question — and
+        // before 2026-12-12, dropped.)
+        let without_the_twins = vault_of(firsts());
+        let (merged, report) = import_asking_nothing(&without_the_twins, &file, NOW);
+        assert_eq!(report, MergeReport { added: 3, updated: 0, skipped: 3 });
+        assert_eq!(merged.entries, [firsts(), twins()].concat());
+
+        // The twins were deleted here after the backup was made: they come
+        // back (rule 3), as changed now.
+        let mut twins_deleted = vault_of(firsts());
+        twins_deleted.tombstones = twins().iter().map(|e| Tombstone { id: e.id, deleted_at: 500 }).collect();
+        let (merged, report) = import_asking_nothing(&twins_deleted, &file, NOW);
+        assert_eq!(report, MergeReport { added: 3, updated: 0, skipped: 3 });
+        assert!(merged.tombstones.is_empty());
+        let restored: Vec<Entry> = twins().into_iter().map(|e| Entry { updated_at: NOW, ..e }).collect();
+        assert_eq!(merged.entries, [firsts(), restored].concat());
+
+        // The vault's own copies were edited after the backup: they stay as
+        // edited (rule 1), and the twins still come in.
+        let mut edited = vault_of(firsts());
+        for entry in &mut edited.entries {
+            entry.note = Some("edited since".to_string());
+            entry.updated_at = 900;
+        }
+        let (merged, report) = import_asking_nothing(&edited, &file, NOW);
+        assert_eq!(report, MergeReport { added: 3, updated: 0, skipped: 3 });
+        assert_eq!(merged.entries, [edited.entries.clone(), twins()].concat());
+
+        // The contrast, so that the exception is seen to be what decided
+        // it: a file holding the twins *without* the vault's own entries.
+        // Now each is measured against the vault's entry of that account,
+        // offers something it has not got, and is asked about.
+        let prepared = prepare_import(&without_the_twins, twins());
+        assert_eq!(
+            prepared.conflicts().iter().map(|c| c.existing_id).collect::<Vec<_>>(),
+            firsts().iter().map(|e| e.id).collect::<Vec<_>>()
+        );
+        assert_eq!(prepared.forecast(), ImportForecast::default());
+    }
+
+    #[test]
+    fn an_entry_that_offers_nothing_the_vaults_has_not_got_is_skipped_without_a_question() {
+        // (what is different about the file's entry, the vault's entry, the
+        // change that makes the file's) — none of it something the vault's
+        // entry lacks.
+        let totp = entry(Uuid::new_v4(), "Example", "alice", "JBSWY3DPEHPK3PXP", 100);
+        let totp_without_a_period = Entry { period: None, ..totp.clone() };
+        let hotp = |counter: Option<u64>| {
+            let mut e = entry(Uuid::new_v4(), "Example", "bob", "KRSXG5CTMVRXEZLU", 100);
+            as_hotp(&mut e, counter);
+            e
+        };
+        let noted = |note: Option<&str>| Entry { note: note.map(str::to_string), ..totp.clone() };
+
+        type Change = Box<dyn Fn(&mut Entry)>;
+        let cases: Vec<(&str, Entry, Change)> = vec![
+            ("nothing at all", totp.clone(), Box::new(|_| {})),
+            ("no period, where the vault says 30", totp.clone(), Box::new(|e| e.period = None)),
+            ("a period of 30, where the vault gives none", totp_without_a_period.clone(), Box::new(|e| e.period = Some(30))),
+            ("no period on either", totp_without_a_period, Box::new(|_| {})),
+            ("no counter, where the vault says 0", hotp(Some(0)), Box::new(|e| e.counter = None)),
+            ("a counter of 0, where the vault gives none", hotp(None), Box::new(|e| e.counter = Some(0))),
+            ("the same counter", hotp(Some(41)), Box::new(|_| {})),
+            // A counter that is behind: the vault's has moved on since the
+            // file was made. The file has nothing to offer there — least of
+            // all a counter to go back to.
+            ("a counter behind the vault's", hotp(Some(41)), Box::new(|e| e.counter = Some(3))),
+            ("a counter one behind", hotp(Some(41)), Box::new(|e| e.counter = Some(40))),
+            ("no counter, where the vault's is at 41", hotp(Some(41)), Box::new(|e| e.counter = None)),
+            ("no note, where the vault has an empty one", noted(Some("")), Box::new(|e| e.note = None)),
+            ("an empty note, where the vault has none", noted(None), Box::new(|e| e.note = Some(String::new()))),
+            ("the same note", noted(Some("the same")), Box::new(|_| {})),
+            // A file that says nothing about the note — most formats carry
+            // none — does not differ in the note.
+            ("no note, where the vault has one", noted(Some("mine")), Box::new(|e| e.note = None)),
+            ("an empty note, where the vault has one", noted(Some("mine")), Box::new(|e| e.note = Some(String::new()))),
+            // Not settings at all: how the account is organised, when it
+            // was made and changed, and what a later version stored on it.
+            ("favorite", totp.clone(), Box::new(|e| e.favorite = true)),
+            ("sort", totp.clone(), Box::new(|e| e.sort = 99)),
+            ("created_at", totp.clone(), Box::new(|e| e.created_at = 7)),
+            ("updated_at", totp.clone(), Box::new(|e| e.updated_at = 9_999)),
+            ("unknown fields", totp.clone(), Box::new(|e| { e.ext.insert("later".to_string(), serde_json::json!(1)); })),
+            // A counter means nothing on a TOTP entry, a period nothing on
+            // an HOTP one: neither is read, so neither is a difference.
+            ("a counter on a TOTP entry", totp.clone(), Box::new(|e| e.counter = Some(9))),
+            ("a period on an HOTP entry", hotp(Some(3)), Box::new(|e| e.period = Some(60))),
+        ];
+
+        for (what, in_the_vault, change) in cases {
+            let in_the_file = twin(&in_the_vault, change);
+            assert_eq!(offered_by_the_file(&in_the_vault, &in_the_file), [], "{what}");
+
+            let existing = vault_of(vec![in_the_vault]);
+            let (merged, report) = import_asking_nothing(&existing, &[in_the_file], NOW);
+            assert_eq!(merged, existing, "{what}: the vault is as it was");
+            assert_eq!(report, MergeReport { added: 0, updated: 0, skipped: 1 }, "{what}");
+        }
+    }
+
+    #[test]
+    fn an_entry_that_offers_something_the_vaults_has_not_got_is_asked_about_and_what_it_is_is_named() {
+        let totp = entry(Uuid::new_v4(), "Example", "alice", "JBSWY3DPEHPK3PXP", 100);
+        let hotp = {
+            let mut e = entry(Uuid::new_v4(), "Example", "bob", "KRSXG5CTMVRXEZLU", 100);
+            as_hotp(&mut e, Some(5));
+            e
+        };
+        let noted = Entry { note: Some("mine".to_string()), ..totp.clone() };
+
+        type Change = Box<dyn Fn(&mut Entry)>;
+        let cases: Vec<(&str, Entry, Change, Vec<Setting>)> = vec![
+            ("digits", totp.clone(), Box::new(|e| e.digits = 8), vec![Setting::Digits]),
+            ("algorithm", totp.clone(), Box::new(|e| e.algorithm = Algorithm::Sha512), vec![Setting::Algorithm]),
+            ("period", totp.clone(), Box::new(|e| e.period = Some(60)), vec![Setting::Period]),
+            (
+                "a period of 60 against none, which is 30",
+                Entry { period: None, ..totp.clone() },
+                Box::new(|e| e.period = Some(60)),
+                vec![Setting::Period],
+            ),
+            // A counter that is ahead — and only that.
+            ("a counter one ahead", hotp.clone(), Box::new(|e| e.counter = Some(6)), vec![Setting::Counter]),
+            (
+                "a counter, where the vault gives none and is at 0",
+                Entry { counter: None, ..hotp.clone() },
+                Box::new(|e| e.counter = Some(1)),
+                vec![Setting::Counter],
+            ),
+            // A note of its own — and only that.
+            ("a note, where the vault has none", totp.clone(), Box::new(|e| e.note = Some("theirs".to_string())), vec![Setting::Note]),
+            (
+                "a note, where the vault has an empty one",
+                Entry { note: Some(String::new()), ..totp.clone() },
+                Box::new(|e| e.note = Some("theirs".to_string())),
+                vec![Setting::Note],
+            ),
+            ("another note", noted.clone(), Box::new(|e| e.note = Some("theirs".to_string())), vec![Setting::Note]),
+            // Another type: one has a period and no counter, the other a
+            // counter and no period. All three are named.
+            (
+                "HOTP where the vault has TOTP",
+                totp.clone(),
+                Box::new(|e| as_hotp(e, Some(0))),
+                vec![Setting::Type, Setting::Period, Setting::Counter],
+            ),
+            (
+                "TOTP where the vault has HOTP",
+                hotp.clone(),
+                Box::new(|e| { e.entry_type = EntryType::Totp; e.counter = None; e.period = Some(30); }),
+                vec![Setting::Type, Setting::Period, Setting::Counter],
+            ),
+            // What is offered is named, and what is not is not: other
+            // digits with no note; other digits with a counter behind.
+            (
+                "other digits and algorithm, and no note where the vault has one",
+                noted.clone(),
+                Box::new(|e| { e.digits = 7; e.algorithm = Algorithm::Sha256; e.note = None; }),
+                vec![Setting::Algorithm, Setting::Digits],
+            ),
+            (
+                "other digits, and a counter behind",
+                hotp.clone(),
+                Box::new(|e| { e.digits = 8; e.counter = Some(2); }),
+                vec![Setting::Digits],
+            ),
+            (
+                "everything",
+                noted.clone(),
+                Box::new(|e| { as_hotp(e, Some(1)); e.digits = 8; e.algorithm = Algorithm::Sha256; e.note = Some("x".to_string()); }),
+                vec![Setting::Type, Setting::Algorithm, Setting::Digits, Setting::Period, Setting::Counter, Setting::Note],
+            ),
+        ];
+
+        for (what, in_the_vault, change, differs) in cases {
+            let in_the_file = twin(&in_the_vault, change);
+            assert_eq!(offered_by_the_file(&in_the_vault, &in_the_file), differs, "{what}");
+
+            let existing = vault_of(vec![in_the_vault.clone()]);
+            let prepared = prepare_import(&existing, vec![in_the_file.clone()]);
+
+            // One question, about that pair, saying what each side is and
+            // what the file offers — and nothing else to do.
+            let [conflict] = prepared.conflicts() else { panic!("{what}: one question, not {:?}", prepared.conflicts()) };
+            assert_eq!(conflict.existing_id, in_the_vault.id, "{what}");
+            assert_eq!(conflict.existing, in_the_vault.code_settings(), "{what}");
+            assert_eq!(conflict.incoming, in_the_file.code_settings(), "{what}");
+            assert_eq!(conflict.differs, differs, "{what}");
+            assert_eq!(prepared.incoming_of(conflict), &in_the_file, "{what}");
+            // The names shown for the pair can be read from either side.
+            assert_eq!(
+                (&prepared.incoming_of(conflict).issuer, &prepared.incoming_of(conflict).account),
+                (&in_the_vault.issuer, &in_the_vault.account)
+            );
+            assert_eq!(prepared.forecast(), ImportForecast::default(), "{what}");
+
+            // It cannot be carried out without an answer.
+            assert_eq!(
+                prepared.apply(&existing, &[], NOW),
+                Err(ImportError::WrongChoiceCount { expected: 1, got: 0 }),
+                "{what}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_a_file_offers_is_asked_one_way_only() {
+        // The question is what the *file* has that the *vault* lacks. The
+        // same two entries the other way round are another question, with
+        // another answer.
+        let behind = {
+            let mut e = entry(Uuid::new_v4(), "Example", "bob", "KRSXG5CTMVRXEZLU", 100);
+            as_hotp(&mut e, Some(5));
+            e
+        };
+        let ahead = twin(&behind, |e| {
+            e.counter = Some(40);
+            e.note = Some("noted".to_string());
+        });
+
+        // In the vault: at 40, with a note. In the file: at 5, without.
+        // The vault's entry has everything the file's has.
+        assert_eq!(offered_by_the_file(&ahead, &behind), []);
+        // In the vault: at 5, without a note. In the file: at 40, with one.
+        assert_eq!(offered_by_the_file(&behind, &ahead), [Setting::Counter, Setting::Note]);
+
+        let (merged, report) = import_asking_nothing(&vault_of(vec![ahead.clone()]), std::slice::from_ref(&behind), NOW);
+        assert_eq!((merged.entries, report.skipped), (vec![ahead.clone()], 1));
+        assert_eq!(prepare_import(&vault_of(vec![behind]), vec![ahead]).conflicts().len(), 1);
+    }
+
+    #[test]
+    fn code_settings_are_an_entry_as_the_app_reads_it() {
+        let totp = entry(Uuid::new_v4(), "Example", "alice", "JBSWY3DPEHPK3PXP", 100);
+        let read = |e: &Entry| (e.code_settings().period, e.code_settings().counter);
+
+        assert_eq!(read(&totp), (Some(30), None));
+        assert_eq!(read(&Entry { period: None, ..totp.clone() }), (Some(DEFAULT_PERIOD_SECS), None));
+        assert_eq!(read(&Entry { period: Some(45), counter: Some(9), ..totp.clone() }), (Some(45), None));
+
+        let mut hotp = totp.clone();
+        as_hotp(&mut hotp, None);
+        assert_eq!(read(&hotp), (None, Some(0)));
+        assert_eq!(read(&Entry { period: Some(60), counter: Some(12), ..hotp.clone() }), (None, Some(12)));
+
+        let settings = Entry { algorithm: Algorithm::Sha256, digits: 8, ..totp }.code_settings();
+        assert_eq!((settings.entry_type, settings.algorithm, settings.digits), (EntryType::Totp, Algorithm::Sha256, 8));
+        assert_eq!(DEFAULT_PERIOD_SECS, 30);
+    }
+
+    /// A vault with the account an import will ask about in the middle of
+    /// it — a favourite, placed, noted, carrying a field from a later
+    /// version — and everything else a vault holds beside its entries; and
+    /// the file's entry of that account, different in every setting and in
+    /// everything that is not one.
+    fn a_vault_and_the_files_entry_of_one_of_its_accounts() -> (VaultContents, Entry) {
+        let mut asked_about = entry(Uuid::new_v4(), "Example", "alice", "JBSWY3DPEHPK3PXP", 400);
+        asked_about.favorite = true;
+        asked_about.sort = 5;
+        asked_about.note = Some("mine".to_string());
+        asked_about.ext.insert("later".to_string(), serde_json::json!({ "kept": true }));
+        let mut vault = vault_of(vec![
+            entry(Uuid::new_v4(), "Before", "bob", "KRSXG5CTMVRXEZLU", 100),
+            asked_about.clone(),
+            entry(Uuid::new_v4(), "After", "carol", "MZXW6YTBOI", 100),
+        ]);
+        vault.tombstones.push(Tombstone { id: Uuid::new_v4(), deleted_at: 500 });
+        vault.carried = carried_sample();
+
+        let in_the_file = twin(&asked_about, |e| {
+            e.digits = 8;
+            e.algorithm = Algorithm::Sha256;
+            e.period = Some(60);
+            e.note = Some("theirs".to_string());
+            e.favorite = false;
+            e.sort = 0;
+            e.created_at = 7;
+            e.updated_at = 50;
+            e.ext.clear();
+            e.ext.insert("theirs".to_string(), serde_json::json!(2));
+        });
+        (vault, in_the_file)
+    }
+
+    #[test]
+    fn keeping_the_vaults_entry_skips_the_files_and_changes_nothing() {
+        let (vault, in_the_file) = a_vault_and_the_files_entry_of_one_of_its_accounts();
+        let (merged, report) = import_choosing(&vault, &[in_the_file], &[ConflictChoice::KeepExisting], NOW);
+        assert_eq!(merged, vault, "not an entry, not a marker, not a carried field");
+        assert_eq!(report, MergeReport { added: 0, updated: 0, skipped: 1 });
+    }
+
+    #[test]
+    fn using_the_files_entry_edits_the_vaults_entry_in_exactly_what_was_shown_as_differing() {
+        let (vault, in_the_file) = a_vault_and_the_files_entry_of_one_of_its_accounts();
+        let asked_about = vault.entries[1].clone();
+        let prepared = prepare_import(&vault, vec![in_the_file.clone()]);
+        assert_eq!(
+            prepared.conflicts()[0].differs,
+            [Setting::Algorithm, Setting::Digits, Setting::Period, Setting::Note]
+        );
+
+        let (merged, report) = prepared.apply(&vault, &[ConflictChoice::UseIncoming], NOW).unwrap();
+        assert_eq!(report, MergeReport { added: 0, updated: 1, skipped: 0 });
+
+        // The vault's own entry, with the four things the question showed
+        // taken from the file — and changed now. Everything else of it is
+        // as it was: its id, that it is a favourite, where it stands in the
+        // list, when it was made, and what a later version stored on it.
+        // Nothing else of the file's entry came along: not its id, its
+        // dates, its place, or its unknown fields.
+        assert_eq!(
+            merged.entries[1],
+            Entry {
+                algorithm: Algorithm::Sha256,
+                digits: 8,
+                period: Some(60),
+                note: Some("theirs".to_string()),
+                updated_at: NOW,
+                ..asked_about.clone()
+            }
+        );
+        assert!(merged.entries[1].favorite && merged.entries[1].sort == 5 && merged.entries[1].created_at == 1_000);
+        assert_eq!(merged.entries[1].ext, asked_about.ext);
+
+        // No id has gone and none has come: the same ids, in the same
+        // places. The file entry's own id is not in the vault.
+        assert_eq!(ids_of(&merged), ids_of(&vault));
+        assert!(!ids_of(&merged).contains(&in_the_file.id));
+        // Nothing else changed, and no marker was made: this is not a
+        // delete.
+        assert_eq!((&merged.entries[0], &merged.entries[2]), (&vault.entries[0], &vault.entries[2]));
+        assert_eq!(merged.tombstones, vault.tombstones);
+        assert_eq!((merged.vault_id, &merged.carried), (vault.vault_id, &vault.carried));
+
+        // After it, the file has nothing more to offer that entry: the same
+        // file again is skipped without a question.
+        assert_eq!(offered_by_the_file(&merged.entries[1], &in_the_file), []);
+        let (again, report) = import_asking_nothing(&merged, std::slice::from_ref(&in_the_file), NOW + 1);
+        assert_eq!((again, report), (merged.clone(), MergeReport { added: 0, updated: 0, skipped: 1 }));
+
+        // The time is the import's even when the file's entry claims a
+        // later one.
+        let dated_later = Entry { updated_at: NOW + 1_000, ..in_the_file };
+        let (merged, _) = import_choosing(&vault, &[dated_later], &[ConflictChoice::UseIncoming], NOW);
+        assert_eq!(merged.entries[1].updated_at, NOW);
+    }
+
+    #[test]
+    fn using_the_files_entry_takes_nothing_that_was_not_shown_as_differing() {
+        use ConflictChoice::UseIncoming;
+        // (what, the vault's entry, the change that makes the file's, what
+        // is shown as differing, and what the vault's entry is afterwards
+        // — apart from `updated_at`, which is the time of the import)
+        let noted = Entry {
+            note: Some("mine".to_string()),
+            favorite: true,
+            sort: 3,
+            ..entry(Uuid::new_v4(), "Example", "alice", "JBSWY3DPEHPK3PXP", 400)
+        };
+        let counting = {
+            let mut e = noted.clone();
+            e.id = Uuid::new_v4();
+            as_hotp(&mut e, Some(40));
+            e
+        };
+        type Change = Box<dyn Fn(&mut Entry)>;
+        let cases: Vec<(&str, Entry, Change, Vec<Setting>, Change)> = vec![
+            (
+                "the file has no note: the vault's note stays",
+                noted.clone(),
+                Box::new(|e| { e.digits = 8; e.note = None; }),
+                vec![Setting::Digits],
+                Box::new(|e| e.digits = 8),
+            ),
+            (
+                "the file has an empty note: the vault's note stays",
+                noted.clone(),
+                Box::new(|e| { e.digits = 8; e.note = Some(String::new()); }),
+                vec![Setting::Digits],
+                Box::new(|e| e.digits = 8),
+            ),
+            (
+                "the file has a note of its own: it is taken",
+                noted.clone(),
+                Box::new(|e| e.note = Some("theirs".to_string())),
+                vec![Setting::Note],
+                Box::new(|e| e.note = Some("theirs".to_string())),
+            ),
+            (
+                "the file's counter is behind: the vault's counter stays",
+                counting.clone(),
+                Box::new(|e| { e.digits = 8; e.counter = Some(5); }),
+                vec![Setting::Digits],
+                Box::new(|e| e.digits = 8),
+            ),
+            (
+                "the file has no counter at all: the vault's counter stays",
+                counting.clone(),
+                Box::new(|e| { e.algorithm = Algorithm::Sha512; e.counter = None; }),
+                vec![Setting::Algorithm],
+                Box::new(|e| e.algorithm = Algorithm::Sha512),
+            ),
+            (
+                "the file's counter is ahead: it is taken",
+                counting.clone(),
+                Box::new(|e| e.counter = Some(41)),
+                vec![Setting::Counter],
+                Box::new(|e| e.counter = Some(41)),
+            ),
+            (
+                // Not only its value: the way it is written. A period of 30
+                // written out, against none, is no difference — and using
+                // the file's for the digits does not write one in.
+                "the same period, written differently: left as the vault writes it",
+                Entry { period: None, ..noted.clone() },
+                Box::new(|e| { e.digits = 7; e.period = Some(30); }),
+                vec![Setting::Digits],
+                Box::new(|e| e.digits = 7),
+            ),
+            (
+                "a period on the file's HOTP entry, which means nothing: not taken",
+                counting.clone(),
+                Box::new(|e| { e.digits = 7; e.period = Some(60); }),
+                vec![Setting::Digits],
+                Box::new(|e| e.digits = 7),
+            ),
+            (
+                "another type: the type, and with it the period and the counter",
+                noted.clone(),
+                Box::new(|e| as_hotp(e, Some(9))),
+                vec![Setting::Type, Setting::Period, Setting::Counter],
+                Box::new(|e| as_hotp(e, Some(9))),
+            ),
+            (
+                // From HOTP to TOTP there is no counter to keep ahead: the
+                // entry stops counting.
+                "TOTP where the vault has HOTP: its counter goes with its type",
+                counting.clone(),
+                Box::new(|e| { e.entry_type = EntryType::Totp; e.counter = None; e.period = Some(30); }),
+                vec![Setting::Type, Setting::Period, Setting::Counter],
+                Box::new(|e| { e.entry_type = EntryType::Totp; e.counter = None; e.period = Some(30); }),
+            ),
+        ];
+
+        for (what, in_the_vault, change, differs, expected) in cases {
+            let in_the_file = twin(&in_the_vault, |e| {
+                change(e);
+                // Whatever else the file's entry is — it is not asked for.
+                e.favorite = false;
+                e.sort = 77;
+                e.created_at = 1;
+                e.updated_at = 2;
+                e.ext.insert("theirs".to_string(), serde_json::json!("not taken"));
+            });
+            let vault = vault_of(vec![in_the_vault.clone()]);
+            let prepared = prepare_import(&vault, vec![in_the_file.clone()]);
+            assert_eq!(prepared.conflicts()[0].differs, differs, "{what}");
+
+            let (merged, report) = prepared.apply(&vault, &[UseIncoming], NOW).unwrap();
+            assert_eq!(report, MergeReport { added: 0, updated: 1, skipped: 0 }, "{what}");
+            let mut afterwards = in_the_vault.clone();
+            expected(&mut afterwards);
+            afterwards.updated_at = NOW;
+            assert_eq!(merged.entries, vec![afterwards], "{what}");
+            // And there is nothing left to choose.
+            assert_eq!(offered_by_the_file(&merged.entries[0], &in_the_file), [], "{what}");
+        }
+    }
+
+    #[test]
+    fn keeping_both_adds_the_files_entry_as_it_is_beside_the_vaults() {
+        let (vault, in_the_file) = a_vault_and_the_files_entry_of_one_of_its_accounts();
+        let (merged, report) =
+            import_choosing(&vault, std::slice::from_ref(&in_the_file), &[ConflictChoice::KeepBoth], NOW);
+        assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: 0 });
+
+        // The vault's entries exactly as they were, and after them the
+        // file's exactly as the file has it — its own id, its own times,
+        // whole.
+        assert_eq!(merged.entries[..3], vault.entries[..]);
+        assert_eq!(merged.entries[3..], [in_the_file]);
+        assert_eq!(merged.tombstones, vault.tombstones);
+        assert_eq!((merged.vault_id, &merged.carried), (vault.vault_id, &vault.carried));
+    }
+
+    #[test]
+    fn several_entries_of_a_file_can_be_asked_about_against_one_vault_entry() {
+        // The vault has the account with six digits; the file has it twice,
+        // with seven and with eight. Each is its own question about the
+        // same vault entry, answered on its own, in the file's order.
+        use ConflictChoice::{KeepBoth, KeepExisting, UseIncoming};
+        let here = Entry { favorite: true, ..entry(Uuid::new_v4(), "Example", "alice", "JBSWY3DPEHPK3PXP", 400) };
+        let seven = twin(&here, |e| { e.digits = 7; e.favorite = false; });
+        let eight = twin(&here, |e| { e.digits = 8; e.favorite = false; });
+        let vault = vault_of(vec![here.clone()]);
+        let file = [seven.clone(), eight.clone()];
+
+        let prepared = prepare_import(&vault, file.to_vec());
+        assert_eq!(prepared.conflicts().iter().map(|c| c.existing_id).collect::<Vec<_>>(), [here.id, here.id]);
+        assert_eq!(prepared.conflicts().iter().map(|c| c.incoming.digits).collect::<Vec<_>>(), [7, 8]);
+        // Both are measured against the vault's entry as it was — not the
+        // second against what the first one's answer made of it.
+        assert!(prepared.conflicts().iter().all(|c| c.existing.digits == 6 && c.differs == [Setting::Digits]));
+
+        // The vault's entry, with the file's digits.
+        let edited = |digits: u32| Entry { digits, updated_at: NOW, ..here.clone() };
+        let counts = |added, updated, skipped| MergeReport { added, updated, skipped };
+
+        let outcomes: Vec<([ConflictChoice; 2], Vec<Entry>, MergeReport)> = vec![
+            ([KeepExisting, KeepExisting], vec![here.clone()], counts(0, 0, 2)),
+            ([KeepExisting, UseIncoming], vec![edited(8)], counts(0, 1, 1)),
+            ([KeepExisting, KeepBoth], vec![here.clone(), eight.clone()], counts(1, 0, 1)),
+            ([UseIncoming, KeepExisting], vec![edited(7)], counts(0, 1, 1)),
+            // "Use the file's" twice: the file has two, and both were asked
+            // for. The first edits the vault's entry; the second does not
+            // undo that — it comes in beside it, whole.
+            ([UseIncoming, UseIncoming], vec![edited(7), eight.clone()], counts(1, 1, 0)),
+            ([UseIncoming, KeepBoth], vec![edited(7), eight.clone()], counts(1, 1, 0)),
+            ([KeepBoth, KeepExisting], vec![here.clone(), seven.clone()], counts(1, 0, 1)),
+            ([KeepBoth, UseIncoming], vec![edited(8), seven.clone()], counts(1, 1, 0)),
+            ([KeepBoth, KeepBoth], vec![here.clone(), seven.clone(), eight.clone()], counts(2, 0, 0)),
+        ];
+        assert_eq!(outcomes.len(), 9, "every pair of answers");
+
+        for (choices, entries, report) in outcomes {
+            let (merged, reported) = prepared.apply(&vault, &choices, NOW).unwrap();
+            assert_eq!(merged.entries, entries, "{choices:?}");
+            assert_eq!(reported, report, "{choices:?}");
+            // Whatever is chosen: the vault entry's id is still live and
+            // still a favourite, every id is there once, and every entry of
+            // the file that was asked for is in the vault.
+            let ids = ids_of(&merged);
+            assert!(ids.contains(&here.id) && merged.entries[0].favorite, "{choices:?}");
+            assert_eq!(ids.iter().collect::<HashSet<_>>().len(), ids.len(), "{choices:?}");
+            for (choice, asked_for) in choices.iter().zip(&file) {
+                let came_in = merged.entries.iter().any(|e| e.digits == asked_for.digits);
+                assert_eq!(came_in, *choice != KeepExisting, "{choices:?}: the entry with {} digits", asked_for.digits);
+            }
+        }
+    }
+
+    #[test]
+    fn a_vault_entry_whose_version_the_file_itself_holds_is_nobodys_candidate() {
+        use ConflictChoice::UseIncoming;
+        // The vault has the account with six digits. The file — from
+        // another app, or another vault: none of the vault's ids is in it —
+        // has it twice, kept side by side: with six digits, exactly as the
+        // vault has it, and with eight.
+        let here = entry(Uuid::new_v4(), "Example", "alice", "JBSWY3DPEHPK3PXP", 400);
+        let same = twin(&here, |_| {});
+        let eight = twin(&here, |e| e.digits = 8);
+        let vault = vault_of(vec![here.clone()]);
+        let counts = |added, updated, skipped| MergeReport { added, updated, skipped };
+
+        // In either order — the entry that makes the vault's "also the
+        // file's" may come after the other one — nothing is asked. The
+        // six-digit entry is the vault's own; the eight-digit one is the
+        // file's other account of that name, and comes in. (Asked about
+        // against the vault's entry, "use the file's" would have left the
+        // vault with one of the file's two — without the one both had.)
+        for file in [vec![same.clone(), eight.clone()], vec![eight.clone(), same.clone()]] {
+            let (merged, report) = import_asking_nothing(&vault, &file, NOW);
+            assert_eq!(merged.entries, vec![here.clone(), eight.clone()]);
+            assert_eq!(report, counts(1, 0, 1));
+        }
+
+        // "Holds its version" is the same one-way question as everywhere:
+        // an entry of the file that has nothing the vault's has not got. A
+        // file's entry that is behind in its counter and has no note still
+        // holds a vault entry that has moved on and been annotated.
+        let counting = {
+            let mut e = entry(Uuid::new_v4(), "Example", "bob", "KRSXG5CTMVRXEZLU", 400);
+            as_hotp(&mut e, Some(40));
+            e.note = Some("mine".to_string());
+            e
+        };
+        let as_exported_long_ago = twin(&counting, |e| { e.counter = Some(2); e.note = None; });
+        let its_other = twin(&counting, |e| { e.digits = 8; e.counter = Some(2); e.note = None; });
+        let (merged, report) =
+            import_asking_nothing(&vault_of(vec![counting.clone()]), &[as_exported_long_ago, its_other.clone()], NOW);
+        assert_eq!(merged.entries, vec![counting.clone(), its_other]);
+        assert_eq!(report, counts(1, 0, 1));
+
+        // Where the file does not hold the vault's version, there is
+        // something to choose, and it is asked.
+        let prepared = prepare_import(&vault, vec![eight.clone()]);
+        assert_eq!(prepared.conflicts().len(), 1);
+        let (edited, report) = prepared.apply(&vault, &[UseIncoming], NOW).unwrap();
+        assert_eq!(edited.entries, vec![Entry { digits: 8, updated_at: NOW, ..here.clone() }]);
+        assert_eq!(report, counts(0, 1, 0));
+
+        // An entry of the file with six digits and a note of its own does
+        // not hold the vault's version — it has something the vault's has
+        // not — so both of the file's entries are asked about, against the
+        // vault's.
+        let noted = twin(&here, |e| e.note = Some("another version".to_string()));
+        let prepared = prepare_import(&vault, vec![noted.clone(), eight.clone()]);
+        assert_eq!(prepared.conflicts().iter().map(|c| c.existing_id).collect::<Vec<_>>(), [here.id, here.id]);
+        let (both, report) = prepared.apply(&vault, &[UseIncoming, UseIncoming], NOW).unwrap();
+        assert_eq!(
+            both.entries,
+            vec![Entry { note: Some("another version".to_string()), updated_at: NOW, ..here.clone() }, eight.clone()]
+        );
+        assert_eq!(report, counts(1, 1, 0));
+
+        // With the vault holding the account twice — six digits, and seven
+        // — and the file holding six and eight: the six-digit entry is
+        // held by the file and is nobody's candidate; the seven-digit one
+        // is not, and it is what the eight-digit entry is asked about.
+        let seven = twin(&here, |e| e.digits = 7);
+        let two = vault_of(vec![here.clone(), seven.clone()]);
+        let prepared = prepare_import(&two, vec![same.clone(), eight.clone()]);
+        assert_eq!(prepared.forecast(), ImportForecast { added: 0, skipped: 1 });
+        assert_eq!(prepared.conflicts().iter().map(|c| (c.existing_id, c.existing.digits)).collect::<Vec<_>>(), [(seven.id, 7)]);
+
+        // An entry the file holds under one of the vault's own ids counts
+        // as an entry of the file here too: the vault has the account twice
+        // with six digits, the file has one of those two by its id and an
+        // eight-digit one. The other six-digit entry is held; nothing is
+        // asked.
+        let again = twin(&here, |_| {});
+        let twice = vault_of(vec![here.clone(), again.clone()]);
+        let (merged, report) = import_asking_nothing(&twice, &[here.clone(), eight.clone()], NOW);
+        assert_eq!(merged.entries, vec![here, again, eight]);
+        assert_eq!(report, counts(1, 0, 1));
+    }
+
+    #[test]
+    fn an_entry_is_measured_against_what_the_vault_had_of_its_account_before_the_import() {
+        // The vault has one account three times — kept side by side — with
+        // seven digits, with eight, and with six and a note.
+        let seven = Entry { digits: 7, ..entry(Uuid::new_v4(), "Example", "alice", "JBSWY3DPEHPK3PXP", 100) };
+        let eight = twin(&seven, |e| e.digits = 8);
+        let six_noted = twin(&seven, |e| { e.digits = 6; e.note = Some("noted".to_string()); });
+        let vault = vault_of(vec![seven.clone(), eight.clone(), six_noted.clone()]);
+        let skipped_one = (vault.clone(), MergeReport { added: 0, updated: 0, skipped: 1 });
+
+        // One that any of the three has everything of — not only the first
+        // — is skipped without a question.
+        for same_as in [&seven, &eight, &six_noted] {
+            assert_eq!(import_asking_nothing(&vault, &[twin(same_as, |_| {})], NOW), skipped_one);
+        }
+        // So is one with six digits and no note: the third has that, and a
+        // note besides.
+        assert_eq!(import_asking_nothing(&vault, &[twin(&six_noted, |e| e.note = None)], NOW), skipped_one);
+
+        // One that none of them has everything of is asked about against
+        // the first in the vault's order.
+        let other = twin(&seven, |e| e.algorithm = Algorithm::Sha256);
+        let prepared = prepare_import(&vault, vec![other.clone()]);
+        assert_eq!(prepared.conflicts().len(), 1);
+        assert_eq!((prepared.conflicts()[0].existing_id, &prepared.conflicts()[0].differs), (seven.id, &vec![Setting::Algorithm]));
+
+        // An entry of the vault that is itself in the file, under its id,
+        // is passed over: the first of the others is the one asked about.
+        let prepared = prepare_import(&vault, vec![seven.clone(), other.clone()]);
+        assert_eq!(prepared.conflicts().len(), 1);
+        assert_eq!(prepared.conflicts()[0].existing_id, eight.id);
+        assert_eq!(prepared.conflicts()[0].differs, [Setting::Algorithm, Setting::Digits]);
+        assert_eq!(prepared.forecast(), ImportForecast { added: 0, skipped: 1 }, "the vault's own entry, as the vault has it");
+
+        // And with all three of them in the file there is nothing left to
+        // measure it against: it comes in.
+        let file = vec![seven.clone(), eight.clone(), six_noted.clone(), other.clone()];
+        let (merged, report) = import_asking_nothing(&vault, &file, NOW);
+        assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: 3 });
+        assert_eq!(merged.entries, file);
+
+        // What an earlier answer of the same import put in the vault is
+        // not measured against either. The file has that entry twice; both
+        // are asked about (neither is what the vault had), and using the
+        // first does not make the second "what is there now" and skip it.
+        let again = twin(&other, |_| {});
+        let (merged, report) = import_choosing(
+            &vault,
+            &[other.clone(), again.clone()],
+            &[ConflictChoice::UseIncoming, ConflictChoice::KeepBoth],
+            NOW,
+        );
+        assert_eq!(report, MergeReport { added: 1, updated: 1, skipped: 0 });
+        assert_eq!(merged.entries.len(), 4);
+        assert_eq!(merged.entries[0], Entry { algorithm: Algorithm::Sha256, updated_at: NOW, ..seven });
+        assert_eq!(merged.entries[3], again);
+    }
+
+    #[test]
+    fn of_several_entries_of_a_file_with_one_id_the_newest_is_the_one_considered() {
+        // No file this app writes holds an id twice, and no importer makes
+        // one. A file from elsewhere may; it is read as holding one entry
+        // of that id — the newest, and of equals the earliest in the file.
+        let id = Uuid::new_v4();
+        let copy = |account: &str, updated_at: i64| entry(id, "Example", account, "JBSWY3DPEHPK3PXP", updated_at);
+        let empty = vault_of(Vec::new());
+
+        for (file, kept) in [
+            (vec![copy("older", 5), copy("newer", 9)], "newer"),
+            (vec![copy("newer", 9), copy("older", 5)], "newer"),
+            (vec![copy("first", 7), copy("second", 7), copy("third", 7)], "first"),
+            (vec![copy("a", 1), copy("b", 8), copy("c", 3), copy("d", 8)], "b"),
+        ] {
+            let (merged, report) = import_asking_nothing(&empty, &file, NOW);
+            assert_eq!(merged.entries.iter().map(|e| e.account.as_str()).collect::<Vec<_>>(), [kept]);
+            assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: file.len() - 1 });
+        }
+
+        // The id is live here: rule 1, once, with that newest copy — which
+        // has another name than the vault's entry, and is asked about. The
+        // older copy is not: it is not considered at all.
+        let here = vault_of(vec![copy("here", 7)]);
+        for file in [vec![copy("older", 5), copy("newer", 9)], vec![copy("newer", 9), copy("older", 5)]] {
+            let prepared = prepare_import(&here, file);
+            assert_eq!(prepared.forecast(), ImportForecast { added: 0, skipped: 1 });
+            assert_eq!(prepared.conflicts().len(), 1);
+            let (merged, report) = prepared.apply(&here, &[ConflictChoice::UseIncoming], NOW).unwrap();
+            assert_eq!(merged.entries, vec![Entry { account: "newer".to_string(), updated_at: NOW, ..copy("here", 7) }]);
+            assert_eq!(report, MergeReport { added: 0, updated: 1, skipped: 1 });
+        }
+        // Which copy is considered is all the dates decide: the newest of
+        // the file's is the vault's own, and nothing is asked.
+        let (merged, report) = import_asking_nothing(&here, &[copy("older", 5), copy("here", 6)], NOW);
+        assert_eq!(merged, here);
+        assert_eq!(report, MergeReport { added: 0, updated: 0, skipped: 2 });
+
+        // The id was deleted here: restored once.
+        let mut deleted = vault_of(Vec::new());
+        deleted.tombstones.push(Tombstone { id, deleted_at: 500 });
+        let (merged, report) = import_asking_nothing(&deleted, &[copy("older", 5), copy("newer", 9)], NOW);
+        assert_eq!(merged.entries, vec![copy("newer", NOW)]);
+        assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: 1 });
+        assert!(merged.tombstones.is_empty());
+
+        // And when the copy considered is asked about, the others are not:
+        // an id is in the vault once whatever is answered. Nor does a copy
+        // that is not considered count as "held by the file".
+        let account = entry(Uuid::new_v4(), "Example", "alice", "KRSXG5CTMVRXEZLU", 100);
+        let vault = vault_of(vec![account.clone()]);
+        let other_id = Uuid::new_v4();
+        let twice = [
+            // The older copy is the vault's version exactly; the newer has
+            // eight digits.
+            Entry { id: other_id, updated_at: 5, ..account.clone() },
+            Entry { id: other_id, digits: 8, updated_at: 9, ..account.clone() },
+        ];
+        let prepared = prepare_import(&vault, twice.to_vec());
+        assert_eq!(prepared.conflicts().iter().map(|c| c.incoming.digits).collect::<Vec<_>>(), [8]);
+        assert_eq!(prepared.forecast(), ImportForecast { added: 0, skipped: 1 });
+        for choice in [ConflictChoice::KeepExisting, ConflictChoice::UseIncoming, ConflictChoice::KeepBoth] {
+            let (merged, _) = prepared.apply(&vault, &[choice], NOW).unwrap();
+            let ids = ids_of(&merged);
+            assert_eq!(ids.iter().collect::<HashSet<_>>().len(), ids.len(), "{choice:?}");
+            assert!(merged.entries.iter().all(|e| e.id != other_id || e.digits == 8), "{choice:?}: the older copy is not imported");
+        }
+    }
+
+    #[test]
+    fn of_two_different_accounts_a_file_holds_under_one_id_only_the_newer_comes_in() {
+        // "A file is read as holding one entry of each id" does not ask
+        // whether the entries under an id are the same account. A file from
+        // elsewhere that puts two accounts — other names, other secrets —
+        // under one id brings in the one changed later; the other is
+        // counted as skipped, with no question, and is not in the vault.
+        // No file this app writes holds an id twice, and no importer of
+        // another app's format produces one.
+        let id = Uuid::new_v4();
+        let alice = entry(id, "Example", "alice", "JBSWY3DPEHPK3PXP", 5);
+        let bob = entry(id, "Other", "bob", "KRSXG5CTMVRXEZLU", 6);
+        let empty = vault_of(Vec::new());
+
+        for file in [vec![alice.clone(), bob.clone()], vec![bob.clone(), alice.clone()]] {
+            let prepared = prepare_import(&empty, file);
+            assert_eq!(prepared.conflicts(), [], "nothing is asked about the one left out");
+            let (merged, report) = prepared.apply(&empty, &[], NOW).unwrap();
+            assert_eq!(merged.entries, vec![bob.clone()]);
+            assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: 1 });
+        }
+
+        // Nor does the one left out take any other part: a vault that has
+        // `alice` under another id, with other digits, is not asked about
+        // her, and the file's version of her is not offered.
+        let here = twin(&alice, |e| e.digits = 8);
+        let vault = vault_of(vec![here.clone()]);
+        let (merged, report) = import_asking_nothing(&vault, &[alice, bob.clone()], NOW);
+        assert_eq!(merged.entries, vec![here, bob]);
+        assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: 1 });
+    }
+
+    #[test]
+    fn another_apps_file_imported_again_asks_about_what_was_changed_in_the_vault_since_and_adds_an_account_renamed_there() {
+        // Rule 4's "imported a second time, adds nothing and asks nothing"
+        // holds while the vault's entries still have what the file's
+        // offer. Three things that happen to the vault in between end
+        // that, and this is what the import does then.
+        let in_the_file = Entry {
+            note: Some("from the other app".to_string()),
+            ..entry(Uuid::new_v4(), "Example", "alice", "JBSWY3DPEHPK3PXP", 100)
+        };
+        // Every reading of another app's file gives its entries new ids.
+        let read_again = || twin(&in_the_file, |_| {});
+        let (vault, report) = import_asking_nothing(&vault_of(Vec::new()), &[read_again()], NOW);
+        assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: 0 });
+        let skipped_one = MergeReport { added: 0, updated: 0, skipped: 1 };
+        assert_eq!(import_asking_nothing(&vault, &[read_again()], NOW), (vault.clone(), skipped_one));
+
+        // The note is rewritten in the vault, or cleared: the file's note
+        // is then one the vault's entry has not got, and it is asked about
+        // — on every import of that file, for as long as the answer is to
+        // keep the vault's.
+        for changed_to in [Some("rewritten on the phone".to_string()), None] {
+            let mut edited = vault.clone();
+            edited.entries[0].note = changed_to.clone();
+            for _ in 0..2 {
+                let again = read_again();
+                let prepared = prepare_import(&edited, vec![again.clone()]);
+                assert_eq!(prepared.conflicts().len(), 1, "{changed_to:?}");
+                assert_eq!(prepared.conflicts()[0].differs, [Setting::Note], "{changed_to:?}");
+                let (kept, report) = prepared.apply(&edited, &[ConflictChoice::KeepExisting], NOW).unwrap();
+                assert_eq!((&kept, report), (&edited, skipped_one), "{changed_to:?}");
+            }
+            // "Use the file's" puts the file's note back, and then the
+            // file has nothing the vault's entry lacks.
+            let (taken, _) = import_choosing(&edited, &[read_again()], &[ConflictChoice::UseIncoming], NOW);
+            assert_eq!(taken.entries[0].note, in_the_file.note, "{changed_to:?}");
+            assert_eq!(import_asking_nothing(&taken, &[read_again()], NOW), (taken.clone(), skipped_one));
+        }
+
+        // A setting of the vault's entry is changed by a later import —
+        // another file has the account with eight digits, and "use the
+        // file's" is chosen. The first file then offers six digits again,
+        // which the vault's entry no longer has: it is asked about.
+        let eight = twin(&in_the_file, |e| e.digits = 8);
+        let (changed, _) = import_choosing(&vault, &[eight], &[ConflictChoice::UseIncoming], NOW);
+        assert_eq!(changed.entries[0].digits, 8);
+        let prepared = prepare_import(&changed, vec![read_again()]);
+        assert_eq!(prepared.conflicts().iter().map(|c| c.differs.clone()).collect::<Vec<_>>(), [vec![Setting::Digits]]);
+
+        // The account is renamed in the vault: the file's entry is no
+        // longer that account — the same secret and issuer, another
+        // account name — and comes in as a new one, without a question.
+        // The vault then has it twice.
+        let mut renamed = vault.clone();
+        renamed.entries[0].account = "alice (work)".to_string();
+        let again = read_again();
+        let (merged, report) = import_asking_nothing(&renamed, std::slice::from_ref(&again), NOW);
+        assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: 0 });
+        assert_eq!(merged.entries, vec![renamed.entries[0].clone(), again]);
+        // (Once: the one that came in is the file's own, the next time.)
+        assert_eq!(import_asking_nothing(&merged, &[read_again()], NOW), (merged.clone(), skipped_one));
+    }
+
+    #[test]
+    fn an_import_is_not_carried_out_with_the_wrong_number_of_answers_or_against_another_vault() {
+        let (vault, in_the_file) = a_vault_and_the_files_entry_of_one_of_its_accounts();
+        let new_here = entry(Uuid::new_v4(), "New", "erin", "ONSWG4TFOQ", 5);
+        let prepared = prepare_import(&vault, vec![new_here, in_the_file]);
+        assert_eq!(prepared.conflicts().len(), 1);
+        assert_eq!(prepared.forecast(), ImportForecast { added: 1, skipped: 0 });
+        let keep = ConflictChoice::KeepExisting;
+
+        // One answer for each question: no fewer, no more.
+        assert_eq!(prepared.apply(&vault, &[], NOW), Err(ImportError::WrongChoiceCount { expected: 1, got: 0 }));
+        assert_eq!(
+            prepared.apply(&vault, &[keep, keep], NOW),
+            Err(ImportError::WrongChoiceCount { expected: 1, got: 2 })
+        );
+
+        // The vault it was prepared against, and no other: what the import
+        // decided is about entries at particular places in it.
+        type Change = Box<dyn Fn(&mut VaultContents)>;
+        let changed_in: Vec<(&str, Change)> = vec![
+            ("an entry removed", Box::new(|v| { v.entries.remove(2); })),
+            ("an entry added", Box::new(|v| v.entries.push(entry(Uuid::new_v4(), "New", "dave", "ONSWG4TFOQ", 1)))),
+            ("the entry asked about moved", Box::new(|v| v.entries.swap(1, 2))),
+            ("the entry asked about is another", Box::new(|v| v.entries[1].id = Uuid::new_v4())),
+            ("an entry deleted", Box::new(|v| v.tombstones.push(Tombstone { id: Uuid::new_v4(), deleted_at: 9 }))),
+            ("a marker gone", Box::new(|v| v.tombstones.clear())),
+        ];
+        for (what, change) in changed_in {
+            let mut another = vault.clone();
+            change(&mut another);
+            assert_eq!(prepared.apply(&another, &[keep], NOW), Err(ImportError::VaultChanged), "{what}");
+        }
+
+        // A refusal used nothing up: the same import is still carried out,
+        // against the vault it was read against.
+        let (merged, report) = prepared.apply(&vault, &[ConflictChoice::KeepBoth], NOW).unwrap();
+        assert_eq!(report, MergeReport { added: 2, updated: 0, skipped: 0 });
+        assert_eq!(merged.entries.len(), 5);
+
+        // What the check does not see — which is why the caller has to
+        // guarantee the vault, and `ffi` ends a waiting import at every
+        // change: an entry changed where it stands, and entries the
+        // import does not name changing places. Both pass, and the import
+        // is carried out as it was decided against the vault that was.
+        type Unseen = Box<dyn Fn(&mut VaultContents)>;
+        let unseen: Vec<(&str, Unseen)> = vec![
+            ("the entry asked about given eight digits", Box::new(|v| v.entries[1].digits = 8)),
+            ("the entry asked about renamed", Box::new(|v| v.entries[1].account = "someone else".to_string())),
+            ("two entries not asked about swapped", Box::new(|v| v.entries.swap(0, 2))),
+        ];
+        for (what, change) in unseen {
+            let mut another = vault.clone();
+            change(&mut another);
+            assert!(prepared.apply(&another, &[keep], NOW).is_ok(), "{what}");
+        }
+
+        // Neither error says anything of an entry.
+        for error in [ImportError::WrongChoiceCount { expected: 1, got: 2 }, ImportError::VaultChanged] {
+            let text = error.to_string();
+            assert!(!text.contains("alice") && !text.contains("JBSWY3DP"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_prepared_import_holds_the_files_seeds_and_wipes_them_where_they_are() {
+        let (vault, in_the_file) = a_vault_and_the_files_entry_of_one_of_its_accounts();
+        let new = entry(Uuid::new_v4(), "New", "dave", "ONSWG4TFOQ", 1);
+        let mut prepared = prepare_import(&vault, vec![in_the_file, new]);
+
+        // Held in the type that overwrites itself when dropped, and not
+        // shown.
+        let _: &SecretString = &prepared.entries()[0].secret;
+        let printed = format!("{prepared:?}");
+        assert!(printed.contains("secret: Secret(..)") && !printed.contains("JBSWY3DP") && !printed.contains("ONSWG4TFOQ"), "{printed}");
+
+        // Where each seed is: the address and capacity of its text.
+        let seeds: Vec<(usize, usize)> = prepared
+            .entries()
+            .iter()
+            .map(|e| (e.secret.expose().as_ptr() as usize, e.secret.expose().capacity()))
+            .collect();
+        assert!(prepared.entries().iter().all(|e| !e.secret.expose().is_empty()));
+
+        prepared.wipe_secrets();
+
+        for (entry, (address, capacity)) in prepared.entries().iter().zip(&seeds) {
+            assert!(entry.secret.expose().is_empty(), "a seed was not emptied");
+            assert_eq!(entry.secret.expose().as_ptr() as usize, *address, "a seed's text has moved");
+            // SAFETY: `address` and `capacity` are those of the `String`
+            // this live entry still owns (checked just above), and
+            // `zeroize` has written a zero to every one of its `capacity`
+            // bytes, so all of them are initialized.
+            let buffer = unsafe { std::slice::from_raw_parts(*address as *const u8, *capacity) };
+            assert!(buffer.iter().all(|byte| *byte == 0), "a seed was not overwritten: {buffer:?}");
+        }
+        // Names are not seeds, and it is still a value: wiping it again, or
+        // dropping it, is nothing.
+        assert_eq!(prepared.entries()[1].account, "dave");
+        prepared.wipe_secrets();
+    }
+
+    // ---- find_duplicate (FR-AC-6), independent of an import ---------------
 
     #[test]
     fn find_duplicate_true_positive_same_secret_issuer_account() {
@@ -3254,25 +5587,28 @@ mod tests {
         ]);
         existing.tombstones.push(Tombstone { id: deleted_id, deleted_at: 700 });
 
-        let mut newer_update = existing.entries[1].clone();
-        newer_update.updated_at = 999;
-        newer_update.note = Some("updated".to_string());
+        // The file's copy of an entry here, with a note the vault's has
+        // not got: asked about, and edited by the answer.
+        let mut noted = existing.entries[1].clone();
+        noted.updated_at = 999;
+        noted.note = Some("updated".to_string());
 
-        let stale_for_keep = {
-            let mut e = existing.entries[0].clone();
-            e.updated_at = 1; // older than existing -> skipped
-            e.account = "stale@example.com".to_string();
-            e
-        };
+        // The file's copy of another, with nothing the vault's has not
+        // got: skipped.
+        let copy_of_keep = Entry { updated_at: 1, favorite: true, ..existing.entries[0].clone() };
 
         let brand_new = entry(Uuid::new_v4(), "New", "new@example.com", "SECRETNEW00", 1);
         let restored = entry(deleted_id, "Back", "back@example.com", "SECRETBACK0", 2);
 
-        let (merged, report) =
-            merge_entries(&existing, &[newer_update.clone(), stale_for_keep, brand_new.clone(), restored], NOW);
+        let (merged, report) = import_choosing(
+            &existing,
+            &[noted.clone(), copy_of_keep, brand_new.clone(), restored],
+            &[ConflictChoice::UseIncoming],
+            NOW,
+        );
 
         assert_eq!(report, MergeReport { added: 2, updated: 1, skipped: 1 });
-        assert!(merged.entries.contains(&newer_update));
+        assert!(merged.entries.contains(&Entry { note: noted.note.clone(), updated_at: NOW, ..existing.entries[1].clone() }));
         assert!(merged.entries.contains(&brand_new));
         assert!(merged.entries.contains(&existing.entries[0]));
         assert!(merged.entries.iter().any(|e| e.id == deleted_id && e.account == "back@example.com"));
@@ -4242,7 +6578,7 @@ mod tests {
 
         let mut existing = VaultContents::with_entries(Uuid::new_v4(), many_entries(1));
         existing.carried = carried_sample();
-        let (merged, report) = merge_entries(&existing, &imported.entries, 10_000);
+        let (merged, report) = import_asking_nothing(&existing, &imported.entries, 10_000);
 
         assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: 0 });
         assert_eq!(merged.carried, existing.carried, "this vault's own carried fields, and only those");
@@ -4437,7 +6773,7 @@ mod tests {
     type Tamper = Box<dyn Fn(Vec<u8>) -> Vec<u8>>;
 
     thread_local! {
-        /// Lookups and changes `merge_state::Live` has made on this thread.
+        /// Lookups and changes `merge_state` has made on this thread.
         static MERGE_STEPS: Cell<usize> = const { Cell::new(0) };
         /// Times the "same account" comparator has been run on this thread.
         static ENTRIES_COMPARED: Cell<usize> = const { Cell::new(0) };
@@ -4469,48 +6805,247 @@ mod tests {
         (result, MERGE_STEPS.with(Cell::get), ENTRIES_COMPARED.with(Cell::get))
     }
 
-    // ---- 2. A merge looks entries up; it does not walk the vault ----------
+    // ---- 2. An import looks entries up; it does not walk the vault ---------
 
-    /// The merge as it was until 2026-12-11, kept here to say what the
-    /// outcome of a merge *is*: each incoming entry compared with every
-    /// live one. (With one change that only shows on a vault holding two
-    /// tombstones for one id, which no vault this crate opens does: a
-    /// restore removes them all.)
-    fn merge_by_scanning(existing: &VaultContents, incoming: &[Entry], now: i64) -> (VaultContents, MergeReport) {
+    /// "Nothing to choose" between an entry of the vault and an entry of the
+    /// file that are a pair — the same entry, or the same account — written
+    /// out from the rule and with none of the import's own code: the file's
+    /// has no issuer, account name or note of its own (each absent, empty,
+    /// or the vault's); the same type, algorithm and digits; for TOTP the
+    /// same period (an absent one is 30); for HOTP a counter in the file
+    /// that is not higher (an absent one is 0).
+    fn nothing_to_choose(in_the_vault: &Entry, in_the_file: &Entry) -> bool {
+        let period = |e: &Entry| e.period.unwrap_or(30);
+        let counter = |e: &Entry| e.counter.unwrap_or(0);
+        let same_codes = in_the_vault.entry_type == in_the_file.entry_type
+            && in_the_vault.algorithm == in_the_file.algorithm
+            && in_the_vault.digits == in_the_file.digits
+            && match in_the_vault.entry_type {
+                EntryType::Totp => period(in_the_vault) == period(in_the_file),
+                EntryType::Hotp => counter(in_the_file) <= counter(in_the_vault),
+            };
+        let none_of_its_own = |theirs: Option<&str>, here: Option<&str>| match theirs {
+            None | Some("") => true,
+            Some(text) => here == Some(text),
+        };
+        same_codes
+            && none_of_its_own(in_the_file.issuer.as_deref(), in_the_vault.issuer.as_deref())
+            && none_of_its_own(Some(&in_the_file.account), Some(&in_the_vault.account))
+            && none_of_its_own(in_the_file.note.as_deref(), in_the_vault.note.as_deref())
+    }
+
+    /// The vault's entry after "use the file's", written out the same way:
+    /// what differs is taken, what does not is left as it is, a text the
+    /// file has not got is not taken, and a counter is never taken from
+    /// behind.
+    fn edited_from_the_file(in_the_vault: &Entry, in_the_file: &Entry, now: i64) -> Entry {
+        let mut edited = in_the_vault.clone();
+        if in_the_vault.entry_type != in_the_file.entry_type {
+            edited.entry_type = in_the_file.entry_type;
+            edited.period = in_the_file.period;
+            edited.counter = in_the_file.counter;
+        } else if in_the_vault.entry_type == EntryType::Totp {
+            if in_the_vault.period.unwrap_or(30) != in_the_file.period.unwrap_or(30) {
+                edited.period = in_the_file.period;
+            }
+        } else if in_the_file.counter.unwrap_or(0) > in_the_vault.counter.unwrap_or(0) {
+            edited.counter = in_the_file.counter;
+        }
+        if in_the_vault.algorithm != in_the_file.algorithm {
+            edited.algorithm = in_the_file.algorithm;
+        }
+        if in_the_vault.digits != in_the_file.digits {
+            edited.digits = in_the_file.digits;
+        }
+        if in_the_file.issuer.as_deref().is_some_and(|issuer| !issuer.is_empty()) && in_the_file.issuer != in_the_vault.issuer {
+            edited.issuer.clone_from(&in_the_file.issuer);
+        }
+        if !in_the_file.account.is_empty() && in_the_file.account != in_the_vault.account {
+            edited.account.clone_from(&in_the_file.account);
+        }
+        if in_the_file.note.as_deref().is_some_and(|note| !note.is_empty()) && in_the_file.note != in_the_vault.note {
+            edited.note.clone_from(&in_the_file.note);
+        }
+        edited.updated_at = now;
+        edited
+    }
+
+    /// What the import's rules say, written from `FORMAT.md` §6 the long
+    /// way round and with none of the import's own code: every lookup is a
+    /// walk over the vault or over the file. This is what an import *is*;
+    /// `prepare_import` and `apply` are held to it below. `choices` are
+    /// taken one at a time, as questions come up; the ids of the vault
+    /// entries asked about are returned too.
+    fn import_by_scanning(
+        existing: &VaultContents,
+        incoming: &[Entry],
+        choices: &[ConflictChoice],
+        now: i64,
+    ) -> (VaultContents, MergeReport, Vec<Uuid>) {
+        // Of the file's entries with one id, the newest counts — the
+        // earliest of them, if they are equal.
+        let is_considered = |index: usize| {
+            let mut considered = index;
+            for (other, copy) in incoming.iter().enumerate() {
+                if copy.id == incoming[index].id
+                    && (copy.updated_at > incoming[considered].updated_at
+                        || (copy.updated_at == incoming[considered].updated_at && other < considered))
+                {
+                    considered = other;
+                }
+            }
+            considered == index
+        };
+        let same_account = |a: &Entry, b: &Entry| {
+            find_duplicate(std::slice::from_ref(a), b.secret.expose(), b.issuer.as_deref(), &b.account).is_some()
+        };
+        // The vault's entry of an id: the first live one that has it.
+        let found_by_id = |id: Uuid| existing.entries.iter().position(|e| e.id == id);
+        // Whether the vault's entry at `position` is itself in the file:
+        // it is the vault's entry of its id, and the entry of the file
+        // that counts under that id has its secret.
+        let itself_in_the_file = |position: usize| {
+            let in_the_vault = &existing.entries[position];
+            found_by_id(in_the_vault.id) == Some(position)
+                && incoming.iter().enumerate().any(|(index, in_the_file)| {
+                    in_the_file.id == in_the_vault.id && in_the_file.secret == in_the_vault.secret && is_considered(index)
+                })
+        };
+        // Whether the file holds the version of the vault's entry at
+        // `position`: some entry of the file that counts is the same
+        // account and has nothing to choose against it.
+        let held_by_the_file = |position: usize| {
+            let in_the_vault = &existing.entries[position];
+            incoming.iter().enumerate().any(|(index, in_the_file)| {
+                same_account(in_the_file, in_the_vault)
+                    && nothing_to_choose(in_the_vault, in_the_file)
+                    && is_considered(index)
+            })
+        };
+
         let mut result = existing.clone();
         let mut report = MergeReport::default();
-        for inc in incoming {
-            if let Some(idx) = result.entries.iter().position(|e| e.id == inc.id) {
-                if inc.updated_at > result.entries[idx].updated_at {
-                    result.entries[idx] = inc.clone();
-                    report.updated += 1;
-                } else {
-                    report.skipped += 1;
-                }
-                continue;
-            }
-            if find_duplicate(&result.entries, inc.secret.expose(), inc.issuer.as_deref(), &inc.account).is_some() {
+        let mut asked_about = Vec::new();
+        let mut choices = choices.iter();
+        let mut edited: Vec<usize> = Vec::new();
+        // Every id something uses: the vault's, live and deleted, and the
+        // file's. New ids are counted up from the id of the first entry
+        // that needs one.
+        let mut ids_in_use: Vec<Uuid> = existing
+            .entries
+            .iter()
+            .map(|e| e.id)
+            .chain(existing.tombstones.iter().map(|t| t.id))
+            .chain(incoming.iter().map(|e| e.id))
+            .collect();
+        let mut last_tried: Option<u128> = None;
+
+        for (index, inc) in incoming.iter().enumerate() {
+            if !is_considered(index) {
                 report.skipped += 1;
                 continue;
             }
-            let mut entry = inc.clone();
-            if result.tombstones.iter().any(|t| t.id == inc.id) {
-                result.tombstones.retain(|t| t.id != inc.id);
-                entry.updated_at = entry.updated_at.max(now);
+
+            // Rule 1: the vault's entry of this id, if it is the same
+            // entry — if it has the same secret.
+            let its_id_is_live = found_by_id(inc.id);
+            let the_same_entry = its_id_is_live.filter(|&position| existing.entries[position].secret == inc.secret);
+
+            // What the vault had of this account before the import,
+            // leaving out any entry that is itself in the file.
+            let of_its_account: Vec<usize> = existing
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| same_account(e, inc))
+                .filter(|(position, _)| !itself_in_the_file(*position))
+                .map(|(position, _)| position)
+                .collect();
+            // One of them has everything this entry has.
+            let the_vault_has_it = of_its_account.iter().any(|&position| nothing_to_choose(&existing.entries[position], inc));
+
+            let asked_against = match the_same_entry {
+                // The same entry: skipped if it offers nothing, or the
+                // vault has its version elsewhere; otherwise asked about.
+                Some(position) => {
+                    if nothing_to_choose(&existing.entries[position], inc) || the_vault_has_it {
+                        report.skipped += 1;
+                        continue;
+                    }
+                    Some(position)
+                }
+                // Rule 2: skipped if the vault has it; otherwise asked
+                // about against the first the file does not hold itself.
+                None => {
+                    if the_vault_has_it {
+                        report.skipped += 1;
+                        continue;
+                    }
+                    of_its_account.into_iter().find(|&position| !held_by_the_file(position))
+                }
+            };
+
+            let mut add = asked_against.is_none();
+            if let Some(position) = asked_against {
+                asked_about.push(existing.entries[position].id);
+                match choices.next().expect("a choice for every question") {
+                    ConflictChoice::KeepExisting => report.skipped += 1,
+                    // The vault's entry is edited — once. After that it has
+                    // been used for an entry of this file already.
+                    ConflictChoice::UseIncoming if !edited.contains(&position) => {
+                        edited.push(position);
+                        result.entries[position] = edited_from_the_file(&existing.entries[position], inc, now);
+                        report.updated += 1;
+                    }
+                    ConflictChoice::UseIncoming | ConflictChoice::KeepBoth => add = true,
+                }
             }
-            result.entries.push(entry);
-            report.added += 1;
+            if add {
+                let mut entry = inc.clone();
+                if its_id_is_live.is_some() {
+                    // Its id stays with the vault's entry: it comes in
+                    // under the next number nothing uses.
+                    let mut number = last_tried.unwrap_or(inc.id.as_u128()).wrapping_add(1);
+                    while ids_in_use.contains(&Uuid::from_u128(number)) {
+                        number = number.wrapping_add(1);
+                    }
+                    last_tried = Some(number);
+                    entry.id = Uuid::from_u128(number);
+                    ids_in_use.push(entry.id);
+                } else if result.tombstones.iter().any(|t| t.id == inc.id) {
+                    // Rule 3, for an entry that comes in under an id that
+                    // was deleted here.
+                    result.tombstones.retain(|t| t.id != inc.id);
+                    entry.updated_at = entry.updated_at.max(now);
+                }
+                result.entries.push(entry);
+                report.added += 1;
+            }
         }
-        (result, report)
+        (result, report, asked_about)
+    }
+
+    /// The three choices, over and over: as many as are asked for.
+    fn choices_in_turn(count: usize) -> Vec<ConflictChoice> {
+        [ConflictChoice::KeepExisting, ConflictChoice::UseIncoming, ConflictChoice::KeepBoth]
+            .into_iter()
+            .cycle()
+            .take(count)
+            .collect()
     }
 
     /// A vault of `live` accounts and `deleted` tombstones, and an import
-    /// of `incoming` entries that between them meet every rule: a quarter
-    /// are newer copies of live entries, a quarter older copies, a quarter
-    /// the same account under another id or a deleted entry coming back,
-    /// and a quarter new. Every secret and issuer is the same and the
-    /// account names differ only at the end — the shape that made the old
-    /// merge slowest.
+    /// of `incoming` entries that between them meet every rule. A quarter
+    /// have the id of a live entry and were changed later: of those a
+    /// quarter are that entry with another digit count (asked about), a
+    /// quarter are another entry — another secret — under that id (given a
+    /// new id), and the rest are that entry as the vault has it. A quarter
+    /// are older copies of live entries, a quarter new, and of the last
+    /// quarter half are deleted entries coming back, a quarter the same
+    /// account under another id exactly as the vault has it, and a quarter
+    /// the same account with other settings (asked about). Every issuer is
+    /// the same, nearly every secret, and the account names differ only at
+    /// the end — the shape that made the old merge slowest.
     fn a_vault_and_an_import(live: usize, deleted: usize, incoming: usize) -> (VaultContents, Vec<Entry>) {
         let id = |kind: u128, n: usize| Uuid::from_u128((kind << 64) | n as u128);
         let named = |id: Uuid, n: usize, updated_at: i64| {
@@ -4522,9 +7057,14 @@ mod tests {
 
         let import = (0..incoming)
             .map(|n| match n % 4 {
+                0 if n % 16 == 0 => Entry { digits: 7, ..named(id(1, n % live.max(1)), n % live.max(1), 200) },
+                0 if n % 16 == 4 => {
+                    Entry { secret: "KRSXG5CTMVRXEZLU".into(), ..named(id(1, n % live.max(1)), n % live.max(1), 200) }
+                }
                 0 => named(id(1, n % live.max(1)), n % live.max(1), 200),
                 1 => named(id(1, n % live.max(1)), n % live.max(1), 50),
-                2 if n % 8 == 2 => named(id(3, n), n % live.max(1), 100),
+                2 if n % 16 == 2 => named(id(3, n), n % live.max(1), 100),
+                2 if n % 16 == 10 => Entry { digits: 8, ..named(id(3, n), n % live.max(1), 100) },
                 2 => named(id(2, n % deleted.max(1)), live + incoming + n, 10),
                 _ => named(id(4, n), live + n, 100),
             })
@@ -4533,69 +7073,261 @@ mod tests {
     }
 
     #[test]
-    fn a_merge_looks_each_entry_up_and_compares_none_with_another() {
+    fn an_import_looks_each_entry_up_and_compares_none_with_another() {
         for size in [250usize, 1_000, 4_000] {
             let (vault, import) = a_vault_and_an_import(size, size / 4, size);
 
-            let ((merged, report), steps, compared) = work_done_by(|| merge_entries(&vault, &import, 1_000));
-
+            let (prepared, steps_to_prepare, compared) = work_done_by(|| prepare_import(&vault, import.clone()));
             // No entry was compared with another — the old merge made
             // `size × size / 2` such comparisons here, each of two strings
             // that agree for their first thirty characters.
             assert_eq!(compared, 0, "{size} entries");
             // And the work is so much per entry: one step to index each
-            // live entry, and at most three for each incoming one (its id
-            // looked up; then its time compared and perhaps replaced, or
-            // its account looked up and perhaps added).
-            assert!(steps <= vault.entries.len() + 3 * import.len(), "{size} entries: {steps} steps");
-            assert!(steps >= vault.entries.len() + import.len(), "{size} entries: {steps} steps");
+            // live entry, and at most four for each incoming one (it is
+            // noted as one of the file's; its id is looked up; the two are
+            // set side by side, if it is the same entry or is asked about;
+            // and its account and settings are looked up).
+            // (An older copy of an id the file holds twice is passed over
+            // before anything is looked up at all.)
+            assert!(steps_to_prepare <= vault.entries.len() + 4 * import.len(), "{size} entries: {steps_to_prepare} steps");
+            assert!(steps_to_prepare >= vault.entries.len() + import.len() / 2, "{size} entries: {steps_to_prepare} steps");
 
-            // It did all four things, and what it did is what the merge
-            // has always done.
+            let questions = prepared.conflicts().len();
+            assert_eq!(questions, size / 8, "one entry in sixteen is asked about by its id, and one by its account");
+            let choices = choices_in_turn(questions);
+            let ((merged, report), steps_to_apply, compared) =
+                work_done_by(|| prepared.apply(&vault, &choices, 1_000).unwrap());
+            assert_eq!(compared, 0, "{size} entries");
+            // One step to copy each live entry, and at most one for each
+            // incoming one: edited, or added. And, because some of them
+            // need a new id: one step for each id in use — the vault's,
+            // live and deleted, and the file's — to know them, at most one
+            // more for each to pass it by, and one for each id given.
+            let ids_in_use = vault.entries.len() + vault.tombstones.len() + import.len();
+            assert!(
+                steps_to_apply <= vault.entries.len() + import.len() + 2 * ids_in_use + import.len(),
+                "{size} entries: {steps_to_apply} steps"
+            );
+            assert!(steps_to_apply >= vault.entries.len(), "{size} entries: {steps_to_apply} steps");
+
+            // It did every kind of thing, and what it did is what the
+            // rules say, worked out the long way.
             assert!(report.added > 0 && report.updated > 0 && report.skipped > 0, "{report:?}");
             assert_eq!(report.added + report.updated + report.skipped, import.len());
             assert!(merged.tombstones.len() < vault.tombstones.len(), "some came back");
-            let (by_scanning, compared_by_scanning) = {
-                let (outcome, _, compared) = work_done_by(|| merge_by_scanning(&vault, &import, 1_000));
-                (outcome, compared)
-            };
-            assert_eq!((merged, report), by_scanning, "{size} entries");
-            assert!(compared_by_scanning > size * size / 16, "the old way really was quadratic: {compared_by_scanning}");
+            let ((scanned, scanned_report, asked_about), _, compared_by_scanning) =
+                work_done_by(|| import_by_scanning(&vault, &import, &choices, 1_000));
+            assert_eq!((merged, report), (scanned, scanned_report), "{size} entries");
+            assert_eq!(prepared.conflicts().iter().map(|c| c.existing_id).collect::<Vec<_>>(), asked_about);
+            assert!(compared_by_scanning > size * size / 16, "the long way really is quadratic: {compared_by_scanning}");
         }
     }
 
     #[test]
-    fn the_merge_cannot_reach_the_entries_except_one_at_a_time() {
-        // By construction, not by counting: the list of live entries is
-        // private to `merge_state`, which offers no way to walk it. These
-        // are all the ways in. (Adding one that hands the list out would
-        // compile; it would also be the place to look.)
-        let existing = [entry(Uuid::from_u128(1), "Example", "alice", "JBSWY3DPEHPK3PXP", 10)];
-        let other = entry(Uuid::from_u128(1), "Example", "alice again", "JBSWY3DPEHPK3PXP", 20);
-        let added = entry(Uuid::from_u128(2), "Example", "bob", "KRSXG5CTMVRXEZLU", 30);
+    fn an_import_into_a_vault_holding_one_account_thousands_of_times_is_still_one_lookup_an_entry() {
+        // A vault can hold any number of entries of one account, and every
+        // one of them is an entry of that account for every incoming entry
+        // of it. "Has one of them everything this entry has?", "which of
+        // them does the file hold itself?" and "which is the first it does
+        // not?" are each one lookup all the same — not a walk over the
+        // entries of the account, which would make this import quadratic
+        // again. Two shapes of file, and for each: twice the entries, twice
+        // the work — not four times.
+        let one_account = |n: usize, note: String| Entry {
+            note: Some(note),
+            ..entry(Uuid::from_u128(n as u128), "Example", "alice@example.com", "JBSWY3DPEHPK3PXP", 100)
+        };
+        let kept = |n: usize| format!("kept beside the others, number {n:08}");
+        let a_vault_of = |size: usize| VaultContents::with_entries(Uuid::from_u128(7), (0..size).map(|n| one_account(n, kept(n))).collect());
+        let bounded = |size: usize, vault: &VaultContents, import: &[Entry], steps_to_prepare: usize, steps_to_apply: usize| {
+            assert!(steps_to_prepare <= vault.entries.len() + 4 * import.len(), "{size} entries: {steps_to_prepare} steps");
+            assert!(steps_to_apply <= vault.entries.len() + import.len(), "{size} entries: {steps_to_apply} steps");
+        };
 
-        let mut live = merge_state::Live::of(&existing);
-        let position: Option<usize> = live.position_of(Uuid::from_u128(1));
-        assert_eq!(position, Some(0));
-        assert_eq!(live.position_of(Uuid::from_u128(2)), None);
-        let _: i64 = live.updated_at(0);
-        assert!(live.has_account_of(&existing[0]) && !live.has_account_of(&other));
+        // Every one of the vault's entries is held by the file: the file
+        // has each of them again, under another id, and half as many more
+        // of the account with notes the vault has not got. Nothing is
+        // asked — each of the vault's is the file's own, so the others are
+        // the file's other accounts of that name, and come in.
+        let all_held = |size: usize| {
+            let vault = a_vault_of(size);
+            let import: Vec<Entry> = (0..size)
+                .map(|n| one_account(size + n, kept(size - 1 - n)))
+                .chain((0..size / 2).map(|n| one_account(2 * size + n, format!("not in the vault, number {n:08}"))))
+                .collect();
 
-        // Replacing an entry moves it from one account to the other in the
-        // table; adding one adds its account and its id.
-        live.replace(0, &other);
-        assert!(!live.has_account_of(&existing[0]) && live.has_account_of(&other));
-        live.add(added.clone(), &added);
-        assert_eq!(live.position_of(Uuid::from_u128(2)), Some(1));
-        assert!(live.has_account_of(&added));
-        assert_eq!(live.into_entries(), vec![other, added]);
+            let (prepared, steps_to_prepare, compared) = work_done_by(|| prepare_import(&vault, import.clone()));
+            assert_eq!(compared, 0, "{size} entries");
+            assert_eq!(prepared.conflicts(), [], "{size} entries");
+            assert_eq!(prepared.forecast(), ImportForecast { added: size / 2, skipped: size }, "{size} entries");
+            let ((merged, _), steps_to_apply, compared) = work_done_by(|| prepared.apply(&vault, &[], 1_000).unwrap());
+            assert_eq!(compared, 0, "{size} entries");
+            assert_eq!(merged.entries.len(), size + size / 2);
+            bounded(size, &vault, &import, steps_to_prepare, steps_to_apply);
+            steps_to_prepare + steps_to_apply
+        };
+        let (small, double, fourfold) = (all_held(2_000), all_held(4_000), all_held(8_000));
+        assert_eq!(double, 2 * small, "{small} steps for 2,000 entries, {double} for 4,000");
+        assert_eq!(fourfold, 4 * small, "{small} steps for 2,000 entries, {fourfold} for 8,000");
+
+        // Half of the vault's entries are held — the file has every second
+        // one of them again, the last first — and the other half of the
+        // file is the account with notes the vault has not got: each of
+        // those is asked about, against the first of the vault's entries
+        // that the file does not hold.
+        let half_held = |size: usize| {
+            let vault = a_vault_of(size);
+            let import: Vec<Entry> = (0..size)
+                .map(|n| match n % 2 {
+                    0 => one_account(size + n, kept(size - 1 - n)),
+                    _ => one_account(size + n, format!("not in the vault, number {n:08}")),
+                })
+                .collect();
+
+            let (prepared, steps_to_prepare, compared) = work_done_by(|| prepare_import(&vault, import.clone()));
+            assert_eq!(compared, 0, "{size} entries");
+            assert_eq!(prepared.forecast(), ImportForecast { added: 0, skipped: size / 2 }, "{size} entries");
+            assert_eq!(prepared.conflicts().len(), size / 2);
+            // The file has the vault's odd-numbered entries; the first it
+            // has not got is the very first, and every question is about
+            // that one and names what the file's entry has that it lacks.
+            assert!(prepared.conflicts().iter().all(|c| c.existing_id == vault.entries[0].id && c.differs == [Setting::Note]));
+
+            let choices = choices_in_turn(prepared.conflicts().len());
+            let ((merged, report), steps_to_apply, compared) =
+                work_done_by(|| prepared.apply(&vault, &choices, 1_000).unwrap());
+            assert_eq!(compared, 0, "{size} entries");
+            assert_eq!(report.added + report.updated + report.skipped, size);
+            assert_eq!(report.updated, 1, "the first 'use the file's' edits it; the others come in beside it");
+            assert!(merged.entries.len() > size);
+            bounded(size, &vault, &import, steps_to_prepare, steps_to_apply);
+            steps_to_prepare + steps_to_apply
+        };
+        // (Exactly: with these sizes the three answers come round a whole
+        // number of times.)
+        let (small, double, fourfold) = (half_held(3_000), half_held(6_000), half_held(12_000));
+        assert_eq!(double, 2 * small, "{small} steps for 3,000 entries, {double} for 6,000");
+        assert_eq!(fourfold, 4 * small, "{small} steps for 3,000 entries, {fourfold} for 12,000");
+    }
+
+    #[test]
+    fn an_import_whose_every_entry_needs_a_new_id_passes_each_id_in_use_once() {
+        // A vault whose ids sit side by side, and a file that uses every
+        // one of them for another account: each of the file's entries has
+        // to be given a new id, and the nearest free one is past all of
+        // the vault's. Looked for afresh from each entry's own id, that
+        // is a walk past half the vault for every entry — some sixteen
+        // million steps at the largest size here. Counted on from one
+        // place, every id in use is passed once.
+        for size in [2_000usize, 4_000, 8_000] {
+            let id = |n: usize| Uuid::from_u128(0x5000 + n as u128);
+            let vault = VaultContents::with_entries(
+                Uuid::from_u128(7),
+                (0..size).map(|n| entry(id(n), "Here", &format!("account {n}"), "JBSWY3DPEHPK3PXP", 100)).collect(),
+            );
+            let import: Vec<Entry> =
+                (0..size).map(|n| entry(id(n), "Elsewhere", &format!("account {n}"), "KRSXG5CTMVRXEZLU", 200)).collect();
+
+            let prepared = prepare_import(&vault, import.clone());
+            assert_eq!(prepared.conflicts(), [], "{size} entries");
+            let ((merged, report), steps, _) = work_done_by(|| prepared.apply(&vault, &[], 1_000).unwrap());
+            assert_eq!(report, MergeReport { added: size, updated: 0, skipped: 0 }, "{size} entries");
+            // Copying the vault, knowing the ids in use, passing the
+            // vault's ids by, and giving and adding one for each entry.
+            assert!(steps <= 6 * size, "{size} entries: {steps} steps");
+            assert!(steps >= 5 * size, "{size} entries: {steps} steps");
+
+            // Every id means one thing: the vault's entries have theirs,
+            // and the file's have the numbers after the last of those.
+            assert_eq!(merged.entries[..size], vault.entries[..]);
+            let given: Vec<Uuid> = merged.entries[size..].iter().map(|e| e.id).collect();
+            assert_eq!(given, (size..2 * size).map(id).collect::<Vec<_>>(), "{size} entries");
+        }
+    }
+
+    #[test]
+    fn the_import_cannot_reach_the_entries_except_one_at_a_time() {
+        // By construction, not by counting: the lists of entries are
+        // private to `merge_state`, which offers no way to walk any of
+        // them. These are all the ways in. (Adding one that hands a list
+        // out would compile; it would also be the place to look.)
+        let alice = Entry { note: Some("mine".to_string()), ..entry(Uuid::from_u128(1), "Example", "alice", "JBSWY3DPEHPK3PXP", 10) };
+        let alice_again = Entry { id: Uuid::from_u128(3), digits: 8, ..alice.clone() };
+        let bob = entry(Uuid::from_u128(2), "Example", "bob", "KRSXG5CTMVRXEZLU", 30);
+        let carol = {
+            let mut e = entry(Uuid::from_u128(4), "Example", "carol", "MZXW6YTBOI", 30);
+            as_hotp(&mut e, Some(40));
+            e
+        };
+        let existing = [alice.clone(), alice_again.clone(), bob.clone(), carol.clone()];
+        let incoming = |change: fn(&mut Entry), of: &Entry| twin(of, change);
+
+        // What the file holds: noted one entry at a time. Here, the
+        // eight-digit `alice` without a note, and `carol` a long way
+        // behind.
+        let held = [incoming(|e| e.note = None, &alice_again), incoming(|e| e.counter = Some(2), &carol)];
+        let mut in_the_file = merge_state::InTheFile::default();
+        for entry in &held {
+            in_the_file.add(entry);
+        }
+
+        // The vault as it was: found by id, and by account and settings.
+        // `bob` is in the file being imported by his id, so he is found by
+        // it and is not measured against.
+        let before = merge_state::Before::of(&existing, |in_the_vault| in_the_vault.id == bob.id, &in_the_file);
+        // By its id an entry of the file is the same entry — the same
+        // secret — or another one that has that id, or new here.
+        use merge_state::ById;
+        assert_eq!(before.by_id(&bob), ById::TheSameEntry(2));
+        assert_eq!(before.by_id(&Entry { id: bob.id, ..carol.clone() }), ById::AnotherEntry);
+        assert_eq!(before.by_id(&incoming(|_| {}, &bob)), ById::NotLive);
+
+        use merge_state::Candidate::{Ask, None as Nothing, NothingToChoose};
+        // An entry the vault has everything of: the same; without the
+        // note; with a counter that is behind, or level.
+        assert_eq!(before.candidate_for(&incoming(|_| {}, &alice)), NothingToChoose);
+        assert_eq!(before.candidate_for(&incoming(|e| e.note = None, &alice)), NothingToChoose);
+        assert_eq!(before.candidate_for(&incoming(|_| {}, &alice_again)), NothingToChoose);
+        assert_eq!(before.candidate_for(&incoming(|e| e.counter = Some(39), &carol)), NothingToChoose);
+        assert_eq!(before.candidate_for(&incoming(|_| {}, &carol)), NothingToChoose);
+        // One that has something the vault's have not: asked about against
+        // the first of its account that the file does not hold — for
+        // `alice` that is the first (the file holds the second), and for
+        // `carol` there is none (the file holds her), so it simply comes
+        // in.
+        assert_eq!(before.candidate_for(&incoming(|e| e.digits = 7, &alice_again)), Ask(0));
+        assert_eq!(before.candidate_for(&incoming(|e| e.note = Some("theirs".to_string()), &alice)), Ask(0));
+        assert_eq!(before.candidate_for(&incoming(|e| e.counter = Some(41), &carol)), Nothing);
+        // Another account, or one found by its id: nothing to measure
+        // against.
+        assert_eq!(before.candidate_for(&incoming(|e| e.account.push('x'), &alice)), Nothing);
+        assert_eq!(before.candidate_for(&incoming(|_| {}, &bob)), Nothing);
+        let seven = incoming(|e| e.digits = 7, &alice);
+        assert_eq!(before.set_beside(0, &seven), (alice.id, alice.code_settings(), vec![Setting::Digits]));
+
+        // The vault as the import leaves it: one entry edited, or added,
+        // at a time. No entry is ever put in another's place.
+        let mut merged = merge_state::Merged::of(&existing);
+        merged.take_settings(0, &seven, &[Setting::Digits], 99);
+        merged.add(seven.clone());
+        assert_eq!(
+            merged.into_entries(),
+            vec![Entry { digits: 7, updated_at: 99, ..alice }, alice_again, bob, carol, seven]
+        );
+
+        // The ids for entries that cannot come in under their own: one at
+        // a time, each one that nothing uses. After 1: 2, 3 and 4 are
+        // live and 5 was deleted — 6, and then 7.
+        let deleted = [Tombstone { id: Uuid::from_u128(5), deleted_at: 1 }];
+        let mut new_ids = merge_state::NewIds::after(Uuid::from_u128(1), &existing, &deleted, &held);
+        assert_eq!([new_ids.give(), new_ids.give()], [Uuid::from_u128(6), Uuid::from_u128(7)]);
     }
 
     #[test]
     fn restoring_an_entry_removes_every_tombstone_it_had() {
         // A vault with two tombstones for one id is a contradiction this
         // crate no longer opens a file into (`settle_ids`), and never
-        // makes. Handed one all the same, a merge does not leave half of
+        // makes. Handed one all the same, an import does not leave half of
         // it: the entry that comes back is live and not also deleted.
         let id = Uuid::from_u128(9);
         let mut vault = VaultContents::new(Uuid::new_v4());
@@ -4604,44 +7336,383 @@ mod tests {
             Tombstone { id: Uuid::from_u128(10), deleted_at: 6 },
             Tombstone { id, deleted_at: 7 },
         ];
-        let (merged, report) = merge_entries(&vault, &[entry(id, "Example", "alice", "JBSWY3DPEHPK3PXP", 1)], 100);
+        let (merged, report) = import_asking_nothing(&vault, &[entry(id, "Example", "alice", "JBSWY3DPEHPK3PXP", 1)], 100);
         assert_eq!(report, MergeReport { added: 1, updated: 0, skipped: 0 });
         assert_eq!(merged.tombstones, vec![Tombstone { id: Uuid::from_u128(10), deleted_at: 6 }]);
         assert_eq!(merged.entries[0].updated_at, 100);
     }
 
+    /// An entry drawn from so few ids, names, secrets, settings and times
+    /// that two of them are often the same account, often with nothing to
+    /// choose between them, and often not quite.
     fn small_entry() -> impl Strategy<Value = Entry> {
-        (0u128..6, proptest::option::of("[AB]"), "[xy]", proptest::sample::select(vec!["JBSWY3DPEHPK3PXP", "KRSXG5CTMVRXEZLU"]), 0i64..6)
-            .prop_map(|(id, issuer, account, secret, updated_at)| {
+        // (An issuer may be absent or empty, and an account name empty.)
+        let names = (proptest::option::of("[AB]?"), "[xy]?", proptest::sample::select(vec!["JBSWY3DPEHPK3PXP", "KRSXG5CTMVRXEZLU"]));
+        let settings = (
+            proptest::bool::weighted(0.3),
+            proptest::sample::select(vec![6u32, 6, 8]),
+            proptest::sample::select(vec![None, Some(30u64), Some(60)]),
+            proptest::sample::select(vec![None, Some(0u64), Some(3), Some(5)]),
+            proptest::sample::select(vec![None, None, Some(""), Some("n"), Some("m")]),
+        );
+        (0u128..6, names, settings, 0i64..6).prop_map(
+            |(id, (issuer, account, secret), (hotp, digits, period, counter, note), updated_at)| {
                 let mut e = entry(Uuid::from_u128(id), "", &account, secret, updated_at);
                 e.issuer = issuer;
+                e.entry_type = if hotp { EntryType::Hotp } else { EntryType::Totp };
+                e.digits = digits;
+                e.period = period;
+                e.counter = counter;
+                e.note = note.map(str::to_string);
                 e
-            })
+            },
+        )
+    }
+
+    fn any_choice() -> impl Strategy<Value = ConflictChoice> {
+        proptest::sample::select(vec![ConflictChoice::KeepExisting, ConflictChoice::UseIncoming, ConflictChoice::KeepBoth])
     }
 
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig::with_cases(4000))]
 
-        /// Whatever is merged into whatever, the outcome is the one the
-        /// merge had when it compared every entry with every other: the
-        /// same vault, entry for entry and in the same order, and the same
-        /// counts. The ids, accounts and times are drawn from so few that
-        /// every rule, and every way two rules can meet, comes up — the
-        /// same id live twice, an id live and deleted, the same account
-        /// arriving twice in one file, a replaced entry changing which
-        /// account it is.
+        /// Whatever is imported into whatever, and whatever is answered,
+        /// the outcome is the one the rules give when they are worked out
+        /// the long way: the same questions, the same vault — entry for
+        /// entry and in the same order — and the same counts. The ids,
+        /// accounts, settings and times are drawn from so few that every
+        /// rule, and every way two rules can meet, comes up: the same id
+        /// live twice, an id live and deleted, the same id or the same
+        /// account twice in one file, a replaced entry changing which
+        /// account it is, a vault entry the file holds, a counter behind
+        /// and ahead, a note on one side only, several questions about one
+        /// vault entry.
         #[test]
-        fn a_merge_has_the_outcome_it_had_when_it_compared_every_entry_with_every_other(
+        fn an_import_has_the_outcome_the_rules_give_when_every_entry_is_compared_with_every_other(
             live in proptest::collection::vec(small_entry(), 0..7),
             deleted in proptest::collection::btree_map(0u128..8, 0i64..6, 0..4),
             incoming in proptest::collection::vec(small_entry(), 0..9),
+            answers in proptest::collection::vec(any_choice(), 9),
             now in 0i64..8,
         ) {
             let mut vault = VaultContents::with_entries(Uuid::from_u128(77), live);
             vault.tombstones = deleted.into_iter().map(|(id, deleted_at)| Tombstone { id: Uuid::from_u128(id), deleted_at }).collect();
             vault.carried.payload_fields.insert("later".to_string(), serde_json::json!(1));
 
-            proptest::prop_assert_eq!(merge_entries(&vault, &incoming, now), merge_by_scanning(&vault, &incoming, now));
+            let prepared = prepare_import(&vault, incoming.clone());
+            let choices = &answers[..prepared.conflicts().len()];
+            let (merged, report) = prepared.apply(&vault, choices, now).unwrap();
+
+            let (scanned, scanned_report, asked_about) = import_by_scanning(&vault, &incoming, choices, now);
+            proptest::prop_assert_eq!(prepared.conflicts().iter().map(|c| c.existing_id).collect::<Vec<_>>(), asked_about);
+            proptest::prop_assert_eq!((&merged, report), (&scanned, scanned_report));
+
+            // Every question names what the file's entry offers, and there
+            // is always something: it is never asked for nothing.
+            for conflict in prepared.conflicts() {
+                // (By its place, not its id: the vaults drawn here may hold
+                // an id twice, which no vault this crate opens does.)
+                let in_the_vault = &vault.entries[conflict.position];
+                let in_the_file = prepared.incoming_of(conflict);
+                proptest::prop_assert_eq!(in_the_vault.id, conflict.existing_id);
+                proptest::prop_assert!(!conflict.differs.is_empty());
+                proptest::prop_assert!(!nothing_to_choose(in_the_vault, in_the_file));
+                proptest::prop_assert_eq!((conflict.existing, conflict.incoming), (in_the_vault.code_settings(), in_the_file.code_settings()));
+            }
+
+            // Every entry of the file is accounted for, once.
+            proptest::prop_assert_eq!(report.added + report.updated + report.skipped, incoming.len());
+            // With nothing to ask, what was forecast is what happened; with
+            // something, the forecast is the part no answer changes.
+            let forecast = prepared.forecast();
+            proptest::prop_assert_eq!(
+                forecast.added + forecast.skipped + prepared.conflicts().len(),
+                incoming.len()
+            );
+            proptest::prop_assert!(report.added >= forecast.added && report.skipped >= forecast.skipped);
+            // Nothing in the vault changes without an answer: as many
+            // entries were edited, at most, as there were questions.
+            proptest::prop_assert!(report.updated <= prepared.conflicts().len());
+
+            // An import never deletes: every id that was live is live, in
+            // the place it had, and the only markers gone are those of
+            // entries that came back.
+            proptest::prop_assert_eq!(&ids_of(&merged)[..vault.entries.len()], &ids_of(&vault)[..]);
+            let live_now: HashSet<Uuid> = merged.entries.iter().map(|e| e.id).collect();
+            for tombstone in &vault.tombstones {
+                proptest::prop_assert!(merged.tombstones.contains(tombstone) || live_now.contains(&tombstone.id));
+            }
+            proptest::prop_assert!(merged.tombstones.iter().all(|t| vault.tombstones.contains(t)));
+            // And it adds no id twice: an id is live as often as it was, or
+            // once.
+            let times = |entries: &[Entry], id: Uuid| entries.iter().filter(|e| e.id == id).count();
+            for id in &live_now {
+                proptest::prop_assert_eq!(times(&merged.entries, *id), times(&vault.entries, *id).max(1));
+            }
+            // What it does not touch, it does not touch.
+            proptest::prop_assert_eq!((merged.vault_id, &merged.carried), (vault.vault_id, &vault.carried));
+            // Nothing an import does — no rule and no answer — takes a
+            // secret out of the vault, or brings a star, a place in the
+            // list, a date of creation or an unknown field from the file
+            // to an entry the vault had; and none winds an HOTP counter
+            // back. A name changes only on an entry the file holds as the
+            // same entry: under its id, with its secret.
+            for (position, (before, after)) in vault.entries.iter().zip(&merged.entries).enumerate() {
+                proptest::prop_assert_eq!(
+                    (after.id, &after.secret, after.favorite, after.sort, after.created_at, &after.ext),
+                    (before.id, &before.secret, before.favorite, before.sort, before.created_at, &before.ext)
+                );
+                if before.entry_type == EntryType::Hotp && after.entry_type == EntryType::Hotp {
+                    proptest::prop_assert!(after.counter.unwrap_or(0) >= before.counter.unwrap_or(0));
+                }
+                let found_by_its_id = vault.entries.iter().position(|e| e.id == before.id) == Some(position);
+                let is_in_the_file =
+                    found_by_its_id && incoming.iter().any(|in_the_file| in_the_file.id == before.id && in_the_file.secret == before.secret);
+                if !is_in_the_file {
+                    proptest::prop_assert_eq!((&after.issuer, &after.account), (&before.issuer, &before.account));
+                }
+            }
+            // And nothing of the vault changes without an answer: with no
+            // question, every entry it had is as it was.
+            if prepared.conflicts().is_empty() {
+                proptest::prop_assert_eq!(&merged.entries[..vault.entries.len()], &vault.entries[..]);
+            }
+
+            // "Keep the vault's" for every question: none of the entries
+            // asked about has changed in any way, and none of the file's
+            // entries that were asked about is in the vault.
+            let keep_all = vec![ConflictChoice::KeepExisting; prepared.conflicts().len()];
+            let (kept, kept_report) = prepared.apply(&vault, &keep_all, now).unwrap();
+            proptest::prop_assert_eq!(kept_report.skipped, forecast.skipped + prepared.conflicts().len());
+            proptest::prop_assert_eq!((kept_report.added, kept_report.updated), (forecast.added, 0));
+            // The vault's entries are all as they were, and what came in
+            // is what was forecast and nothing that was asked about.
+            proptest::prop_assert_eq!(&kept.entries[..vault.entries.len()], &vault.entries[..]);
+            proptest::prop_assert_eq!(kept.entries.len(), vault.entries.len() + forecast.added);
+        }
+
+        /// Into an empty vault, every entry of a file comes in, exactly as
+        /// the file has it and in the file's order, and nothing is asked —
+        /// however many of them are the same account, with the same
+        /// settings or with others. (Each has an id of its own, as in
+        /// every file this app writes and every file an importer reads.)
+        #[test]
+        fn an_import_into_an_empty_vault_brings_in_every_entry_of_the_file(
+            entries in proptest::collection::vec(small_entry(), 0..12),
+            now in 0i64..8,
+        ) {
+            let file: Vec<Entry> = entries
+                .into_iter()
+                .enumerate()
+                .map(|(index, entry)| Entry { id: Uuid::from_u128(1_000 + index as u128), ..entry })
+                .collect();
+            let empty = VaultContents::new(Uuid::from_u128(77));
+
+            let prepared = prepare_import(&empty, file.clone());
+            proptest::prop_assert_eq!(prepared.conflicts(), []);
+            let (merged, report) = prepared.apply(&empty, &[], now).unwrap();
+            proptest::prop_assert_eq!(report, MergeReport { added: file.len(), updated: 0, skipped: 0 });
+            proptest::prop_assert_eq!(&merged.entries, &file);
+
+            // And the same file again, into the vault it has just filled,
+            // changes nothing and asks nothing: every entry is there under
+            // its id.
+            let again = prepare_import(&merged, file.clone());
+            proptest::prop_assert_eq!(again.conflicts(), []);
+            proptest::prop_assert_eq!(again.apply(&merged, &[], now).unwrap().0, merged.clone());
+
+            // So does a copy of it from an app that gives every entry a new
+            // id, as every third-party importer does: each is an account
+            // the vault has exactly.
+            let renumbered: Vec<Entry> =
+                file.iter().enumerate().map(|(index, entry)| Entry { id: Uuid::from_u128(2_000 + index as u128), ..entry.clone() }).collect();
+            let from_another_app = prepare_import(&merged, renumbered.clone());
+            proptest::prop_assert_eq!(from_another_app.conflicts(), []);
+            let (unchanged, report) = from_another_app.apply(&merged, &[], now).unwrap();
+            proptest::prop_assert_eq!(report, MergeReport { added: 0, updated: 0, skipped: file.len() });
+            proptest::prop_assert_eq!(&unchanged, &merged);
+
+            // And so does that copy after the vault's entries have been
+            // used and annotated: every HOTP counter moved on, every entry
+            // given a note where it had none. The file has nothing they
+            // lack.
+            let mut used = merged.clone();
+            for entry in &mut used.entries {
+                entry.counter = entry.counter.map(|counter| counter + 4);
+                if entry.entry_type == EntryType::Hotp && entry.counter.is_none() {
+                    entry.counter = Some(4);
+                }
+                if entry.note.as_deref().unwrap_or("").is_empty() {
+                    entry.note = Some("added on the phone".to_string());
+                }
+            }
+            let after_use = prepare_import(&used, renumbered);
+            proptest::prop_assert_eq!(after_use.conflicts(), []);
+            proptest::prop_assert_eq!(after_use.apply(&used, &[], now).unwrap().0, used);
+        }
+
+        /// A file imported a second time, into the vault as the first
+        /// import left it, asks nothing and changes nothing — whatever
+        /// the vault held before, and whatever was answered the first
+        /// time other than "keep the vault's" (which leaves the question
+        /// standing, to be asked again). Both for a file whose ids mean
+        /// something here — a backup, imported again as it is — and for
+        /// another app's, whose entries get new ids at every reading.
+        ///
+        /// It is the vault *as the import left it*: `FORMAT.md` §6 rule 4
+        /// says what an edit in between does, and a test above holds it.
+        #[test]
+        fn a_file_imported_again_into_the_vault_as_the_import_left_it_asks_nothing_and_changes_nothing(
+            live in proptest::collection::vec(small_entry(), 0..7),
+            deleted in proptest::collection::btree_set(10u128..14, 0..3),
+            incoming in proptest::collection::vec((small_entry(), proptest::bool::weighted(0.2)), 0..9),
+            answers in proptest::collection::vec(proptest::sample::select(vec![ConflictChoice::UseIncoming, ConflictChoice::KeepBoth]), 9),
+            from_another_app in proptest::bool::ANY,
+            now in 0i64..8,
+        ) {
+            // A vault as this crate opens one: every id on one live entry
+            // (0 to 6) or one tombstone (10 to 13).
+            let live: Vec<Entry> =
+                live.into_iter().enumerate().map(|(index, entry)| Entry { id: Uuid::from_u128(index as u128), ..entry }).collect();
+            let mut vault = VaultContents::with_entries(Uuid::from_u128(77), live);
+            vault.tombstones = deleted.into_iter().map(|id| Tombstone { id: Uuid::from_u128(id), deleted_at: 3 }).collect();
+
+            // The file. A backup's ids are whatever they are: live here
+            // (0 to 5), deleted here (some, 10 to 13), twice in the file,
+            // or new. Another app's are new at every reading.
+            let read = |reading: u128| -> Vec<Entry> {
+                incoming
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (entry, was_deleted_here))| {
+                        let id = if from_another_app {
+                            1_000 * reading + index as u128
+                        } else if *was_deleted_here {
+                            10 + entry.id.as_u128() % 4
+                        } else {
+                            entry.id.as_u128()
+                        };
+                        Entry { id: Uuid::from_u128(id), ..entry.clone() }
+                    })
+                    .collect()
+            };
+
+            let first = prepare_import(&vault, read(1));
+            let asked = first.conflicts().len();
+            let (merged, _) = first.apply(&vault, &answers[..asked], now).unwrap();
+
+            let again = prepare_import(&merged, read(2));
+            proptest::prop_assert_eq!(again.conflicts(), [], "asked the first time: {}", asked);
+            proptest::prop_assert_eq!(again.forecast(), ImportForecast { added: 0, skipped: incoming.len() });
+            let (unchanged, report) = again.apply(&merged, &[], now).unwrap();
+            proptest::prop_assert_eq!(report, MergeReport { added: 0, updated: 0, skipped: incoming.len() });
+            proptest::prop_assert_eq!(unchanged, merged);
+        }
+
+        /// What the file's entry is said to offer is exactly where the rule
+        /// finds something to choose; a question arises exactly then; and
+        /// "use the file's" changes exactly what the question showed — each
+        /// setting named, no setting not named, and nothing that is not a
+        /// setting — after which there is nothing left to choose.
+        #[test]
+        fn using_the_files_changes_exactly_what_the_question_showed_as_differing(
+            a in small_entry(),
+            b in small_entry(),
+            the_same_entry in proptest::bool::ANY,
+            now in 0i64..8,
+        ) {
+            // `a` in the vault, as a vault entry is: placed, starred,
+            // carrying a field from a later version.
+            let mut in_the_vault = a;
+            in_the_vault.favorite = true;
+            in_the_vault.sort = 7;
+            in_the_vault.ext.insert("later".to_string(), serde_json::json!({ "kept": [1, 2] }));
+            // `b` in the file, as one of the two kinds of pair: the same
+            // entry — under the vault entry's id, with its secret, and
+            // whatever names `b` has — or the same account under another
+            // id.
+            let in_the_file = if the_same_entry {
+                Entry { id: in_the_vault.id, secret: in_the_vault.secret.clone(), created_at: 3, ..b }
+            } else {
+                Entry {
+                    id: Uuid::from_u128(99),
+                    issuer: in_the_vault.issuer.clone(),
+                    account: in_the_vault.account.clone(),
+                    secret: in_the_vault.secret.clone(),
+                    created_at: 3,
+                    ..b
+                }
+            };
+
+            let offered = offered_by_the_file(&in_the_vault, &in_the_file);
+            proptest::prop_assert_eq!(offered.is_empty(), nothing_to_choose(&in_the_vault, &in_the_file));
+
+            let vault = VaultContents::with_entries(Uuid::from_u128(77), vec![in_the_vault.clone()]);
+            let prepared = prepare_import(&vault, vec![in_the_file.clone()]);
+            proptest::prop_assert_eq!(prepared.conflicts().is_empty(), offered.is_empty());
+            let Some(conflict) = prepared.conflicts().first() else {
+                // Nothing to choose: skipped, and the vault is as it was.
+                proptest::prop_assert_eq!(prepared.apply(&vault, &[], now).unwrap().0, vault);
+                return Ok(());
+            };
+            proptest::prop_assert_eq!(&conflict.differs, &offered);
+
+            let (merged, report) = prepared.apply(&vault, &[ConflictChoice::UseIncoming], now).unwrap();
+            proptest::prop_assert_eq!(report, MergeReport { added: 0, updated: 1, skipped: 0 });
+            proptest::prop_assert_eq!(merged.entries.len(), 1);
+            let after = &merged.entries[0];
+            proptest::prop_assert_eq!(after, &edited_from_the_file(&in_the_vault, &in_the_file, now));
+
+            // Each setting, as the app reads it: changed exactly if it was
+            // named.
+            let (was, is) = (in_the_vault.code_settings(), after.code_settings());
+            let note = |e: &Entry| e.note.clone().unwrap_or_default();
+            let changed = [
+                (Setting::Issuer, in_the_vault.issuer != after.issuer),
+                (Setting::Account, in_the_vault.account != after.account),
+                (Setting::Type, was.entry_type != is.entry_type),
+                (Setting::Algorithm, was.algorithm != is.algorithm),
+                (Setting::Digits, was.digits != is.digits),
+                (Setting::Period, was.period != is.period),
+                (Setting::Counter, was.counter != is.counter),
+                (Setting::Note, note(&in_the_vault) != note(after)),
+            ];
+            for (setting, changed) in changed {
+                proptest::prop_assert_eq!(changed, offered.contains(&setting), "{:?}", setting);
+            }
+            // A setting that was not named is not rewritten either: it is
+            // spelled as the vault spelled it.
+            if !offered.contains(&Setting::Period) {
+                proptest::prop_assert_eq!(after.period, in_the_vault.period);
+            }
+            if !offered.contains(&Setting::Counter) {
+                proptest::prop_assert_eq!(after.counter, in_the_vault.counter);
+            }
+            if !offered.contains(&Setting::Note) {
+                proptest::prop_assert_eq!(&after.note, &in_the_vault.note);
+            }
+            // A counter is never wound back.
+            if was.entry_type == EntryType::Hotp && is.entry_type == EntryType::Hotp {
+                proptest::prop_assert!(is.counter >= was.counter);
+            }
+            // Nothing that is not a setting is touched — and nothing of the
+            // file's entry that is not a setting is taken.
+            proptest::prop_assert_eq!(
+                (after.id, &after.secret, after.favorite, after.sort, after.created_at, &after.ext),
+                (in_the_vault.id, &in_the_vault.secret, true, 7, in_the_vault.created_at, &in_the_vault.ext)
+            );
+            // A name is offered only between two copies of one entry.
+            if !the_same_entry {
+                proptest::prop_assert!(!offered.contains(&Setting::Issuer) && !offered.contains(&Setting::Account));
+            }
+            proptest::prop_assert_eq!(after.updated_at, now);
+
+            // And then there is nothing left to choose: the same file again
+            // is skipped.
+            proptest::prop_assert_eq!(offered_by_the_file(after, &in_the_file), []);
+            let again = prepare_import(&merged, vec![in_the_file]);
+            proptest::prop_assert_eq!(again.conflicts(), []);
+            proptest::prop_assert_eq!(again.forecast(), ImportForecast { added: 0, skipped: 1 });
         }
     }
 
@@ -5295,6 +8366,86 @@ mod tests {
             let export = seal_export(&at, PASSPHRASE, FAST).unwrap();
             assert_eq!(open_vault_with_passphrase(&export, PASSPHRASE).unwrap().entries, at.entries, "{field}");
         }
+    }
+
+    #[test]
+    fn the_entries_that_keep_a_vault_from_being_exported_are_named_each_with_every_reason() {
+        use ExportBlock::{TextTooLong, UnknownFieldsTooLarge};
+        // Each thing that can be wrong with an entry, one character or one
+        // byte over, and the same at its limit.
+        type Change = Box<dyn Fn(&mut Entry, usize)>;
+        let unknown = |e: &mut Entry, over: usize| {
+            // `{"pad":"…"}` is 10 bytes around the padding.
+            e.ext.insert("pad".to_string(), JsonValue::String("x".repeat(MAX_IMPORT_ENTRY_UNKNOWN_BYTES - 10 + over)));
+        };
+        let faults: Vec<(ExportBlock, Change)> = vec![
+            (TextTooLong(TextField::Issuer), Box::new(|e, over| e.issuer = Some("i".repeat(255 + over)))),
+            (TextTooLong(TextField::Account), Box::new(|e, over| e.account = "a".repeat(255 + over))),
+            (TextTooLong(TextField::Note), Box::new(|e, over| e.note = Some("👍".repeat(4_096 + over)))),
+            (TextTooLong(TextField::Secret), Box::new(|e, over| e.secret = "A".repeat(1_024 + over).into())),
+            (UnknownFieldsTooLarge, Box::new(unknown)),
+        ];
+
+        // A vault no entry of which is in the way: nothing is named, and it
+        // is exportable — with every field of one entry exactly at its
+        // limit, too.
+        let mut fine = VaultContents::with_entries(Uuid::new_v4(), many_entries(4));
+        for (_, set) in &faults {
+            set(&mut fine.entries[2], 0);
+        }
+        assert_eq!(fine.entries[2].export_blocks().collect::<Vec<_>>(), []);
+        assert_eq!(fine.entries_blocking_export(), []);
+        assert_eq!(fine.check_exportable(), Ok(()));
+
+        // Each fault on its own: that entry is named, with that reason and
+        // no other, and the vault is refused.
+        for (block, set) in &faults {
+            let mut vault = fine.clone();
+            set(&mut vault.entries[1], 1);
+            assert_eq!(vault.entries_blocking_export(), [(vault.entries[1].id, vec![*block])], "{block:?}");
+            assert!(vault.check_exportable().is_err(), "{block:?}");
+        }
+
+        // Every fault at once on one entry, and two of them on another:
+        // every reason is given, in the order issuer, account, note,
+        // secret, unknown fields, and the entries in the vault's order.
+        let mut vault = fine.clone();
+        for (_, set) in &faults {
+            set(&mut vault.entries[3], 1);
+        }
+        (faults[2].1)(&mut vault.entries[0], 1);
+        (faults[4].1)(&mut vault.entries[0], 1);
+        assert_eq!(
+            vault.entries_blocking_export(),
+            [
+                (vault.entries[0].id, vec![TextTooLong(TextField::Note), UnknownFieldsTooLarge]),
+                (vault.entries[3].id, faults.iter().map(|(block, _)| *block).collect::<Vec<_>>()),
+            ]
+        );
+        // The refusal itself is the one it always was: the unknown data is
+        // said first, since no edit can put that right.
+        assert_eq!(vault.check_exportable(), Err(VaultError::Malformed(EXPORT_ENTRY_UNKNOWN_FIELDS_TOO_LARGE.to_string())));
+
+        // The two never disagree: over every combination of faults on a
+        // vault's entries, an entry is named exactly when the vault is
+        // refused on some entry's account.
+        for combination in 0u32..(1 << faults.len()) {
+            let mut vault = fine.clone();
+            for (bit, (_, set)) in faults.iter().enumerate() {
+                if combination & (1 << bit) != 0 {
+                    set(&mut vault.entries[bit % 4], 1);
+                }
+            }
+            let named = vault.entries_blocking_export();
+            assert_eq!(named.is_empty(), vault.check_exportable().is_ok(), "combination {combination:05b}");
+            assert_eq!(named.iter().map(|(_, blocks)| blocks.len()).sum::<usize>(), combination.count_ones() as usize);
+        }
+
+        // What cannot be laid at one entry's door is not: a vault with more
+        // accounts than a backup may hold is refused, and names none.
+        let too_many = VaultContents::with_entries(Uuid::new_v4(), many_entries(MAX_IMPORT_ENTRIES + 1));
+        assert!(too_many.check_exportable().is_err());
+        assert_eq!(too_many.entries_blocking_export(), []);
     }
 
     #[test]

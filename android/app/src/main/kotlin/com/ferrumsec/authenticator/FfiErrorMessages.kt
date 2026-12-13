@@ -106,7 +106,10 @@ object FfiErrorMessages {
             FieldLimits.Field.ACCOUNT -> "The account name is too long for Ferrum (255 characters at most)."
             FieldLimits.Field.NOTE -> "The note is too long for Ferrum (4,096 characters at most)."
             FieldLimits.Field.SECRET -> "The secret key is too long for Ferrum (1,024 characters at most)."
-            null -> "This isn't a valid Ferrum vault file."
+            // Not the core's refusal at all: text the core could not even be handed (half an
+            // emoji), stopped at the boundary (`CoreBoundary.kt`). The fields say this under
+            // themselves before anything is sent; this is the sentence if one ever does not.
+            null -> if (error.v1 == Core.UNUSABLE_TEXT) UNUSABLE_TEXT else "This isn't a valid Ferrum vault file."
         }
         is FfiVaultException.UnsupportedFormat ->
             "This isn't a Ferrum vault file."
@@ -168,5 +171,40 @@ object FfiErrorMessages {
             "This Proton Authenticator export was made by a version this app doesn't understand yet."
         is FfiVaultException.ProtonPasswordProtected ->
             "This Proton Authenticator export is password-protected. Export again without a password."
+
+        // ---- An import that asked which accounts to keep, and was not there to be answered ----
+        // The core ended it before the answer came (something else changed the vault, or
+        // another import was started), or was handed the wrong number of answers. Either way
+        // nothing was imported, and the way on is the same.
+        is FfiVaultException.NoImportWaiting, is FfiVaultException.WrongNumberOfChoices ->
+            ImportChoicesCopy.INTERRUPTED
+    }
+
+    /** For typed text the core could not be handed, where no field said so first. */
+    const val UNUSABLE_TEXT = "Something you entered has a character Ferrum can't use. Delete it and try again."
+
+    /**
+     * An import whose result could not be saved.
+     *
+     * In an import flow the core's `Io` is never about the picked file: the shell reads that
+     * itself and hands the core bytes or text (and says "This file couldn't be read." for its
+     * own failures to). What the core reads and writes is the vault — so `Io` there is the
+     * vault that could not be saved, and [forVaultError]'s sentence for it would send the user
+     * looking at a file that is fine. From `resolveImport`, `Malformed` is the save failing as
+     * well: what was sealed did not read back. Nothing was imported either way.
+     */
+    const val IMPORT_NOT_SAVED = "Ferrum couldn't save your vault. Nothing was imported."
+
+    /**
+     * An import that the core broke off instead of answering: not about the picked file, and
+     * not a refusal with a reason of its own. Every import screen says this for it (it comes to
+     * them in `ImportCall.Failed`); nothing of the core's own error is read to say it.
+     */
+    const val IMPORT_NOT_FINISHED = "Ferrum couldn't finish this import. Nothing was imported."
+
+    /** What a failed `import_*` call says: as [forVaultError], except that `Io` is the save. */
+    fun forImportError(error: FfiVaultException): String? = when (error) {
+        is FfiVaultException.Io -> IMPORT_NOT_SAVED
+        else -> forVaultError(error)
     }
 }

@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -29,16 +31,13 @@ import androidx.navigation.compose.rememberNavController
 import com.ferrumsec.authenticator.AppViewModel
 import com.ferrumsec.authenticator.FfiErrorMessages
 import com.ferrumsec.authenticator.LockState
-import com.ferrumsec.authenticator.PendingDraft
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
 import com.ferrumsec.authenticator.ui.theme.FerrumTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.ferrum_ffi.FfiEntry
-import uniffi.ferrum_ffi.FfiParseException
 import uniffi.ferrum_ffi.FfiVaultException
-import uniffi.ferrum_ffi.parseOtpauth
 
 /**
  * Nav destinations of the *unlocked* app (plus onboarding). The Lock screen is deliberately not
@@ -164,13 +163,13 @@ private fun UnlockedApp(activity: FragmentActivity, viewModel: AppViewModel) {
     // string — this is "the same confirmation screen a scan uses," not a parallel path (I3: this
     // effect never inspects the URI itself beyond handing it to that one call). And as with a
     // scan, nothing is added unless the user then taps Save on Confirm entry (FR-AC-5).
+    //
+    // While an import is asking which accounts to keep, and while the result of answering is
+    // on its screen, the link waits too (`canOpenDeepLink`):
+    // it opens once that has been confirmed or backed out of.
     LaunchedEffect(viewModel.pendingDeepLinkUri, viewModel.canOpenDeepLink) {
-        val uri = viewModel.takePendingDeepLink() ?: return@LaunchedEffect
-        try {
-            viewModel.setPendingDraftFrom(PendingDraft(parseOtpauth(uri)))
+        if (viewModel.openPendingDeepLink()) {
             navController.navigate(Routes.CONFIRM_ENTRY)
-        } catch (e: FfiParseException) {
-            viewModel.reportDeepLinkError(FfiErrorMessages.forParseError(e))
         }
     }
 
@@ -288,8 +287,8 @@ private fun UnlockedApp(activity: FragmentActivity, viewModel: AppViewModel) {
         }
         composable(Routes.IMPORT) { backStackEntry ->
             ImportScreen(
-                vaultRepository = viewModel.vaultRepository,
                 ownPickerAutoLock = viewModel.ownPickerAutoLock,
+                importChoices = viewModel.importChoices,
                 lastImportOutcome = viewModel.lastImportOutcome,
                 onBack = { navController.leave(backStackEntry) },
                 onGoogleAuth = { navController.navigate(Routes.IMPORT_GOOGLE_AUTH) },
@@ -300,7 +299,7 @@ private fun UnlockedApp(activity: FragmentActivity, viewModel: AppViewModel) {
         }
         composable(Routes.IMPORT_GOOGLE_AUTH) { backStackEntry ->
             ImportGoogleAuthScreen(
-                vaultRepository = viewModel.vaultRepository,
+                importChoices = viewModel.importChoices,
                 onBack = { navController.leave(backStackEntry) },
                 onDone = { outcome ->
                     viewModel.recordImportOutcome(outcome)
@@ -310,7 +309,7 @@ private fun UnlockedApp(activity: FragmentActivity, viewModel: AppViewModel) {
         }
         composable(Routes.IMPORT_PLAIN_LIST) { backStackEntry ->
             ImportPlainListScreen(
-                vaultRepository = viewModel.vaultRepository,
+                importChoices = viewModel.importChoices,
                 onBack = { navController.leave(backStackEntry) },
                 onDone = { outcome ->
                     viewModel.recordImportOutcome(outcome)
@@ -320,8 +319,8 @@ private fun UnlockedApp(activity: FragmentActivity, viewModel: AppViewModel) {
         }
         composable(Routes.IMPORT_OTHER_APPS) { backStackEntry ->
             ImportOtherAppsScreen(
-                vaultRepository = viewModel.vaultRepository,
                 ownPickerAutoLock = viewModel.ownPickerAutoLock,
+                importChoices = viewModel.importChoices,
                 onBack = { navController.leave(backStackEntry) },
                 onDone = { outcome ->
                     viewModel.recordImportOutcome(outcome)
@@ -434,11 +433,14 @@ private fun UnlockedApp(activity: FragmentActivity, viewModel: AppViewModel) {
                         // text; only the copy changed here.
                         title = { Text(text = "You may already have this account", color = FerrumColors.TextPrimary) },
                         text = {
+                            // Scrolls: the name in it may be 255 characters, and a dialog cuts
+                            // off what it cannot fit rather than scrolling it.
                             Text(
                                 text = "An account that looks the same — " +
                                     "${duplicate.issuer ?: duplicate.account} — is already in your " +
                                     "vault. Add this one as well?",
                                 color = FerrumColors.TextSecondary,
+                                modifier = Modifier.verticalScroll(rememberScrollState()),
                             )
                         },
                         confirmButton = {

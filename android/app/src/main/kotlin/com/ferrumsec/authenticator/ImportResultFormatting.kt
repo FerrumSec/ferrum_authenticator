@@ -14,12 +14,17 @@ object ImportResultFormatting {
      * FR-IM-2: "explicit callout for the `unsupported` count... rather than silently dropping
      * them." Returns `null` when there is nothing to call out (every account in the batch could
      * be converted).
+     *
+     * The count is every record the code held that was left out, for any reason — a type, an
+     * algorithm or a digit count this app does not support, no secret, or a name or secret over
+     * its length limit — and the one number does not tell them apart. So it says "could not be
+     * imported". It used to say they "use an unsupported algorithm", which was untrue of most
+     * of them.
      */
-    fun unsupportedCalloutOrNull(unsupported: UInt): String? {
-        if (unsupported == 0u) return null
-        val plural = if (unsupported == 1u) "" else "s"
-        val verb = if (unsupported == 1u) "uses" else "use"
-        return "$unsupported account$plural $verb an unsupported algorithm and ${if (unsupported == 1u) "was" else "were"} skipped."
+    fun unsupportedCalloutOrNull(unsupported: UInt): String? = when (unsupported) {
+        0u -> null
+        1u -> "1 account could not be imported."
+        else -> "$unsupported accounts could not be imported."
     }
 
     /** FR-IM-3: one line per bad line, naming the specific reason — never just "some lines failed." */

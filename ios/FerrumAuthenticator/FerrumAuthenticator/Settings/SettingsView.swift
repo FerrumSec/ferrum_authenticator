@@ -31,6 +31,15 @@
 //  live artboard has no node for at all, pointing a rejected-code question
 //  at device clock drift (FR-CD-5) rather than a network time check (I1).
 //
+//  2026-12-13: this sheet cannot be swiped away while an import started
+//  inside it is out — a backup being opened, or an import that asked being
+//  carried out (`SheetDismissalLock`). The modifier that does it is here,
+//  on the content the sheet is rooted in, because that is where it is
+//  documented to work; the screens that know an import is out are pushed
+//  several levels down, and hold the lock this view hands to `ImportView`.
+//  It stops a swipe only: "Done" below, and the vault locking, dismiss the
+//  sheet as before.
+//
 
 import LocalAuthentication
 import SwiftUI
@@ -43,6 +52,9 @@ struct SettingsView: View {
     // inside it — see `ImportView`'s own header comment for the bug that
     // caused and the fix.
     @State private var path = NavigationPath()
+    /// Held by the import screens pushed below while an import is out;
+    /// keeps this sheet from being swiped away meanwhile.
+    @StateObject private var dismissalLock = SheetDismissalLock()
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -76,7 +88,7 @@ struct SettingsView: View {
                 case .export:
                     ExportView()
                 case .importFlow:
-                    ImportView(path: $path)
+                    ImportView(path: $path, sheetLock: dismissalLock)
                 }
             }
             .navigationDestination(for: SettingsInfoRoute.self) { route in
@@ -90,6 +102,9 @@ struct SettingsView: View {
                 }
             }
         }
+        // On the sheet's own content, not on a screen pushed inside it
+        // (see the note at the top).
+        .interactiveDismissDisabled(dismissalLock.isLocked)
     }
 
     // MARK: SECURITY

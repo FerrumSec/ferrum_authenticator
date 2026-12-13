@@ -112,7 +112,7 @@ class ThirdPartyImportInstrumentedTest {
             val result = handle.importCxf(cxfJson)
 
             assertEquals(2u, result.total)
-            assertEquals(1, result.report.added.toInt())
+            assertEquals(1, result.outcome.imported.added.toInt())
             assertEquals(1, result.skipped.size)
             assertTrue(
                 "the skipped reason must mention HOTP, not just 'skipped'",
@@ -159,7 +159,7 @@ class ThirdPartyImportInstrumentedTest {
             val result = handle.importAegis(aegisJson)
 
             assertEquals(2u, result.total)
-            assertEquals(1, result.report.added.toInt())
+            assertEquals(1, result.outcome.imported.added.toInt())
             assertEquals(1, result.skipped.size)
 
             val listed = handle.listEntries()

@@ -129,9 +129,14 @@ class VaultSessionInstrumentedTest {
         assertLocked("importProton") { handle.importProton("{}") }
         assertLocked("importGoogleMigration") { handle.importGoogleMigration("otpauth-migration://offline?data=AA") }
         assertLocked("importFerrumvault") { handle.importFerrumvault(byteArrayOf(1, 2, 3), passphrase) }
+        // An import that was waiting for choices went with the lock; so does any answer to it:
+        assertLocked("resolveImport") { handle.resolveImport(1uL, emptyList()) }
+        assertLocked("cancelImport") { handle.cancelImport(1uL) }
+        assertLocked("entriesBlockingExport") { handle.entriesBlockingExport() }
 
-        // Locking again does nothing, and nothing above wrote anything.
-        handle.lock()
+        // Locking again does nothing, and nothing above wrote anything. (On the core's own
+        // handle: the one the app is given refuses to be locked from a screen at all.)
+        repository.lastEndedSession!!.handle.lock()
         assertArrayEquals("the vault file, byte for byte", before, scratch.vaultFile.readBytes())
         assertFalse("no temporary file was left beside it", File(scratch.vaultFile.path + ".tmp").exists())
 
@@ -265,11 +270,13 @@ class VaultSessionInstrumentedTest {
             val importing = async(Dispatchers.Default) {
                 runCatching {
                     // What ImportScreen does: the import in its session, then publish.
-                    val report = viewModel.vaultRepository.inSession { handle ->
+                    val result = viewModel.vaultRepository.inSession { handle ->
                         withContext(Dispatchers.IO) { handle.importFerrumvault(export, passphrase) }
                     }
                     published = true
-                    viewModel.recordImportOutcome(ImportOutcome.FerrumVault(report))
+                    viewModel.recordImportOutcome(
+                        ImportOutcome.FerrumVault(result.outcome.imported, result.total, result.skipped),
+                    )
                 }.exceptionOrNull()
             }
             delay(60) // the import is deriving its key (Argon2id, 64 MiB): the lock lands now
@@ -294,7 +301,9 @@ class VaultSessionInstrumentedTest {
         val export = exportFromAnotherVault()
         val repository = openRepository()
 
-        val report = repository.inSession { handle -> withContext(Dispatchers.IO) { handle.importFerrumvault(export, passphrase) } }
+        val report = repository.inSession { handle ->
+            withContext(Dispatchers.IO) { handle.importFerrumvault(export, passphrase) }
+        }.outcome.imported
 
         assertEquals(FfiMergeReport(added = 1u, updated = 0u, skipped = 0u), report)
         assertEquals(2, repository.requireHandle().listEntries().size)

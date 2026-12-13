@@ -27,6 +27,7 @@ class ScannedCodeLedger(private val retryCooldownMillis: Long = 1_500L) {
     private data class Fingerprint(val length: Int, val hash: Long)
 
     private val imported = HashSet<Fingerprint>()
+    private val declined = HashSet<Fingerprint>()
     private var inFlight: Fingerprint? = null
     private var retryNotBeforeMillis = Long.MIN_VALUE
 
@@ -41,7 +42,7 @@ class ScannedCodeLedger(private val retryCooldownMillis: Long = 1_500L) {
         if (inFlight != null) return false
         if (nowMillis < retryNotBeforeMillis) return false
         val fingerprint = fingerprintOf(decoded)
-        if (fingerprint in imported) return false
+        if (fingerprint in imported || fingerprint in declined) return false
         inFlight = fingerprint
         return true
     }
@@ -49,6 +50,18 @@ class ScannedCodeLedger(private val retryCooldownMillis: Long = 1_500L) {
     /** The in-flight import succeeded: that code is done for good. */
     fun finishImported() {
         inFlight?.let { imported.add(it) }
+        inFlight = null
+    }
+
+    /**
+     * The in-flight code asked which accounts to keep and the user backed out: nothing was
+     * imported, and it is not offered again on this screen. It does not count as imported. (A
+     * code that merely failed may be tried again; one the user has said no to, with the camera
+     * still on it, would otherwise put the same questions back in front of them every second
+     * and a half.)
+     */
+    fun finishDeclined() {
+        inFlight?.let { declined.add(it) }
         inFlight = null
     }
 

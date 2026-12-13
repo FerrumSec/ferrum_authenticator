@@ -745,9 +745,13 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_add_entry(
     ): Int
+    external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_cancel_import(
+    ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_current_code(
     ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_delete_entry(
+    ): Int
+    external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_entries_blocking_export(
     ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_entry_otpauth_uri(
     ): Int
@@ -787,6 +791,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_reorder(
     ): Int
+    external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_resolve_import(
+    ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_set_favorite(
     ): Int
     external fun uniffi_ferrum_ffi_checksum_method_vaulthandle_update_entry(
@@ -822,10 +828,14 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_add_entry(`ptr`: Long,`draft`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_ferrum_ffi_fn_method_vaulthandle_cancel_import(`ptr`: Long,`importId`: Long,uniffi_out_err: Pointer, 
+    ): Unit
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_current_code(`ptr`: Long,`entryId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_delete_entry(`ptr`: Long,`id`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_ferrum_ffi_fn_method_vaulthandle_entries_blocking_export(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_entry_otpauth_uri(`ptr`: Long,`id`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_export_cxf(`ptr`: Long,uniffi_out_err: Pointer, 
@@ -864,6 +874,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_reorder(`ptr`: Long,`orderedIds`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_ferrum_ffi_fn_method_vaulthandle_resolve_import(`ptr`: Long,`importId`: Long,`choices`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_set_favorite(`ptr`: Long,`id`: RustBuffer.ByValue,`favorite`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ferrum_ffi_fn_method_vaulthandle_update_entry(`ptr`: Long,`id`: RustBuffer.ByValue,`issuer`: RustBuffer.ByValue,`account`: RustBuffer.ByValue,`note`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -1003,22 +1015,28 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ferrum_ffi_checksum_func_generate() and 0xFFFF) != 27192) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_func_parse_otpauth() and 0xFFFF) != 37571) {
+    if ((lib.uniffi_ferrum_ffi_checksum_func_parse_otpauth() and 0xFFFF) != 22209) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_func_validate_manual_entry() and 0xFFFF) != 54786) {
+    if ((lib.uniffi_ferrum_ffi_checksum_func_validate_manual_entry() and 0xFFFF) != 41269) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_func_passphrase_strength() and 0xFFFF) != 34830) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_add_entry() and 0xFFFF) != 50708) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_add_entry() and 0xFFFF) != 33701) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_cancel_import() and 0xFFFF) != 32101) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_current_code() and 0xFFFF) != 25139) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_delete_entry() and 0xFFFF) != 16444) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_entries_blocking_export() and 0xFFFF) != 52693) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_entry_otpauth_uri() and 0xFFFF) != 4223) {
@@ -1030,46 +1048,46 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_export_otpauth_list() and 0xFFFF) != 42486) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_export_to_passphrase() and 0xFFFF) != 24243) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_export_to_passphrase() and 0xFFFF) != 32761) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_find_duplicate() and 0xFFFF) != 7060) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_find_duplicate() and 0xFFFF) != 36098) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_generate_hotp_code() and 0xFFFF) != 1547) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_has_changed_since() and 0xFFFF) != 802) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_has_changed_since() and 0xFFFF) != 25918) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_aegis() and 0xFFFF) != 63453) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_aegis() and 0xFFFF) != 28750) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_cxf() and 0xFFFF) != 5615) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_cxf() and 0xFFFF) != 15880) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_ente() and 0xFFFF) != 47620) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_ente() and 0xFFFF) != 33136) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_ferrumvault() and 0xFFFF) != 3964) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_ferrumvault() and 0xFFFF) != 55946) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_google_migration() and 0xFFFF) != 41328) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_google_migration() and 0xFFFF) != 49185) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_plain_otpauth_list() and 0xFFFF) != 11010) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_plain_otpauth_list() and 0xFFFF) != 60018) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_proton() and 0xFFFF) != 25362) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_proton() and 0xFFFF) != 47744) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_twofas() and 0xFFFF) != 29147) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_twofas() and 0xFFFF) != 33006) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_list_entries() and 0xFFFF) != 39432) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_lock() and 0xFFFF) != 41997) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_lock() and 0xFFFF) != 6616) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_next_code() and 0xFFFF) != 63187) {
@@ -1078,10 +1096,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_reorder() and 0xFFFF) != 60383) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_resolve_import() and 0xFFFF) != 5159) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_set_favorite() and 0xFFFF) != 32257) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_update_entry() and 0xFFFF) != 59343) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_update_entry() and 0xFFFF) != 60256) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_constructor_vaulthandle_new() and 0xFFFF) != 21520) {
@@ -1523,8 +1544,39 @@ public interface VaultHandleInterface {
      * Assigns `id`/`created_at`/`updated_at`, appends `draft` as a new
      * entry, reseals, and rewrites the file (FR-AC-5: nothing is written
      * until this is called, i.e. until the user confirms).
+     *
+     * A draft is held to what an entry of an imported backup is held to
+     * (`FORMAT.md` §6 rule 6): a secret that is Base32 and decodes to at
+     * least one byte, 6 to 8 digits, a TOTP period of 15 to 300 seconds,
+     * an issuer and an account name of at most 255 characters each and a
+     * secret of at most 1,024 as it is spelled (640 bytes) — a character
+     * being one Unicode scalar value. One that is not is refused with
+     * [`FfiVaultError::Malformed`] and a fixed text, and nothing is
+     * changed; nothing is ever shortened to fit. A draft that
+     * [`crate::parse_otpauth`] or [`crate::validate_manual_entry`]
+     * returned has passed all of it already. So an account that can be
+     * added here is one this app's own backup brings back.
+     *
+     * Adding is not refused for an account the vault already has — that
+     * is what [`Self::find_duplicate`] is for, and the user may keep both.
      */
     fun `addEntry`(`draft`: FfiEntryDraft): FfiEntry
+    
+    /**
+     * Drops the import that is waiting in this handle under `import_id`,
+     * without importing anything: the vault and its file are as they were
+     * before the `import_*` call, and the import's copy of the file's
+     * secrets is overwritten before this returns.
+     *
+     * Does nothing — and is not an error — if no import with that
+     * `import_id` is waiting: it has been ended already, which is all a
+     * cancel asks for. An import waiting under another `import_id` is
+     * left alone.
+     *
+     * Fails only with [`FfiVaultError::Locked`], on a handle that has been
+     * locked (the import was wiped by the lock).
+     */
+    fun `cancelImport`(`importId`: kotlin.ULong)
     
     /**
      * Generates the current code for the entry with id `entry_id`, using
@@ -1551,6 +1603,38 @@ public interface VaultHandleInterface {
      * file and still in the list.
      */
     fun `deleteEntry`(`id`: kotlin.String)
+    
+    /**
+     * The accounts that keep this vault from being exported as a
+     * `.ferrumvault` backup, each with every reason it does — so that the
+     * app can name them, which [`Self::export_to_passphrase`]'s refusal
+     * (one fixed text for the whole vault) cannot.
+     *
+     * An account is listed if its issuer or name is longer than 255
+     * characters, its note longer than 4,096, its secret longer than 1,024
+     * (640 bytes), or it carries more than 64 KiB of data this version
+     * does not recognise: this version's own import would leave such an
+     * account out, so a backup holding it is not written. No account this
+     * version adds, edits or imports is one — only a vault from before
+     * those limits, or last saved by a later version, holds any — so the
+     * list is empty for almost every vault. A long issuer, name or note is
+     * put right by an edit that shortens it; an account with a long
+     * secret, or with too much unrecognised data, has to be removed here
+     * (or exported by the version that stored that data).
+     *
+     * The accounts are in the vault's stored order, which is not the order
+     * of [`Self::list_entries`]: match them by `entry_id`. No secret is
+     * returned, and no text.
+     *
+     * An empty list does not promise that an export will succeed: a vault
+     * of more than 5,000 accounts, or one whose backup would be larger
+     * than 8 MiB, is refused too, and that is no one account's doing.
+     *
+     * Reads only: an import waiting for the user's choices is left as it
+     * is. Fails with [`FfiVaultError::Locked`] — and only with that —
+     * once the handle has been locked.
+     */
+    fun `entriesBlockingExport`(): List<FfiExportBlocker>
     
     /**
      * Returns the one `otpauth://` URI for a single live entry (FR-OR-5,
@@ -1626,9 +1710,27 @@ public interface VaultHandleInterface {
      *
      * The file is sealed under a key generated for this one export; the
      * device's vault key is not in it in any form. It holds the live
-     * entries (no tombstones). A vault this version's own import would
-     * refuse — more than 5,000 accounts, or a file over 8 MiB — is not
-     * exported: [`FfiVaultError::Malformed`] with a fixed text.
+     * entries (no tombstones).
+     *
+     * **A backup this returns is one this version restores in full.**
+     * Before the bytes are returned they are opened again — the passphrase
+     * slot unwrapped as the person restoring it will unwrap it — and
+     * compared with the vault, entry by entry and field by field; an
+     * export that does not read back is an error, never a file. And a
+     * vault this version's own import would refuse, or bring back short,
+     * is not exported at all — [`FfiVaultError::Malformed`] with a fixed
+     * text, before any key is derived or (for the size) once it is sealed:
+     *
+     * - more than 5,000 accounts, or a file over 8 MiB;
+     * - an account with an issuer or a name longer than 255 characters, a
+     * note longer than 4,096 or a secret longer than 1,024 — which only
+     * a vault from before those limits, or from a later version, can
+     * hold;
+     * - an account carrying more than 64 KiB of data this version does not
+     * recognise — which only a later version can have stored.
+     *
+     * [`Self::entries_blocking_export`] says which accounts those last two
+     * are, and why.
      *
      * Slow (one Argon2id derivation, about a second): call it off the main
      * thread. The vault is not held while the key is derived, so codes
@@ -1644,9 +1746,9 @@ public interface VaultHandleInterface {
      * same account as one already in this vault (FR-AC-6), per
      * `FORMAT.md` merge rule 2 (same `secret` + `issuer` + `account`).
      *
-     * The comparison happens entirely inside Rust (`vault::find_duplicate`,
-     * the exact comparator `vault::merge_entries` already uses for bulk
-     * import, not a second one written here); only a match/no-match and
+     * The comparison happens entirely inside Rust (`vault::find_duplicate`:
+     * the three fields an import also takes to mean "the same account",
+     * not a second rule written here); only a match/no-match and
      * the matched *existing* entry's non-secret fields — [`FfiEntry`] has
      * no `secret` field at all — ever cross back out. The shell never sees
      * any existing entry's secret through this call, even on a match.
@@ -1692,6 +1794,14 @@ public interface VaultHandleInterface {
      * itself. A delete counts too — it also means the last export is
      * stale.
      *
+     * **An account an import adds from a `.ferrumvault` file does not
+     * count unless its own `updated_at` is later**: it keeps the file's
+     * dates, also when it comes in under a new `id`. (An account from
+     * another app's file is dated at its import, and one restored over
+     * its deletion, or edited by an answer, is dated then: those count.)
+     * Whether the reminder should speak after such an import is open
+     * (`docs/FIXPLAN.md`, 2026-12-12).
+     *
      * Fails with [`FfiVaultError::Locked`] — and only with that — once the
      * handle has been locked: a locked handle cannot say.
      */
@@ -1703,14 +1813,24 @@ public interface VaultHandleInterface {
      * build deliberately does not implement Aegis's own scrypt+AES-GCM-256
      * scheme (invariant I4: no second, hastily-added crypto primitive);
      * the user is expected to re-export from Aegis without encryption.
+     *
+     * The result is as for [`Self::import_cxf`].
      */
     fun `importAegis`(`text`: kotlin.String): FfiThirdPartyImportResult
     
     /**
      * Imports a CXF 1.0 JSON export (FR-IM-4). CXF has no HOTP credential
-     * type — any HOTP-shaped credential is skipped and counted (via
+     * type — any HOTP-shaped credential is skipped and listed (in
      * `skipped`), never silently dropped, same as every unsupported
-     * credential type/algorithm/out-of-range field in this format.
+     * credential type/algorithm/out-of-range field in this format, and
+     * every record with a text over its length limit.
+     *
+     * The result's `outcome` is as for [`Self::import_ferrumvault`]: the
+     * usable records are imported, or they wait for the user's choices
+     * and nothing has changed. `total` and `skipped` are the same either
+     * way, and a record in `skipped` is in none of the outcome's counts.
+     * The same holds for [`Self::import_aegis`], [`Self::import_twofas`]
+     * and [`Self::import_proton`].
      */
     fun `importCxf`(`text`: kotlin.String): FfiThirdPartyImportResult
     
@@ -1721,40 +1841,100 @@ public interface VaultHandleInterface {
      * isn't a second parser), exposed under its own name so a shell can
      * label the Ente Auth import flow without the caller needing to know
      * the two formats happen to coincide.
+     *
+     * The result is as for [`Self::import_plain_otpauth_list`].
      */
     fun `importEnte`(`text`: kotlin.String): FfiPlainListImportResult
     
     /**
      * Imports a `.ferrumvault` export file (FR-IM-1): opens `bytes` with
      * `passphrase`, then merges the result into this handle's existing
-     * entries (`vault::merge_entries`, matched by `id` — these entries
-     * came from another Ferrum vault, so their ids are meaningful and are
-     * *not* replaced, unlike the third-party importers below).
+     * entries (`FORMAT.md` §6; matched by `id` — these entries came from
+     * another Ferrum vault, so their ids are meaningful and are *not*
+     * replaced, unlike the third-party importers below).
      *
      * Only the file's live entries are merged in. An entry that was
-     * deleted here and is in the file is restored; nothing here is ever
-     * deleted by an import.
+     * deleted here and is in the file comes back if the import brings it
+     * in under its own `id` — not if the phone already has that account
+     * with nothing to choose (it is skipped), or the answer about it is
+     * to keep the phone's or to use the file's. Nothing here is ever
+     * deleted by an import. Two entries of one file are never taken for
+     * duplicates of each other: a backup of a vault in which the same
+     * account was kept twice brings back both.
+     *
+     * **An entry of the file with the `id` of an entry here** — which
+     * only a `.ferrumvault` file can have — **is that entry if it has the
+     * same secret**, and is then set beside it like any other pair
+     * (below): skipped if it offers nothing the phone's has not got, or
+     * if the phone has that version of the account elsewhere, and asked
+     * about otherwise. Which of the two was changed later decides
+     * nothing, and nothing of the file's copy is taken without an answer
+     * — not its favourite mark, its place in the list or its dates. With
+     * another secret it is another entry (`FORMAT.md` §6 rule 1): it
+     * never touches the one here, and if it comes in, it comes in under
+     * a new `id`. No import takes a secret out of the vault.
+     *
+     * **What the result says** — and the same holds for every `import_*`
+     * method. Its `outcome` is one of two things:
+     *
+     * - [`FfiImportOutcome::Imported`]: the import has been merged, read
+     * back and saved, and `report` is what it did;
+     * - [`FfiImportOutcome::NeedsChoices`]: the file holds entries this
+     * vault already has — under the same `id`, or as the same account
+     * (secret, issuer and account name) under another — and offers
+     * something the vault's entry has not got,
+     * and **nothing has been imported or changed**. The import waits in
+     * this handle. Show `conflicts`, then call [`Self::resolve_import`]
+     * with one choice for each, or [`Self::cancel_import`].
+     *
+     * Of such a pair, the app asks only when the file offers something
+     * the phone does not have. An entry of the file that offers nothing
+     * is skipped without a question: the same type, algorithm, digits
+     * and period as the phone's entry, a counter that is not ahead of
+     * the phone's, no note or the phone's own — and, for a copy of the
+     * same entry, no issuer or account name or the phone's own. (So a
+     * file from an app that keeps no notes asks
+     * nothing about accounts annotated on the phone, and an old export
+     * does not offer to wind an HOTP counter back.) And a phone entry
+     * whose version the file itself holds is not what the file's other
+     * entries of that account are measured against: those are the file's
+     * other accounts of that name, and come in without a question.
+     *
+     * Either way the result also lists what the file held that could not
+     * be used at all — here, `skipped`: each entry that could not be an
+     * account in this vault, with its position in the file, its name and
+     * the reason (no secret a code could come from, digits outside 6 to
+     * 8, a TOTP period outside 15 to 300 seconds, an issuer, account
+     * name, note or secret over its length limit, or more than 64 KiB of
+     * data this version does not recognise). Such an entry is left out
+     * whole: it replaces nothing, restores nothing, is never asked about,
+     * and is in none of the outcome's counts. `total` is every live entry
+     * the file held. A `created_at`/`updated_at` later than the import is
+     * taken as the time of the import.
      *
      * A wrong passphrase (or a corrupted file) fails via
      * [`vault::open_vault_with_passphrase`]'s own error *before* this
-     * method touches `self`'s state at all — nothing already in the
-     * vault is ever mutated by a failed import. So does a file over the
-     * limits every import is held to (`FORMAT.md` §10): more than 8 MiB or
-     * more than 5,000 entries is [`FfiVaultError::Malformed`], and a
-     * passphrase slot asking for Argon2id parameters above 256 MiB, 10
-     * passes or 16 lanes is [`FfiVaultError::Kdf`], refused before any key
-     * is derived. Each carries a fixed text. The other `import_*` methods
-     * apply the same size and count limits to their own formats, reported
-     * through each format's own `…Malformed` variant.
+     * method touches the vault at all — nothing already in the vault is
+     * ever mutated by a failed import. So does a file over the limits
+     * every import is held to (`FORMAT.md` §10): more than 8 MiB or more
+     * than 5,000 entries is [`FfiVaultError::Malformed`], and a passphrase
+     * slot asking for Argon2id parameters above 256 MiB, 10 passes or 16
+     * lanes is [`FfiVaultError::Kdf`], refused before any key is derived.
+     * Each carries a fixed text. The other `import_*` methods apply the
+     * same size and count limits to their own formats, reported through
+     * each format's own `…Malformed` variant.
+     *
+     * **Starting an import ends one that was waiting**, whether or not the
+     * new one succeeds: at most one waits, and it is never the one before.
      *
      * Slow (one Argon2id derivation): call it off the main thread. The
      * vault is not held while the file is opened; if the handle is locked
      * meanwhile, the import fails with [`FfiVaultError::Locked`] and
-     * nothing is merged or written. The same holds for every `import_*`
-     * method. The core's copy of `passphrase` is overwritten before this
-     * returns.
+     * nothing is merged, written or left waiting. The same holds for every
+     * `import_*` method. The core's copy of `passphrase` is overwritten
+     * before this returns.
      */
-    fun `importFerrumvault`(`bytes`: kotlin.ByteArray, `passphrase`: kotlin.String): FfiMergeReport
+    fun `importFerrumvault`(`bytes`: kotlin.ByteArray, `passphrase`: kotlin.String): FfiFerrumVaultImportResult
     
     /**
      * Imports one scanned Google Authenticator migration QR code
@@ -1762,14 +1942,30 @@ public interface VaultHandleInterface {
      * complete, independently-decodable batch; call this once per
      * scanned code and use the returned `batch_index`/`batch_size` (when
      * present) to show "n of m" progress across several scans.
+     *
+     * The result's `outcome` is as for [`Self::import_ferrumvault`]: the
+     * batch is imported, or it waits for the user's choices and nothing
+     * has changed. A batch that waits has to be resolved or cancelled
+     * before the next code is imported — importing the next one ends it.
+     *
+     * `unsupported` is how many of the code's accounts were left out, for
+     * any reason: a type, algorithm or digit count this app does not
+     * support, no secret, or a name or secret over its length limit. It is
+     * not only "an unsupported algorithm".
      */
     fun `importGoogleMigration`(`migrationUri`: kotlin.String): FfiGoogleMigrationImportResult
     
     /**
      * Imports a plain `otpauth://` list, one URI per line (FR-IM-3). Bad
      * lines never fail the whole batch — every good line is still
-     * parsed, merged, and persisted; bad lines come back separately with
-     * their line number and the specific parse failure.
+     * parsed and imported; bad lines come back separately with their line
+     * number and the specific parse failure. A line whose issuer or
+     * account name is longer than 255 characters, or whose secret is
+     * longer than 640 bytes, is a bad line: nothing is cut to fit.
+     *
+     * The result's `outcome` is as for [`Self::import_ferrumvault`]: the
+     * good lines are imported, or they wait for the user's choices and
+     * nothing has changed. `bad_lines` is the same either way.
      *
      * The one way the whole list is refused is the import limits: more
      * than 8 MiB of text, more than 5,000 accounts, or more than 5,000 bad
@@ -1787,6 +1983,8 @@ public interface VaultHandleInterface {
      * password-protected Proton Authenticator export fails with
      * [`FfiVaultError::ProtonPasswordProtected`], for the same reason as
      * [`Self::import_aegis`]/[`Self::import_twofas`].
+     *
+     * The result is as for [`Self::import_cxf`].
      */
     fun `importProton`(`text`: kotlin.String): FfiThirdPartyImportResult
     
@@ -1795,6 +1993,8 @@ public interface VaultHandleInterface {
      * (password-protected) 2FAS backup fails with
      * [`FfiVaultError::TwoFasEncrypted`] for the same reason as
      * [`Self::import_aegis`] — no second KDF/cipher scheme added here.
+     *
+     * The result is as for [`Self::import_cxf`].
      */
     fun `importTwofas`(`text`: kotlin.String): FfiThirdPartyImportResult
     
@@ -1825,7 +2025,10 @@ public interface VaultHandleInterface {
      * When this returns:
      *
      * - the vault key and every entry's secret held by this handle have
-     * been overwritten in memory;
+     * been overwritten in memory — and so have the secrets of an import
+     * that was waiting for the user's choices, which is gone: it is not
+     * resolved and cannot be, and the file has to be imported again
+     * after unlocking;
      * - every later call on this handle fails with
      * [`FfiVaultError::Locked`], having read nothing and written
      * nothing. There is no unlocking it: after the user unlocks the app
@@ -1887,6 +2090,62 @@ public interface VaultHandleInterface {
     fun `reorder`(`orderedIds`: List<kotlin.String>)
     
     /**
+     * Carries out the import that is waiting in this handle — the one an
+     * `import_*` call returned [`FfiImportOutcome::NeedsChoices`] for,
+     * with that `import_id` — using `choices`: one for each of its
+     * `conflicts`, in the same order.
+     *
+     * Everything the import does happens here, in one save: the entries
+     * it had no question about are added and skipped as its
+     * `rest` said, each account that was asked about is dealt with as
+     * chosen ([`FfiConflictChoice`] — `UseFile` changes on the phone's
+     * entry exactly what that conflict's `differs` named), the result is
+     * read back, and the vault file is replaced. All of it, or — if the save fails — none of
+     * it: the file and the vault in memory are then exactly as they were.
+     * The report returned is for the whole import.
+     *
+     * **The import is used up by this call, whether or not the save
+     * succeeds** — and also if the call is broken off by a panic, which
+     * reaches the shell as UniFFI's own internal error and not as an
+     * [`FfiVaultError`]. Its copy of the file's secrets is overwritten
+     * before this returns. After a failure, import the file again.
+     *
+     * Errors, none of which has changed the vault or its file:
+     *
+     * - [`FfiVaultError::Locked`]: the handle is locked. The import is
+     * gone, wiped with the rest.
+     * - [`FfiVaultError::NoImportWaiting`]: no import with this
+     * `import_id` is waiting. It was ended by a call that changes the
+     * vault (adding, editing, deleting, reordering, marking a favourite,
+     * generating an HOTP code), by another import having been started,
+     * by [`Self::cancel_import`], or by an earlier call of this method —
+     * or the number is not one this run of the app gave out.
+     * - [`FfiVaultError::WrongNumberOfChoices`]: `choices` is not as long
+     * as `conflicts` was. The import is **still waiting**; call again
+     * with the right number, or cancel.
+     * - [`FfiVaultError::Io`] or [`FfiVaultError::Malformed`]: the save
+     * failed (the disk, or the read-back of what was sealed). The
+     * import is gone.
+     *
+     * **What ties the choices to the questions, and what does not.** The
+     * choices are applied only to the import `import_id` names, and only
+     * while the vault is as it was when that import's questions were
+     * made: any change to the vault since has ended it. The core cannot
+     * check that they are the choices the user made *for those
+     * questions* — it sees a number and a count — so pass the
+     * `import_id` that came with the `conflicts` that were shown, and
+     * never keep one across a run of the app. (No number is used twice
+     * in one run, and each run starts at a random point: a number kept
+     * from an earlier run names an import here only by a coincidence of,
+     * at most, one in 2⁶² for each import this run has asked about. It
+     * is still not a number to send.)
+     *
+     * Reading the vault — the list, a code, an export — does not end a
+     * waiting import.
+     */
+    fun `resolveImport`(`importId`: kotlin.ULong, `choices`: List<FfiConflictChoice>): FfiMergeReport
+    
+    /**
      * Toggles `favorite` on an existing entry and bumps `updated_at`
      * (FR-OR-2). See [`Self::list_entries`] for how `favorite` affects
      * display order.
@@ -1903,6 +2162,15 @@ public interface VaultHandleInterface {
      * through. Changing the secret an entry was created with is not a
      * supported operation at all (`FORMAT.md`: "never editable after
      * creation").
+     *
+     * An edit cannot make an issuer or an account name longer than 255
+     * characters, or a note longer than 4,096 (`FORMAT.md` §3a; a
+     * character is one Unicode scalar value): it is refused with
+     * [`FfiVaultError::Malformed`] and a fixed text, and nothing is
+     * changed. A field passed back exactly as it is stored is not
+     * measured, so an entry that already holds a longer text — from
+     * before the limits, or from a later version — can still have its
+     * other fields edited, and that text shortened.
      */
     fun `updateEntry`(`id`: kotlin.String, `issuer`: kotlin.String?, `account`: kotlin.String, `note`: kotlin.String?): FfiEntry
     
@@ -2060,6 +2328,21 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * Assigns `id`/`created_at`/`updated_at`, appends `draft` as a new
      * entry, reseals, and rewrites the file (FR-AC-5: nothing is written
      * until this is called, i.e. until the user confirms).
+     *
+     * A draft is held to what an entry of an imported backup is held to
+     * (`FORMAT.md` §6 rule 6): a secret that is Base32 and decodes to at
+     * least one byte, 6 to 8 digits, a TOTP period of 15 to 300 seconds,
+     * an issuer and an account name of at most 255 characters each and a
+     * secret of at most 1,024 as it is spelled (640 bytes) — a character
+     * being one Unicode scalar value. One that is not is refused with
+     * [`FfiVaultError::Malformed`] and a fixed text, and nothing is
+     * changed; nothing is ever shortened to fit. A draft that
+     * [`crate::parse_otpauth`] or [`crate::validate_manual_entry`]
+     * returned has passed all of it already. So an account that can be
+     * added here is one this app's own backup brings back.
+     *
+     * Adding is not refused for an account the vault already has — that
+     * is what [`Self::find_duplicate`] is for, and the user may keep both.
      */
     @Throws(FfiVaultException::class)override fun `addEntry`(`draft`: FfiEntryDraft): FfiEntry {
             return FfiConverterTypeFfiEntry.lift(
@@ -2073,6 +2356,34 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
     }
     )
     }
+    
+
+    
+    /**
+     * Drops the import that is waiting in this handle under `import_id`,
+     * without importing anything: the vault and its file are as they were
+     * before the `import_*` call, and the import's copy of the file's
+     * secrets is overwritten before this returns.
+     *
+     * Does nothing — and is not an error — if no import with that
+     * `import_id` is waiting: it has been ended already, which is all a
+     * cancel asks for. An import waiting under another `import_id` is
+     * left alone.
+     *
+     * Fails only with [`FfiVaultError::Locked`], on a handle that has been
+     * locked (the import was wiped by the lock).
+     */
+    @Throws(FfiVaultException::class)override fun `cancelImport`(`importId`: kotlin.ULong)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(FfiVaultException) { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_cancel_import(
+        it,
+        
+        FfiConverterULong.lower(`importId`),_status)
+}
+    }
+    
     
 
     
@@ -2124,6 +2435,50 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
 }
     }
     
+    
+
+    
+    /**
+     * The accounts that keep this vault from being exported as a
+     * `.ferrumvault` backup, each with every reason it does — so that the
+     * app can name them, which [`Self::export_to_passphrase`]'s refusal
+     * (one fixed text for the whole vault) cannot.
+     *
+     * An account is listed if its issuer or name is longer than 255
+     * characters, its note longer than 4,096, its secret longer than 1,024
+     * (640 bytes), or it carries more than 64 KiB of data this version
+     * does not recognise: this version's own import would leave such an
+     * account out, so a backup holding it is not written. No account this
+     * version adds, edits or imports is one — only a vault from before
+     * those limits, or last saved by a later version, holds any — so the
+     * list is empty for almost every vault. A long issuer, name or note is
+     * put right by an edit that shortens it; an account with a long
+     * secret, or with too much unrecognised data, has to be removed here
+     * (or exported by the version that stored that data).
+     *
+     * The accounts are in the vault's stored order, which is not the order
+     * of [`Self::list_entries`]: match them by `entry_id`. No secret is
+     * returned, and no text.
+     *
+     * An empty list does not promise that an export will succeed: a vault
+     * of more than 5,000 accounts, or one whose backup would be larger
+     * than 8 MiB, is refused too, and that is no one account's doing.
+     *
+     * Reads only: an import waiting for the user's choices is left as it
+     * is. Fails with [`FfiVaultError::Locked`] — and only with that —
+     * once the handle has been locked.
+     */
+    @Throws(FfiVaultException::class)override fun `entriesBlockingExport`(): List<FfiExportBlocker> {
+            return FfiConverterSequenceTypeFfiExportBlocker.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiVaultException) { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_entries_blocking_export(
+        it,
+        _status)
+}
+    }
+    )
+    }
     
 
     
@@ -2238,9 +2593,27 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      *
      * The file is sealed under a key generated for this one export; the
      * device's vault key is not in it in any form. It holds the live
-     * entries (no tombstones). A vault this version's own import would
-     * refuse — more than 5,000 accounts, or a file over 8 MiB — is not
-     * exported: [`FfiVaultError::Malformed`] with a fixed text.
+     * entries (no tombstones).
+     *
+     * **A backup this returns is one this version restores in full.**
+     * Before the bytes are returned they are opened again — the passphrase
+     * slot unwrapped as the person restoring it will unwrap it — and
+     * compared with the vault, entry by entry and field by field; an
+     * export that does not read back is an error, never a file. And a
+     * vault this version's own import would refuse, or bring back short,
+     * is not exported at all — [`FfiVaultError::Malformed`] with a fixed
+     * text, before any key is derived or (for the size) once it is sealed:
+     *
+     * - more than 5,000 accounts, or a file over 8 MiB;
+     * - an account with an issuer or a name longer than 255 characters, a
+     * note longer than 4,096 or a secret longer than 1,024 — which only
+     * a vault from before those limits, or from a later version, can
+     * hold;
+     * - an account carrying more than 64 KiB of data this version does not
+     * recognise — which only a later version can have stored.
+     *
+     * [`Self::entries_blocking_export`] says which accounts those last two
+     * are, and why.
      *
      * Slow (one Argon2id derivation, about a second): call it off the main
      * thread. The vault is not held while the key is derived, so codes
@@ -2269,9 +2642,9 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * same account as one already in this vault (FR-AC-6), per
      * `FORMAT.md` merge rule 2 (same `secret` + `issuer` + `account`).
      *
-     * The comparison happens entirely inside Rust (`vault::find_duplicate`,
-     * the exact comparator `vault::merge_entries` already uses for bulk
-     * import, not a second one written here); only a match/no-match and
+     * The comparison happens entirely inside Rust (`vault::find_duplicate`:
+     * the three fields an import also takes to mean "the same account",
+     * not a second rule written here); only a match/no-match and
      * the matched *existing* entry's non-secret fields — [`FfiEntry`] has
      * no `secret` field at all — ever cross back out. The shell never sees
      * any existing entry's secret through this call, even on a match.
@@ -2343,6 +2716,14 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * itself. A delete counts too — it also means the last export is
      * stale.
      *
+     * **An account an import adds from a `.ferrumvault` file does not
+     * count unless its own `updated_at` is later**: it keeps the file's
+     * dates, also when it comes in under a new `id`. (An account from
+     * another app's file is dated at its import, and one restored over
+     * its deletion, or edited by an answer, is dated then: those count.)
+     * Whether the reminder should speak after such an import is open
+     * (`docs/FIXPLAN.md`, 2026-12-12).
+     *
      * Fails with [`FfiVaultError::Locked`] — and only with that — once the
      * handle has been locked: a locked handle cannot say.
      */
@@ -2367,6 +2748,8 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * build deliberately does not implement Aegis's own scrypt+AES-GCM-256
      * scheme (invariant I4: no second, hastily-added crypto primitive);
      * the user is expected to re-export from Aegis without encryption.
+     *
+     * The result is as for [`Self::import_cxf`].
      */
     @Throws(FfiVaultException::class)override fun `importAegis`(`text`: kotlin.String): FfiThirdPartyImportResult {
             return FfiConverterTypeFfiThirdPartyImportResult.lift(
@@ -2385,9 +2768,17 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
     
     /**
      * Imports a CXF 1.0 JSON export (FR-IM-4). CXF has no HOTP credential
-     * type — any HOTP-shaped credential is skipped and counted (via
+     * type — any HOTP-shaped credential is skipped and listed (in
      * `skipped`), never silently dropped, same as every unsupported
-     * credential type/algorithm/out-of-range field in this format.
+     * credential type/algorithm/out-of-range field in this format, and
+     * every record with a text over its length limit.
+     *
+     * The result's `outcome` is as for [`Self::import_ferrumvault`]: the
+     * usable records are imported, or they wait for the user's choices
+     * and nothing has changed. `total` and `skipped` are the same either
+     * way, and a record in `skipped` is in none of the outcome's counts.
+     * The same holds for [`Self::import_aegis`], [`Self::import_twofas`]
+     * and [`Self::import_proton`].
      */
     @Throws(FfiVaultException::class)override fun `importCxf`(`text`: kotlin.String): FfiThirdPartyImportResult {
             return FfiConverterTypeFfiThirdPartyImportResult.lift(
@@ -2411,6 +2802,8 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * isn't a second parser), exposed under its own name so a shell can
      * label the Ente Auth import flow without the caller needing to know
      * the two formats happen to coincide.
+     *
+     * The result is as for [`Self::import_plain_otpauth_list`].
      */
     @Throws(FfiVaultException::class)override fun `importEnte`(`text`: kotlin.String): FfiPlainListImportResult {
             return FfiConverterTypeFfiPlainListImportResult.lift(
@@ -2430,35 +2823,93 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
     /**
      * Imports a `.ferrumvault` export file (FR-IM-1): opens `bytes` with
      * `passphrase`, then merges the result into this handle's existing
-     * entries (`vault::merge_entries`, matched by `id` — these entries
-     * came from another Ferrum vault, so their ids are meaningful and are
-     * *not* replaced, unlike the third-party importers below).
+     * entries (`FORMAT.md` §6; matched by `id` — these entries came from
+     * another Ferrum vault, so their ids are meaningful and are *not*
+     * replaced, unlike the third-party importers below).
      *
      * Only the file's live entries are merged in. An entry that was
-     * deleted here and is in the file is restored; nothing here is ever
-     * deleted by an import.
+     * deleted here and is in the file comes back if the import brings it
+     * in under its own `id` — not if the phone already has that account
+     * with nothing to choose (it is skipped), or the answer about it is
+     * to keep the phone's or to use the file's. Nothing here is ever
+     * deleted by an import. Two entries of one file are never taken for
+     * duplicates of each other: a backup of a vault in which the same
+     * account was kept twice brings back both.
+     *
+     * **An entry of the file with the `id` of an entry here** — which
+     * only a `.ferrumvault` file can have — **is that entry if it has the
+     * same secret**, and is then set beside it like any other pair
+     * (below): skipped if it offers nothing the phone's has not got, or
+     * if the phone has that version of the account elsewhere, and asked
+     * about otherwise. Which of the two was changed later decides
+     * nothing, and nothing of the file's copy is taken without an answer
+     * — not its favourite mark, its place in the list or its dates. With
+     * another secret it is another entry (`FORMAT.md` §6 rule 1): it
+     * never touches the one here, and if it comes in, it comes in under
+     * a new `id`. No import takes a secret out of the vault.
+     *
+     * **What the result says** — and the same holds for every `import_*`
+     * method. Its `outcome` is one of two things:
+     *
+     * - [`FfiImportOutcome::Imported`]: the import has been merged, read
+     * back and saved, and `report` is what it did;
+     * - [`FfiImportOutcome::NeedsChoices`]: the file holds entries this
+     * vault already has — under the same `id`, or as the same account
+     * (secret, issuer and account name) under another — and offers
+     * something the vault's entry has not got,
+     * and **nothing has been imported or changed**. The import waits in
+     * this handle. Show `conflicts`, then call [`Self::resolve_import`]
+     * with one choice for each, or [`Self::cancel_import`].
+     *
+     * Of such a pair, the app asks only when the file offers something
+     * the phone does not have. An entry of the file that offers nothing
+     * is skipped without a question: the same type, algorithm, digits
+     * and period as the phone's entry, a counter that is not ahead of
+     * the phone's, no note or the phone's own — and, for a copy of the
+     * same entry, no issuer or account name or the phone's own. (So a
+     * file from an app that keeps no notes asks
+     * nothing about accounts annotated on the phone, and an old export
+     * does not offer to wind an HOTP counter back.) And a phone entry
+     * whose version the file itself holds is not what the file's other
+     * entries of that account are measured against: those are the file's
+     * other accounts of that name, and come in without a question.
+     *
+     * Either way the result also lists what the file held that could not
+     * be used at all — here, `skipped`: each entry that could not be an
+     * account in this vault, with its position in the file, its name and
+     * the reason (no secret a code could come from, digits outside 6 to
+     * 8, a TOTP period outside 15 to 300 seconds, an issuer, account
+     * name, note or secret over its length limit, or more than 64 KiB of
+     * data this version does not recognise). Such an entry is left out
+     * whole: it replaces nothing, restores nothing, is never asked about,
+     * and is in none of the outcome's counts. `total` is every live entry
+     * the file held. A `created_at`/`updated_at` later than the import is
+     * taken as the time of the import.
      *
      * A wrong passphrase (or a corrupted file) fails via
      * [`vault::open_vault_with_passphrase`]'s own error *before* this
-     * method touches `self`'s state at all — nothing already in the
-     * vault is ever mutated by a failed import. So does a file over the
-     * limits every import is held to (`FORMAT.md` §10): more than 8 MiB or
-     * more than 5,000 entries is [`FfiVaultError::Malformed`], and a
-     * passphrase slot asking for Argon2id parameters above 256 MiB, 10
-     * passes or 16 lanes is [`FfiVaultError::Kdf`], refused before any key
-     * is derived. Each carries a fixed text. The other `import_*` methods
-     * apply the same size and count limits to their own formats, reported
-     * through each format's own `…Malformed` variant.
+     * method touches the vault at all — nothing already in the vault is
+     * ever mutated by a failed import. So does a file over the limits
+     * every import is held to (`FORMAT.md` §10): more than 8 MiB or more
+     * than 5,000 entries is [`FfiVaultError::Malformed`], and a passphrase
+     * slot asking for Argon2id parameters above 256 MiB, 10 passes or 16
+     * lanes is [`FfiVaultError::Kdf`], refused before any key is derived.
+     * Each carries a fixed text. The other `import_*` methods apply the
+     * same size and count limits to their own formats, reported through
+     * each format's own `…Malformed` variant.
+     *
+     * **Starting an import ends one that was waiting**, whether or not the
+     * new one succeeds: at most one waits, and it is never the one before.
      *
      * Slow (one Argon2id derivation): call it off the main thread. The
      * vault is not held while the file is opened; if the handle is locked
      * meanwhile, the import fails with [`FfiVaultError::Locked`] and
-     * nothing is merged or written. The same holds for every `import_*`
-     * method. The core's copy of `passphrase` is overwritten before this
-     * returns.
+     * nothing is merged, written or left waiting. The same holds for every
+     * `import_*` method. The core's copy of `passphrase` is overwritten
+     * before this returns.
      */
-    @Throws(FfiVaultException::class)override fun `importFerrumvault`(`bytes`: kotlin.ByteArray, `passphrase`: kotlin.String): FfiMergeReport {
-            return FfiConverterTypeFfiMergeReport.lift(
+    @Throws(FfiVaultException::class)override fun `importFerrumvault`(`bytes`: kotlin.ByteArray, `passphrase`: kotlin.String): FfiFerrumVaultImportResult {
+            return FfiConverterTypeFfiFerrumVaultImportResult.lift(
     callWithHandle {
     uniffiRustCallWithError(FfiVaultException) { _status ->
     UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_import_ferrumvault(
@@ -2479,6 +2930,16 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * complete, independently-decodable batch; call this once per
      * scanned code and use the returned `batch_index`/`batch_size` (when
      * present) to show "n of m" progress across several scans.
+     *
+     * The result's `outcome` is as for [`Self::import_ferrumvault`]: the
+     * batch is imported, or it waits for the user's choices and nothing
+     * has changed. A batch that waits has to be resolved or cancelled
+     * before the next code is imported — importing the next one ends it.
+     *
+     * `unsupported` is how many of the code's accounts were left out, for
+     * any reason: a type, algorithm or digit count this app does not
+     * support, no secret, or a name or secret over its length limit. It is
+     * not only "an unsupported algorithm".
      */
     @Throws(FfiVaultException::class)override fun `importGoogleMigration`(`migrationUri`: kotlin.String): FfiGoogleMigrationImportResult {
             return FfiConverterTypeFfiGoogleMigrationImportResult.lift(
@@ -2498,8 +2959,14 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
     /**
      * Imports a plain `otpauth://` list, one URI per line (FR-IM-3). Bad
      * lines never fail the whole batch — every good line is still
-     * parsed, merged, and persisted; bad lines come back separately with
-     * their line number and the specific parse failure.
+     * parsed and imported; bad lines come back separately with their line
+     * number and the specific parse failure. A line whose issuer or
+     * account name is longer than 255 characters, or whose secret is
+     * longer than 640 bytes, is a bad line: nothing is cut to fit.
+     *
+     * The result's `outcome` is as for [`Self::import_ferrumvault`]: the
+     * good lines are imported, or they wait for the user's choices and
+     * nothing has changed. `bad_lines` is the same either way.
      *
      * The one way the whole list is refused is the import limits: more
      * than 8 MiB of text, more than 5,000 accounts, or more than 5,000 bad
@@ -2530,6 +2997,8 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * password-protected Proton Authenticator export fails with
      * [`FfiVaultError::ProtonPasswordProtected`], for the same reason as
      * [`Self::import_aegis`]/[`Self::import_twofas`].
+     *
+     * The result is as for [`Self::import_cxf`].
      */
     @Throws(FfiVaultException::class)override fun `importProton`(`text`: kotlin.String): FfiThirdPartyImportResult {
             return FfiConverterTypeFfiThirdPartyImportResult.lift(
@@ -2551,6 +3020,8 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * (password-protected) 2FAS backup fails with
      * [`FfiVaultError::TwoFasEncrypted`] for the same reason as
      * [`Self::import_aegis`] — no second KDF/cipher scheme added here.
+     *
+     * The result is as for [`Self::import_cxf`].
      */
     @Throws(FfiVaultException::class)override fun `importTwofas`(`text`: kotlin.String): FfiThirdPartyImportResult {
             return FfiConverterTypeFfiThirdPartyImportResult.lift(
@@ -2606,7 +3077,10 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * When this returns:
      *
      * - the vault key and every entry's secret held by this handle have
-     * been overwritten in memory;
+     * been overwritten in memory — and so have the secrets of an import
+     * that was waiting for the user's choices, which is gone: it is not
+     * resolved and cannot be, and the file has to be imported again
+     * after unlocking;
      * - every later call on this handle fails with
      * [`FfiVaultError::Locked`], having read nothing and written
      * nothing. There is no unlocking it: after the user unlocks the app
@@ -2703,6 +3177,76 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
 
     
     /**
+     * Carries out the import that is waiting in this handle — the one an
+     * `import_*` call returned [`FfiImportOutcome::NeedsChoices`] for,
+     * with that `import_id` — using `choices`: one for each of its
+     * `conflicts`, in the same order.
+     *
+     * Everything the import does happens here, in one save: the entries
+     * it had no question about are added and skipped as its
+     * `rest` said, each account that was asked about is dealt with as
+     * chosen ([`FfiConflictChoice`] — `UseFile` changes on the phone's
+     * entry exactly what that conflict's `differs` named), the result is
+     * read back, and the vault file is replaced. All of it, or — if the save fails — none of
+     * it: the file and the vault in memory are then exactly as they were.
+     * The report returned is for the whole import.
+     *
+     * **The import is used up by this call, whether or not the save
+     * succeeds** — and also if the call is broken off by a panic, which
+     * reaches the shell as UniFFI's own internal error and not as an
+     * [`FfiVaultError`]. Its copy of the file's secrets is overwritten
+     * before this returns. After a failure, import the file again.
+     *
+     * Errors, none of which has changed the vault or its file:
+     *
+     * - [`FfiVaultError::Locked`]: the handle is locked. The import is
+     * gone, wiped with the rest.
+     * - [`FfiVaultError::NoImportWaiting`]: no import with this
+     * `import_id` is waiting. It was ended by a call that changes the
+     * vault (adding, editing, deleting, reordering, marking a favourite,
+     * generating an HOTP code), by another import having been started,
+     * by [`Self::cancel_import`], or by an earlier call of this method —
+     * or the number is not one this run of the app gave out.
+     * - [`FfiVaultError::WrongNumberOfChoices`]: `choices` is not as long
+     * as `conflicts` was. The import is **still waiting**; call again
+     * with the right number, or cancel.
+     * - [`FfiVaultError::Io`] or [`FfiVaultError::Malformed`]: the save
+     * failed (the disk, or the read-back of what was sealed). The
+     * import is gone.
+     *
+     * **What ties the choices to the questions, and what does not.** The
+     * choices are applied only to the import `import_id` names, and only
+     * while the vault is as it was when that import's questions were
+     * made: any change to the vault since has ended it. The core cannot
+     * check that they are the choices the user made *for those
+     * questions* — it sees a number and a count — so pass the
+     * `import_id` that came with the `conflicts` that were shown, and
+     * never keep one across a run of the app. (No number is used twice
+     * in one run, and each run starts at a random point: a number kept
+     * from an earlier run names an import here only by a coincidence of,
+     * at most, one in 2⁶² for each import this run has asked about. It
+     * is still not a number to send.)
+     *
+     * Reading the vault — the list, a code, an export — does not end a
+     * waiting import.
+     */
+    @Throws(FfiVaultException::class)override fun `resolveImport`(`importId`: kotlin.ULong, `choices`: List<FfiConflictChoice>): FfiMergeReport {
+            return FfiConverterTypeFfiMergeReport.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiVaultException) { _status ->
+    UniffiLib.uniffi_ferrum_ffi_fn_method_vaulthandle_resolve_import(
+        it,
+        
+        FfiConverterULong.lower(`importId`),
+        FfiConverterSequenceTypeFfiConflictChoice.lower(`choices`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Toggles `favorite` on an existing entry and bumps `updated_at`
      * (FR-OR-2). See [`Self::list_entries`] for how `favorite` affects
      * display order.
@@ -2733,6 +3277,15 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * through. Changing the secret an entry was created with is not a
      * supported operation at all (`FORMAT.md`: "never editable after
      * creation").
+     *
+     * An edit cannot make an issuer or an account name longer than 255
+     * characters, or a note longer than 4,096 (`FORMAT.md` §3a; a
+     * character is one Unicode scalar value): it is refused with
+     * [`FfiVaultError::Malformed`] and a fixed text, and nothing is
+     * changed. A field passed back exactly as it is stored is not
+     * measured, so an entry that already holds a longer text — from
+     * before the limits, or from a later version — can still have its
+     * other fields edited, and that text shortened.
      */
     @Throws(FfiVaultException::class)override fun `updateEntry`(`id`: kotlin.String, `issuer`: kotlin.String?, `account`: kotlin.String, `note`: kotlin.String?): FfiEntry {
             return FfiConverterTypeFfiEntry.lift(
@@ -2956,6 +3509,71 @@ public object FfiConverterTypeFfiCodeParams: FfiConverterRustBuffer<FfiCodeParam
     override fun write(value: FfiCodeParams, buf: ByteBuffer) {
             FfiConverterTypeFfiOtpType.write(value.`otpType`, buf)
             FfiConverterString.write(value.`secretBase32`, buf)
+            FfiConverterTypeFfiAlgorithm.write(value.`algorithm`, buf)
+            FfiConverterUInt.write(value.`digits`, buf)
+            FfiConverterOptionalULong.write(value.`periodSecs`, buf)
+            FfiConverterOptionalULong.write(value.`counter`, buf)
+    }
+}
+
+
+
+/**
+ * How one side of an [`FfiImportConflict`] makes its codes, as the app
+ * reads the entry — ready to be shown.
+ */
+data class FfiConflictSettings (
+    var `otpType`: FfiOtpType
+    , 
+    var `algorithm`: FfiAlgorithm
+    , 
+    var `digits`: kotlin.UInt
+    , 
+    /**
+     * For a TOTP entry, its period in seconds — 30 if the entry gives
+     * none. `None` for an HOTP entry.
+     */
+    var `periodSecs`: kotlin.ULong?
+    , 
+    /**
+     * For an HOTP entry, its counter — 0 if the entry gives none. `None`
+     * for a TOTP entry.
+     */
+    var `counter`: kotlin.ULong?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiConflictSettings: FfiConverterRustBuffer<FfiConflictSettings> {
+    override fun read(buf: ByteBuffer): FfiConflictSettings {
+        return FfiConflictSettings(
+            FfiConverterTypeFfiOtpType.read(buf),
+            FfiConverterTypeFfiAlgorithm.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiConflictSettings) = (
+            FfiConverterTypeFfiOtpType.allocationSize(value.`otpType`) +
+            FfiConverterTypeFfiAlgorithm.allocationSize(value.`algorithm`) +
+            FfiConverterUInt.allocationSize(value.`digits`) +
+            FfiConverterOptionalULong.allocationSize(value.`periodSecs`) +
+            FfiConverterOptionalULong.allocationSize(value.`counter`)
+    )
+
+    override fun write(value: FfiConflictSettings, buf: ByteBuffer) {
+            FfiConverterTypeFfiOtpType.write(value.`otpType`, buf)
             FfiConverterTypeFfiAlgorithm.write(value.`algorithm`, buf)
             FfiConverterUInt.write(value.`digits`, buf)
             FfiConverterOptionalULong.write(value.`periodSecs`, buf)
@@ -3218,18 +3836,137 @@ public object FfiConverterTypeFfiEntryDraft: FfiConverterRustBuffer<FfiEntryDraf
 
 
 /**
- * The result of importing one Google Authenticator migration QR batch
- * (FR-IM-2): the merge counts, how many of the batch's accounts this
- * build could not convert (e.g. MD5), and Google's own batch-position
- * fields (when present) so a shell can show "n of m" progress across
- * *separately scanned* QR codes — this crate does not reassemble batches
- * itself; each call is exactly one scanned code.
+ * An account that keeps the vault from being exported, with every reason
+ * it does. See `VaultHandle::entries_blocking_export`.
  */
-data class FfiGoogleMigrationImportResult (
-    var `report`: FfiMergeReport
+data class FfiExportBlocker (
+    /**
+     * The entry's `id`, as `list_entries` returns it.
+     */
+    var `entryId`: kotlin.String
+    , 
+    /**
+     * Why — in the order issuer, account, note, secret, unknown data.
+     * Never empty.
+     */
+    var `reasons`: List<FfiExportBlockReason>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiExportBlocker: FfiConverterRustBuffer<FfiExportBlocker> {
+    override fun read(buf: ByteBuffer): FfiExportBlocker {
+        return FfiExportBlocker(
+            FfiConverterString.read(buf),
+            FfiConverterSequenceTypeFfiExportBlockReason.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiExportBlocker) = (
+            FfiConverterString.allocationSize(value.`entryId`) +
+            FfiConverterSequenceTypeFfiExportBlockReason.allocationSize(value.`reasons`)
+    )
+
+    override fun write(value: FfiExportBlocker, buf: ByteBuffer) {
+            FfiConverterString.write(value.`entryId`, buf)
+            FfiConverterSequenceTypeFfiExportBlockReason.write(value.`reasons`, buf)
+    }
+}
+
+
+
+/**
+ * The result of importing a `.ferrumvault` backup (FR-IM-1): what became
+ * of the entries that could be accounts here — imported, or waiting for
+ * the user's choices — how many live entries the file held, and every one
+ * of them that was left out, each with its position in the file, its name
+ * and the reason (`FORMAT.md` §6, rules 6 and 7): an entry no code could
+ * come from, one with a text over its length limit, or one carrying more
+ * than 64 KiB of data this version does not recognise.
+ *
+ * The same shape as [`FfiThirdPartyImportResult`], and to be shown the
+ * same way: an entry in `skipped` took no part in the import and is in
+ * none of the outcome's counts. `total` is the entries the import used
+ * plus `skipped`.
+ */
+data class FfiFerrumVaultImportResult (
+    var `outcome`: FfiImportOutcome
     , 
     var `total`: kotlin.UInt
     , 
+    var `skipped`: List<FfiImportWarning>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiFerrumVaultImportResult: FfiConverterRustBuffer<FfiFerrumVaultImportResult> {
+    override fun read(buf: ByteBuffer): FfiFerrumVaultImportResult {
+        return FfiFerrumVaultImportResult(
+            FfiConverterTypeFfiImportOutcome.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterSequenceTypeFfiImportWarning.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiFerrumVaultImportResult) = (
+            FfiConverterTypeFfiImportOutcome.allocationSize(value.`outcome`) +
+            FfiConverterUInt.allocationSize(value.`total`) +
+            FfiConverterSequenceTypeFfiImportWarning.allocationSize(value.`skipped`)
+    )
+
+    override fun write(value: FfiFerrumVaultImportResult, buf: ByteBuffer) {
+            FfiConverterTypeFfiImportOutcome.write(value.`outcome`, buf)
+            FfiConverterUInt.write(value.`total`, buf)
+            FfiConverterSequenceTypeFfiImportWarning.write(value.`skipped`, buf)
+    }
+}
+
+
+
+/**
+ * The result of importing one Google Authenticator migration QR batch
+ * (FR-IM-2): what became of the accounts this build could convert —
+ * imported, or waiting for the user's choices — how many of the batch's
+ * accounts were left out, and Google's own batch-position fields (when
+ * present) so a shell can show "n of m" progress across *separately
+ * scanned* QR codes — this crate does not reassemble batches itself; each
+ * call is exactly one scanned code.
+ */
+data class FfiGoogleMigrationImportResult (
+    var `outcome`: FfiImportOutcome
+    , 
+    /**
+     * Every account record the code held, usable or not.
+     */
+    var `total`: kotlin.UInt
+    , 
+    /**
+     * How many of `total` were **left out** — for any of these reasons,
+     * which this one number does not tell apart: a type, an algorithm
+     * (MD5, for one) or a digit count this app does not support; no
+     * secret at all; or an issuer, an account name or a secret over its
+     * length limit (255 characters for a name, 640 bytes for a secret).
+     * So it is "could not be imported", not "uses an unsupported
+     * algorithm": word it that way.
+     */
     var `unsupported`: kotlin.UInt
     , 
     var `batchSize`: kotlin.UInt?
@@ -3251,7 +3988,7 @@ data class FfiGoogleMigrationImportResult (
 public object FfiConverterTypeFfiGoogleMigrationImportResult: FfiConverterRustBuffer<FfiGoogleMigrationImportResult> {
     override fun read(buf: ByteBuffer): FfiGoogleMigrationImportResult {
         return FfiGoogleMigrationImportResult(
-            FfiConverterTypeFfiMergeReport.read(buf),
+            FfiConverterTypeFfiImportOutcome.read(buf),
             FfiConverterUInt.read(buf),
             FfiConverterUInt.read(buf),
             FfiConverterOptionalUInt.read(buf),
@@ -3260,7 +3997,7 @@ public object FfiConverterTypeFfiGoogleMigrationImportResult: FfiConverterRustBu
     }
 
     override fun allocationSize(value: FfiGoogleMigrationImportResult) = (
-            FfiConverterTypeFfiMergeReport.allocationSize(value.`report`) +
+            FfiConverterTypeFfiImportOutcome.allocationSize(value.`outcome`) +
             FfiConverterUInt.allocationSize(value.`total`) +
             FfiConverterUInt.allocationSize(value.`unsupported`) +
             FfiConverterOptionalUInt.allocationSize(value.`batchSize`) +
@@ -3268,11 +4005,190 @@ public object FfiConverterTypeFfiGoogleMigrationImportResult: FfiConverterRustBu
     )
 
     override fun write(value: FfiGoogleMigrationImportResult, buf: ByteBuffer) {
-            FfiConverterTypeFfiMergeReport.write(value.`report`, buf)
+            FfiConverterTypeFfiImportOutcome.write(value.`outcome`, buf)
             FfiConverterUInt.write(value.`total`, buf)
             FfiConverterUInt.write(value.`unsupported`, buf)
             FfiConverterOptionalUInt.write(value.`batchSize`, buf)
             FfiConverterOptionalUInt.write(value.`batchIndex`, buf)
+    }
+}
+
+
+
+/**
+ * One question of an import: an entry of the file that the vault already
+ * has, where the file's offers something the phone's has not got. The
+ * user says which to keep ([`FfiConflictChoice`]).
+ *
+ * The two are a pair in one of two ways, and a question looks the same
+ * for both:
+ *
+ * - **the same entry** — the file's has the `id` (and the secret) of the
+ * phone's: a backup of this vault, or of a vault this one was restored
+ * from. Then the names can differ too, and `differs` says so;
+ * - **the same account** — the same secret, issuer and account name —
+ * under another `id`: any other file.
+ *
+ * **Show the rows in `differs`, and no others.** They are exactly what
+ * `UseFile` would change on the phone's entry.
+ *
+ * **No seed is in it.** But it is not something to log: `issuer`,
+ * `account` and `file_note` are the user's own data — the names of their
+ * accounts, and a note, which is where people keep recovery codes. Show
+ * them on the screen that asks; never write them to a log, a crash
+ * report or anywhere else, in a debug build or a release one. (In Rust,
+ * `{:?}` of this record prints all three.)
+ */
+data class FfiImportConflict (
+    /**
+     * The `id` of the vault's entry — the one `list_entries` returns it
+     * under. Several conflicts of one import may name the same entry: the
+     * file then holds that account more than once.
+     */
+    var `entryId`: kotlin.String
+    , 
+    /**
+     * The issuer and the account name **of the file's entry**. Raw text,
+     * to be shown as text.
+     *
+     * **They are not a title for the question: title it with the phone's
+     * entry**, the one `list_entries` returns under `entry_id`. Where the
+     * pair was found by its account (under another `id`) the two have the
+     * same names. Where it was found by its `id` they need not. `differs`
+     * names `Issuer` or `Account` where the file's entry has a name that
+     * is not the phone's, and the row then shows the phone's — from that
+     * listed entry, as its note is — beside this one. A name the file's
+     * entry does not have (absent, or empty) is never named in `differs`
+     * and is not taken: so these two can be blank for an entry that has
+     * names on the phone.
+     */
+    var `issuer`: kotlin.String?
+    , 
+    var `account`: kotlin.String
+    , 
+    /**
+     * The settings of the entry on the phone.
+     */
+    var `onPhone`: FfiConflictSettings
+    , 
+    /**
+     * The settings of the entry in the file — all of them, as the file
+     * has them, for the values to show in the rows `differs` names. A
+     * value here that is not in `differs` is not on offer, even where it
+     * is not the phone's: a counter in the file that is behind the
+     * phone's is here as it is, and `Counter` is not in `differs`.
+     */
+    var `inFile`: FfiConflictSettings
+    , 
+    /**
+     * What the file's entry offers that the phone's has not got: the rows
+     * to show, and exactly what `UseFile` changes. Never empty — an entry
+     * of the file that offers nothing is skipped without a question.
+     */
+    var `differs`: List<FfiConflictField>
+    , 
+    /**
+     * The note of the entry in the file — present **exactly when
+     * `differs` names `Note`**, which is when `UseFile` would put it in
+     * the place of the phone's. `None` otherwise, also where the file's
+     * entry has a note that is the phone's own. The phone's note is not
+     * repeated here; it is on the entry `list_entries` returns under
+     * `entry_id`.
+     */
+    var `fileNote`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiImportConflict: FfiConverterRustBuffer<FfiImportConflict> {
+    override fun read(buf: ByteBuffer): FfiImportConflict {
+        return FfiImportConflict(
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterTypeFfiConflictSettings.read(buf),
+            FfiConverterTypeFfiConflictSettings.read(buf),
+            FfiConverterSequenceTypeFfiConflictField.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiImportConflict) = (
+            FfiConverterString.allocationSize(value.`entryId`) +
+            FfiConverterOptionalString.allocationSize(value.`issuer`) +
+            FfiConverterString.allocationSize(value.`account`) +
+            FfiConverterTypeFfiConflictSettings.allocationSize(value.`onPhone`) +
+            FfiConverterTypeFfiConflictSettings.allocationSize(value.`inFile`) +
+            FfiConverterSequenceTypeFfiConflictField.allocationSize(value.`differs`) +
+            FfiConverterOptionalString.allocationSize(value.`fileNote`)
+    )
+
+    override fun write(value: FfiImportConflict, buf: ByteBuffer) {
+            FfiConverterString.write(value.`entryId`, buf)
+            FfiConverterOptionalString.write(value.`issuer`, buf)
+            FfiConverterString.write(value.`account`, buf)
+            FfiConverterTypeFfiConflictSettings.write(value.`onPhone`, buf)
+            FfiConverterTypeFfiConflictSettings.write(value.`inFile`, buf)
+            FfiConverterSequenceTypeFfiConflictField.write(value.`differs`, buf)
+            FfiConverterOptionalString.write(value.`fileNote`, buf)
+    }
+}
+
+
+
+/**
+ * What an import that is waiting for the user's choices will do **with the
+ * entries it has no question about**, whatever is chosen. Not a report:
+ * nothing has been imported yet. The accounts asked about are not in these
+ * numbers — each of them is added, updated or skipped according to its
+ * choice, and `VaultHandle::resolve_import` returns the [`FfiMergeReport`]
+ * for the whole import.
+ *
+ * There is no "to update" in it: an import changes an entry the phone
+ * already has only by an answer, so without the answers none will be.
+ */
+data class FfiImportForecast (
+    var `toAdd`: kotlin.UInt
+    , 
+    var `toSkip`: kotlin.UInt
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiImportForecast: FfiConverterRustBuffer<FfiImportForecast> {
+    override fun read(buf: ByteBuffer): FfiImportForecast {
+        return FfiImportForecast(
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiImportForecast) = (
+            FfiConverterUInt.allocationSize(value.`toAdd`) +
+            FfiConverterUInt.allocationSize(value.`toSkip`)
+    )
+
+    override fun write(value: FfiImportForecast, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`toAdd`, buf)
+            FfiConverterUInt.write(value.`toSkip`, buf)
     }
 }
 
@@ -3324,15 +4240,48 @@ public object FfiConverterTypeFfiImportWarning: FfiConverterRustBuffer<FfiImport
 
 
 /**
- * Counts reported back to an import flow's result screen (`FORMAT.md`
- * merge rule 5), carried across the FFI boundary. Mirrors
- * `vault::MergeReport` field-for-field.
+ * What an import did (`FORMAT.md` §6 rule 5): the counts an import's
+ * result screen shows. It exists only for an import that has been carried
+ * out and saved — inside [`FfiImportOutcome::Imported`], or returned by
+ * `VaultHandle::resolve_import`.
+ *
+ * It counts the entries the import could use. The lines and records it
+ * could not — a bad line, a record of a kind this app does not read, an
+ * entry of a `.ferrumvault` file no code could come from — are not in
+ * these numbers: they are the rows beside it (`bad_lines`, `skipped`).
  */
 data class FfiMergeReport (
+    /**
+     * Accounts that are new in the vault: ones it did not have, ones that
+     * had been deleted here and came back, and ones kept beside the
+     * phone's own by the user's choice.
+     */
     var `added`: kotlin.UInt
     , 
+    /**
+     * Accounts of the vault that were edited from the file **by the
+     * user's choice** (`UseFile`). An import changes an entry the phone
+     * already has in no other way: this is never more than the number of
+     * questions that were asked, and 0 for an import that asked nothing.
+     */
     var `updated`: kotlin.UInt
     , 
+    /**
+     * Entries of the file that were read and not imported. Three of the
+     * four reasons are that the vault has them: the same entry (by its
+     * `id`), with nothing the phone's has not got; the same account, with
+     * nothing the phone's entry has not got; or the phone's kept by the
+     * user's choice.
+     *
+     * The fourth is about the file alone: **an entry whose `id` the file
+     * holds more than once, and which is not the newest of them.** A file
+     * is read as holding one entry of each `id`; the others are counted
+     * here, with no question and no row — also when they are *different
+     * accounts* that a file from elsewhere has put under one `id`, in
+     * which case an account of the file has been left out and this
+     * number is all that says so. No file this app writes holds an `id`
+     * twice, and no importer of another app's format produces one.
+     */
     var `skipped`: kotlin.UInt
     
 ){
@@ -3372,11 +4321,13 @@ public object FfiConverterTypeFfiMergeReport: FfiConverterRustBuffer<FfiMergeRep
 
 
 /**
- * The result of importing a plain `otpauth://` list (FR-IM-3): the merge
- * counts for every good line, plus every bad line and why.
+ * The result of importing a plain `otpauth://` list (FR-IM-3): what became
+ * of the good lines — imported, or waiting for the user's choices — plus
+ * every bad line and why. The bad lines are the same either way: they were
+ * found when the list was read.
  */
 data class FfiPlainListImportResult (
-    var `report`: FfiMergeReport
+    var `outcome`: FfiImportOutcome
     , 
     var `badLines`: List<FfiBadLine>
     
@@ -3395,18 +4346,18 @@ data class FfiPlainListImportResult (
 public object FfiConverterTypeFfiPlainListImportResult: FfiConverterRustBuffer<FfiPlainListImportResult> {
     override fun read(buf: ByteBuffer): FfiPlainListImportResult {
         return FfiPlainListImportResult(
-            FfiConverterTypeFfiMergeReport.read(buf),
+            FfiConverterTypeFfiImportOutcome.read(buf),
             FfiConverterSequenceTypeFfiBadLine.read(buf),
         )
     }
 
     override fun allocationSize(value: FfiPlainListImportResult) = (
-            FfiConverterTypeFfiMergeReport.allocationSize(value.`report`) +
+            FfiConverterTypeFfiImportOutcome.allocationSize(value.`outcome`) +
             FfiConverterSequenceTypeFfiBadLine.allocationSize(value.`badLines`)
     )
 
     override fun write(value: FfiPlainListImportResult, buf: ByteBuffer) {
-            FfiConverterTypeFfiMergeReport.write(value.`report`, buf)
+            FfiConverterTypeFfiImportOutcome.write(value.`outcome`, buf)
             FfiConverterSequenceTypeFfiBadLine.write(value.`badLines`, buf)
     }
 }
@@ -3415,10 +4366,11 @@ public object FfiConverterTypeFfiPlainListImportResult: FfiConverterRustBuffer<F
 
 /**
  * The result of importing a CXF 1.0, Aegis, 2FAS, or Proton Authenticator
- * export (FR-IM-4, FR-IM-5): the merge counts, how many records this
- * format exposed in total, and every record this build couldn't use
- * (wrong/unsupported type, out-of-range field, missing required field),
- * each with a reason. Shared by all four of
+ * export (FR-IM-4, FR-IM-5): what became of the records this build could
+ * use — imported, or waiting for the user's choices — how many records
+ * this format exposed in total, and every record this build couldn't use
+ * (wrong/unsupported type, out-of-range field, missing required field, a
+ * text over its length limit), each with a reason. Shared by all four of
  * [`crate::VaultHandle::import_cxf`], [`crate::VaultHandle::import_aegis`],
  * [`crate::VaultHandle::import_twofas`], and
  * [`crate::VaultHandle::import_proton`] — their underlying formats differ,
@@ -3426,7 +4378,7 @@ public object FfiConverterTypeFfiPlainListImportResult: FfiConverterRustBuffer<F
  * than four near-identical ones (keeping the `ffi` surface small).
  */
 data class FfiThirdPartyImportResult (
-    var `report`: FfiMergeReport
+    var `outcome`: FfiImportOutcome
     , 
     var `total`: kotlin.UInt
     , 
@@ -3447,20 +4399,20 @@ data class FfiThirdPartyImportResult (
 public object FfiConverterTypeFfiThirdPartyImportResult: FfiConverterRustBuffer<FfiThirdPartyImportResult> {
     override fun read(buf: ByteBuffer): FfiThirdPartyImportResult {
         return FfiThirdPartyImportResult(
-            FfiConverterTypeFfiMergeReport.read(buf),
+            FfiConverterTypeFfiImportOutcome.read(buf),
             FfiConverterUInt.read(buf),
             FfiConverterSequenceTypeFfiImportWarning.read(buf),
         )
     }
 
     override fun allocationSize(value: FfiThirdPartyImportResult) = (
-            FfiConverterTypeFfiMergeReport.allocationSize(value.`report`) +
+            FfiConverterTypeFfiImportOutcome.allocationSize(value.`outcome`) +
             FfiConverterUInt.allocationSize(value.`total`) +
             FfiConverterSequenceTypeFfiImportWarning.allocationSize(value.`skipped`)
     )
 
     override fun write(value: FfiThirdPartyImportResult, buf: ByteBuffer) {
-            FfiConverterTypeFfiMergeReport.write(value.`report`, buf)
+            FfiConverterTypeFfiImportOutcome.write(value.`outcome`, buf)
             FfiConverterUInt.write(value.`total`, buf)
             FfiConverterSequenceTypeFfiImportWarning.write(value.`skipped`, buf)
     }
@@ -3507,6 +4459,353 @@ public object FfiConverterTypeFfiAlgorithm: FfiConverterRustBuffer<FfiAlgorithm>
 
 
 
+/**
+ * What the user chose for one [`FfiImportConflict`].
+ */
+
+enum class FfiConflictChoice {
+    
+    /**
+     * Keep the phone's: the file's entry is not imported. Counted as
+     * skipped.
+     */
+    KEEP_PHONE,
+    /**
+     * Use the file's: the phone's entry is **edited** — it takes from the
+     * file's entry exactly what the conflict's `differs` names, and is
+     * marked as changed now. Counted as updated.
+     *
+     * Nothing else of the phone's entry changes: its `id`, its secret,
+     * its favourite mark, its place in the list, the date it was added
+     * and anything a later version stored on it stay; so do its names
+     * and its note where the file has none, and its counter where the
+     * file's is not ahead. Nothing
+     * else of the file's entry is taken (someone who wants the file's
+     * entry whole chooses `KeepBoth`). Nothing is deleted and no `id` goes
+     * away.
+     *
+     * If this is chosen for more than one entry of the file against the
+     * same phone entry (several conflicts with one `entry_id`), the first
+     * edits it and each later one is **added beside it** instead — exactly
+     * what `KeepBoth` does, counted as added: what the first was used for
+     * is not undone by the second.
+     */
+    USE_FILE,
+    /**
+     * Keep both: the phone's stays as it is and the file's entry is added
+     * beside it, whole. Counted as added.
+     *
+     * Where the two are copies of one entry (the same `id`), the file's
+     * comes in **under a new `id`**: from then on they are two separate
+     * accounts, and the one that came in has nothing to do with the
+     * entry it shared an `id` with. Importing the same file again asks
+     * nothing about it. (So does a file's entry whose `id` is that of
+     * *another* entry of the phone, with another secret: it was asked
+     * about by its account, and its own `id` is taken.)
+     */
+    KEEP_BOTH;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiConflictChoice: FfiConverterRustBuffer<FfiConflictChoice> {
+    override fun read(buf: ByteBuffer) = try {
+        FfiConflictChoice.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: FfiConflictChoice) = 4UL
+
+    override fun write(value: FfiConflictChoice, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * One of the things in which the file's entry can offer something the
+ * phone's has not got — every row an import's list of questions can show
+ * under an account's name, and everything `FfiConflictChoice::UseFile`
+ * can change. Worked out in the core ([`FfiImportConflict::differs`]); a
+ * shell shows the rows it is given and never compares the two sides
+ * itself — the comparison is not "different", and a shell that made its
+ * own would show rows nothing will be done about.
+ *
+ * In the order `differs` uses: the names, then how the codes are made,
+ * then the note.
+ */
+
+enum class FfiConflictField {
+    
+    /**
+     * The issuer — named **only when the file's entry has one** (not
+     * absent, not empty) **that is not the phone's**. Only ever named
+     * where the two are copies of one entry (the same `id`): between two
+     * entries of one account the names are the same by definition.
+     */
+    ISSUER,
+    /**
+     * The account name — named **only when the file's entry has one**
+     * (not empty) **that is not the phone's**. Likewise only between two
+     * copies of one entry.
+     */
+    ACCOUNT,
+    /**
+     * One is a TOTP entry and the other an HOTP entry. (Then `Period` and
+     * `Counter` are named too: one side has a period and no counter, the
+     * other a counter and no period.)
+     */
+    OTP_TYPE,
+    ALGORITHM,
+    DIGITS,
+    /**
+     * The period of a TOTP entry, where an entry that gives none has 30
+     * seconds.
+     */
+    PERIOD,
+    /**
+     * The counter of an HOTP entry, where an entry that gives none is at
+     * 0 — named **only when the file's is ahead of the phone's**. A
+     * counter in the file that is behind is not a difference: nothing
+     * offers to wind a counter back.
+     */
+    COUNTER,
+    /**
+     * The note — named **only when the file's entry has a note** (not
+     * absent, not empty) **that is not the phone's**. A file that says
+     * nothing about the note does not differ in the note.
+     */
+    NOTE;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiConflictField: FfiConverterRustBuffer<FfiConflictField> {
+    override fun read(buf: ByteBuffer) = try {
+        FfiConflictField.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: FfiConflictField) = 4UL
+
+    override fun write(value: FfiConflictField, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * One reason an account keeps the vault from being exported as a
+ * `.ferrumvault` backup: this version's own import would leave that
+ * account out, and a backup that comes back an account short is not
+ * written (`FORMAT.md` §6).
+ */
+
+enum class FfiExportBlockReason {
+    
+    /**
+     * The issuer is longer than 255 characters. An edit that shortens it
+     * puts this right.
+     */
+    ISSUER_TOO_LONG,
+    /**
+     * The account name is longer than 255 characters. An edit puts this
+     * right.
+     */
+    ACCOUNT_TOO_LONG,
+    /**
+     * The note is longer than 4,096 characters. An edit puts this right.
+     */
+    NOTE_TOO_LONG,
+    /**
+     * The secret is longer than 1,024 Base32 characters (640 bytes). A
+     * secret cannot be edited: the account has to be removed — after
+     * moving it by its QR code or the plain-text export, which carry the
+     * secret as it is.
+     */
+    SECRET_TOO_LONG,
+    /**
+     * The account carries more than 64 KiB of data this version does not
+     * recognise, which only a later version of the app can have stored.
+     * Nothing here can put that right; the version that stored it can
+     * export it.
+     */
+    TOO_MUCH_UNKNOWN_DATA;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiExportBlockReason: FfiConverterRustBuffer<FfiExportBlockReason> {
+    override fun read(buf: ByteBuffer) = try {
+        FfiExportBlockReason.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: FfiExportBlockReason) = 4UL
+
+    override fun write(value: FfiExportBlockReason, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * How an `import_*` call ended: the import is done, or it is waiting for
+ * the user. There is nothing in between, and a waiting import has changed
+ * nothing — not the vault in memory and not the file.
+ */
+sealed class FfiImportOutcome {
+    
+    /**
+     * The import has been merged into the vault and saved. `report` is
+     * what it did.
+     */
+    data class Imported(
+        val `report`: uniffi.ferrum_ffi.FfiMergeReport) : FfiImportOutcome()
+        
+    {
+        
+
+        companion object
+    }
+    
+    /**
+     * The file holds entries the vault already has — by their `id`, or
+     * as the same account under another — with something the vault's
+     * have not got, and **nothing has been imported**: the
+     * import is held in the handle
+     * until `VaultHandle::resolve_import` is given one choice for each of
+     * `conflicts`, or `VaultHandle::cancel_import` drops it.
+     */
+    data class NeedsChoices(
+        /**
+         * Names this import to `resolve_import` and `cancel_import`. No
+         * two imports in one run of the app have the same one, and it
+         * means nothing in another run: send it back with the answers to
+         * the `conflicts` it came with, and never keep it across a
+         * restart of the app. (Each run starts counting at a random
+         * point, so a number from an earlier run does not name an import
+         * here short of a coincidence — but it is not one to send.)
+         * Always below 2⁶³.
+         */
+        val `importId`: kotlin.ULong, 
+        /**
+         * The accounts to ask about, in the file's order. Never empty.
+         */
+        val `conflicts`: List<uniffi.ferrum_ffi.FfiImportConflict>, 
+        /**
+         * What the import will do with every other entry of the file.
+         */
+        val `rest`: uniffi.ferrum_ffi.FfiImportForecast) : FfiImportOutcome()
+        
+    {
+        
+
+        companion object
+    }
+    
+
+    
+
+    
+    
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiImportOutcome : FfiConverterRustBuffer<FfiImportOutcome>{
+    override fun read(buf: ByteBuffer): FfiImportOutcome {
+        return when(buf.getInt()) {
+            1 -> FfiImportOutcome.Imported(
+                FfiConverterTypeFfiMergeReport.read(buf),
+                )
+            2 -> FfiImportOutcome.NeedsChoices(
+                FfiConverterULong.read(buf),
+                FfiConverterSequenceTypeFfiImportConflict.read(buf),
+                FfiConverterTypeFfiImportForecast.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: FfiImportOutcome): ULong = when(value) {
+        is FfiImportOutcome.Imported -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeFfiMergeReport.allocationSize(value.`report`)
+            )
+        }
+        is FfiImportOutcome.NeedsChoices -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterULong.allocationSize(value.`importId`)
+                + FfiConverterSequenceTypeFfiImportConflict.allocationSize(value.`conflicts`)
+                + FfiConverterTypeFfiImportForecast.allocationSize(value.`rest`)
+            )
+        }
+    }
+
+    override fun write(value: FfiImportOutcome, buf: ByteBuffer) {
+        when(value) {
+            is FfiImportOutcome.Imported -> {
+                buf.putInt(1)
+                FfiConverterTypeFfiMergeReport.write(value.`report`, buf)
+                Unit
+            }
+            is FfiImportOutcome.NeedsChoices -> {
+                buf.putInt(2)
+                FfiConverterULong.write(value.`importId`, buf)
+                FfiConverterSequenceTypeFfiImportConflict.write(value.`conflicts`, buf)
+                FfiConverterTypeFfiImportForecast.write(value.`rest`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
 
 
 /**
@@ -3515,6 +4814,13 @@ public object FfiConverterTypeFfiAlgorithm: FfiConverterRustBuffer<FfiAlgorithm>
  * `secret_base32` that isn't valid Base32 (a case `otp::OtpError` itself
  * doesn't need to cover, since that crate only ever sees already-decoded
  * bytes — decoding happens at this boundary).
+ *
+ * **Nothing in an `FfiOtpError` is taken from a secret.** `InvalidSecret`
+ * holds a description of what is wrong with the Base32 text and where —
+ * never a character of it — and the two numbers are what the entry said,
+ * up to 100,000, and that for anything larger: they are the entry's own
+ * parameters, which for an entry that came out of an imported file are
+ * whatever that file said.
  */
 sealed class FfiOtpException: kotlin.Exception() {
     
@@ -3680,6 +4986,22 @@ public object FfiConverterTypeFfiOtpType: FfiConverterRustBuffer<FfiOtpType> {
  * a separate type (rather than exposing `uri::UriError` itself across the
  * boundary) so this crate's FFI surface doesn't leak an internal crate's
  * error type directly, per this crate's own design rules.
+ *
+ * **Nothing in an `FfiParseError` is taken from the input** — what was
+ * scanned or typed may be a secret, whatever field it was put in. The
+ * `String` payloads are the interface's shape; what is in them:
+ *
+ * - `Malformed`, `InvalidSecret`: a reason written in the core — fixed
+ * text, and for a secret the position of what is wrong with it.
+ * `Malformed` is also what a link or a typed entry with an issuer or an
+ * account name over 255 characters, or a secret over 640 bytes, is
+ * refused with (`FORMAT.md` §3a), each with its own fixed text;
+ * - `WrongScheme`, `UnsupportedType`, `InvalidAlgorithm`,
+ * `InvalidDigitsValue`, `InvalidPeriodValue`, `InvalidCounterValue`:
+ * **always empty**. They used to hold what the link had in that place —
+ * and text shaped `SECRET:label` is a link whose scheme is the secret;
+ * - the two numbers: what the link said, up to 100,000, and that for
+ * anything larger.
  */
 sealed class FfiParseException: kotlin.Exception() {
     
@@ -4047,6 +5369,37 @@ public object FfiConverterTypeFfiPassphraseStrength: FfiConverterRustBuffer<FfiP
  * malformed vault-key argument, an unknown entry id) — kept as `ffi`'s own
  * type rather than exposing `vault::VaultError` directly across the
  * boundary.
+ *
+ * **Nothing in an `FfiVaultError` is taken from an input** — a file, a
+ * link, a pasted text — **or from the vault.** The `String` payloads are
+ * the interface's shape; what is in them:
+ *
+ * - `Io`: the operating system's own description of the failure (never a
+ * path, never file contents);
+ * - `Malformed`, `Kdf`, `CodeGeneration`, `MigrationMalformed`,
+ * `MigrationInvalidProtobuf`, `CxfMalformed`, `AegisMalformed`,
+ * `TwoFasMalformed`, `ProtonMalformed`: a reason written in the core —
+ * fixed text with, at most, a line and a column, a position, or a number
+ * no larger than 100,000 ("100000 or more" beyond that). Never a
+ * parser's own message, which can quote a value;
+ * - `UnsupportedFormat`, `UnsupportedCipher`, `MigrationWrongScheme`,
+ * `MigrationInvalidBase64`: **always empty**. They used to hold what the
+ * input had in that place;
+ * - the numbers: `UnsupportedVersion` and `ProtonUnsupportedVersion` are
+ * what the file said, up to 100,000, and that for anything larger.
+ * `InvalidKeyLength` is the length of the key the shell passed.
+ * `PassphraseTooShort` is the shortest length allowed — a constant —
+ * and the length of the passphrase the shell passed, in characters.
+ * `WrongNumberOfChoices` is how many questions the waiting import has
+ * (`expected`: the length of the `conflicts` the import returned, so
+ * nothing the shell was not already given) and how many choices the
+ * shell passed (`got`). Lengths and counts, never contents.
+ *
+ * `Malformed` is also what a refusal that is not about a file's shape is
+ * reported as, each with a fixed text: an issuer, account name, note or
+ * secret over its length limit (`add_entry`, `update_entry`), a draft no
+ * code could come from (`add_entry`), an import over a size or count
+ * limit, and a vault that cannot be exported.
  */
 sealed class FfiVaultException: kotlin.Exception() {
     
@@ -4074,6 +5427,18 @@ sealed class FfiVaultException: kotlin.Exception() {
             get() = "v1=${ v1 }"
     }
     
+    /**
+     * The file was made by a newer version of Ferrum than this one reads.
+     * This is what **both** of the format's version numbers are reported
+     * as: the file's `version` and the payload's `schema` (`FORMAT.md`
+     * §3). They mean the same thing to the person holding the phone. For
+     * a schema the number is the one the payload gave, or 0 if it gave
+     * none or something that is not a whole number.
+     *
+     * It is never [`FfiVaultError::Tampered`], which for the on-device
+     * vault is what leads to the offer to erase it: a vault this version
+     * is too old to read is not a vault that is lost.
+     */
     class UnsupportedVersion(
         
         val v1: kotlin.UInt
@@ -4269,6 +5634,39 @@ sealed class FfiVaultException: kotlin.Exception() {
             get() = ""
     }
     
+    /**
+     * [`VaultHandle::resolve_import`] was asked to carry out an import
+     * that is not waiting in this handle: none is, or the one that is has
+     * another `import_id`. The import it was meant for has been ended —
+     * by a change to the vault, by another import, by `cancel_import`, or
+     * by an earlier `resolve_import` (which uses an import up whether or
+     * not its save succeeds) — or the number never named an import in
+     * this run of the app. Nothing was changed by this call, and an
+     * import that *is* waiting is still waiting. To go on, import the
+     * file again.
+     */
+    class NoImportWaiting(
+        ) : FfiVaultException() {
+        override val message
+            get() = ""
+    }
+    
+    /**
+     * [`VaultHandle::resolve_import`] was given a different number of
+     * choices than the import has questions: one is needed for each
+     * conflict, in their order. Nothing was changed, and the import is
+     * still waiting.
+     */
+    class WrongNumberOfChoices(
+        
+        val `expected`: kotlin.UInt, 
+        
+        val `got`: kotlin.UInt
+        ) : FfiVaultException() {
+        override val message
+            get() = "expected=${ `expected` }, got=${ `got` }"
+    }
+    
 
     
 
@@ -4354,6 +5752,11 @@ public object FfiConverterTypeFfiVaultError : FfiConverterRustBuffer<FfiVaultExc
                 )
             28 -> FfiVaultException.ProtonPasswordProtected()
             29 -> FfiVaultException.Locked()
+            30 -> FfiVaultException.NoImportWaiting()
+            31 -> FfiVaultException.WrongNumberOfChoices(
+                FfiConverterUInt.read(buf),
+                FfiConverterUInt.read(buf),
+                )
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
     }
@@ -4495,6 +5898,16 @@ public object FfiConverterTypeFfiVaultError : FfiConverterRustBuffer<FfiVaultExc
                 // Add the size for the Int that specifies the variant plus the size needed for all fields
                 4UL
             )
+            is FfiVaultException.NoImportWaiting -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is FfiVaultException.WrongNumberOfChoices -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterUInt.allocationSize(value.`expected`)
+                + FfiConverterUInt.allocationSize(value.`got`)
+            )
         }
     }
 
@@ -4633,6 +6046,16 @@ public object FfiConverterTypeFfiVaultError : FfiConverterRustBuffer<FfiVaultExc
             }
             is FfiVaultException.Locked -> {
                 buf.putInt(29)
+                Unit
+            }
+            is FfiVaultException.NoImportWaiting -> {
+                buf.putInt(30)
+                Unit
+            }
+            is FfiVaultException.WrongNumberOfChoices -> {
+                buf.putInt(31)
+                FfiConverterUInt.write(value.`expected`, buf)
+                FfiConverterUInt.write(value.`got`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -4858,6 +6281,62 @@ public object FfiConverterSequenceTypeFfiEntry: FfiConverterRustBuffer<List<FfiE
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeFfiExportBlocker: FfiConverterRustBuffer<List<FfiExportBlocker>> {
+    override fun read(buf: ByteBuffer): List<FfiExportBlocker> {
+        val len = buf.getInt()
+        return List<FfiExportBlocker>(len) {
+            FfiConverterTypeFfiExportBlocker.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiExportBlocker>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiExportBlocker.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiExportBlocker>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiExportBlocker.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFfiImportConflict: FfiConverterRustBuffer<List<FfiImportConflict>> {
+    override fun read(buf: ByteBuffer): List<FfiImportConflict> {
+        val len = buf.getInt()
+        return List<FfiImportConflict>(len) {
+            FfiConverterTypeFfiImportConflict.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiImportConflict>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiImportConflict.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiImportConflict>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiImportConflict.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeFfiImportWarning: FfiConverterRustBuffer<List<FfiImportWarning>> {
     override fun read(buf: ByteBuffer): List<FfiImportWarning> {
         val len = buf.getInt()
@@ -4876,6 +6355,90 @@ public object FfiConverterSequenceTypeFfiImportWarning: FfiConverterRustBuffer<L
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeFfiImportWarning.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFfiConflictChoice: FfiConverterRustBuffer<List<FfiConflictChoice>> {
+    override fun read(buf: ByteBuffer): List<FfiConflictChoice> {
+        val len = buf.getInt()
+        return List<FfiConflictChoice>(len) {
+            FfiConverterTypeFfiConflictChoice.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiConflictChoice>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiConflictChoice.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiConflictChoice>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiConflictChoice.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFfiConflictField: FfiConverterRustBuffer<List<FfiConflictField>> {
+    override fun read(buf: ByteBuffer): List<FfiConflictField> {
+        val len = buf.getInt()
+        return List<FfiConflictField>(len) {
+            FfiConverterTypeFfiConflictField.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiConflictField>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiConflictField.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiConflictField>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiConflictField.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFfiExportBlockReason: FfiConverterRustBuffer<List<FfiExportBlockReason>> {
+    override fun read(buf: ByteBuffer): List<FfiExportBlockReason> {
+        val len = buf.getInt()
+        return List<FfiExportBlockReason>(len) {
+            FfiConverterTypeFfiExportBlockReason.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiExportBlockReason>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiExportBlockReason.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiExportBlockReason>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiExportBlockReason.write(it, buf)
         }
     }
 }
@@ -4922,6 +6485,15 @@ public object FfiConverterSequenceTypeFfiImportWarning: FfiConverterRustBuffer<L
          * (FR-AC-1). The only thing the QR-scan shell code is allowed to do with
          * the raw scanned string — it must not inspect or parse it itself
          * (invariant I3).
+         *
+         * A link whose issuer or account name is longer than an entry may have —
+         * 255 characters each, a character being one Unicode scalar value — or
+         * whose secret is longer than 640 bytes (1,024 Base32 characters), is
+         * refused with [`FfiParseError::Malformed`] and a fixed text saying which
+         * (`FORMAT.md` §3a). Nothing is cut to fit.
+         *
+         * The core's copy of `uri` — which is a seed — is overwritten before this
+         * returns.
          */
     @Throws(FfiParseException::class) fun `parseOtpauth`(`uri`: kotlin.String): FfiEntryDraft {
             return FfiConverterTypeFfiEntryDraft.lift(
@@ -4945,6 +6517,18 @@ public object FfiConverterSequenceTypeFfiImportWarning: FfiConverterRustBuffer<L
          * account that is empty or only whitespace is rejected with
          * [`FfiParseError::MissingLabel`], the same answer a link with no label
          * gets.
+         *
+         * An issuer or an account name over 255 characters (a character being one
+         * Unicode scalar value), or a secret of more than 640 bytes — 1,024 Base32
+         * characters, however it was spaced or cased when typed — is refused with
+         * [`FfiParseError::Malformed`] and a fixed text saying which (`FORMAT.md`
+         * §3a). The names are checked first, before anything is done with the
+         * secret. Nothing is cut to fit. A text field that admits at most 255
+         * UTF-16 code units is always inside the limit for a name; a secret field
+         * is inside its limit if it holds at most 1,024 characters that are
+         * neither whitespace nor `=`.
+         *
+         * The core's copy of `secret_base32` is overwritten before this returns.
          *
          * Implementation note: the secret, algorithm, digits and period/counter
          * are checked by assembling a synthetic `otpauth://` URI from them and

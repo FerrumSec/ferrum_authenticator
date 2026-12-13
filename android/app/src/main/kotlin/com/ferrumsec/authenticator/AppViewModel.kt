@@ -11,6 +11,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.lifecycle.viewModelScope
+import uniffi.ferrum_ffi.FfiParseException
 import uniffi.ferrum_ffi.FfiVaultException
 
 /**
@@ -96,6 +98,13 @@ class AppViewModel internal constructor(
     var pendingDraft by mutableStateOf<PendingDraft?>(null)
         private set
 
+    /**
+     * An import that is asking which accounts to keep, if one is, and how the last such wait
+     * ended — see [ImportChoicesController]. Here, and not in the import screens, so that
+     * [lockVault] drops it and a result is dealt with whatever became of the screen.
+     */
+    val importChoices = ImportChoicesController(vaultRepository, viewModelScope)
+
     /** The id of the entry most recently added, so the Code list can highlight it (PRD's "Add by QR" flow). */
     var lastAddedEntryId by mutableStateOf<String?>(null)
         private set
@@ -143,7 +152,12 @@ class AppViewModel internal constructor(
      * `FerrumApp`'s deep-link effect as a key, so the effect re-runs when this turns true.
      */
     val canOpenDeepLink: Boolean
-        get() = LockState.canOpenDeepLink(onboardingComplete, vaultRepository.isOpen())
+        get() = LockState.canOpenDeepLink(onboardingComplete, vaultRepository.isOpen()) &&
+            // ...and not while an import is asking which accounts to keep, or its answer is
+            // on the screen. The link waits for that the way it waits behind the Lock screen
+            // ([ImportChoicesController.holdsLinks] says why), and is handed over when the
+            // questions are backed out of or the screen showing their result is left.
+            !importChoices.holdsLinks
 
     /**
      * Hands the held link over **once**: returns it and forgets it in the same call, and only
@@ -157,6 +171,27 @@ class AppViewModel internal constructor(
         val uri = pendingDeepLinkUri ?: return null
         pendingDeepLinkUri = null
         return uri
+    }
+
+    /**
+     * Hands the held link over ([takePendingDeepLink]) and reads it — the one core call a link
+     * gets, the same one a scanned code gets. `true` when there is now a draft for Confirm
+     * entry to show; `false` when there was no link to hand over, or it could not be read, in
+     * which case [deepLinkError] says so in a fixed sentence.
+     *
+     * The link is whatever another app chose to send. One that the core cannot even be handed
+     * (half a surrogate pair in it) is not a link it can read, and is told so like any other:
+     * it used to take the app down, after the unlock, for any app that cared to send one.
+     */
+    fun openPendingDeepLink(): Boolean {
+        val uri = takePendingDeepLink() ?: return false
+        return try {
+            setPendingDraftFrom(Core.parseOtpauth(uri))
+            pendingDraft != null
+        } catch (e: FfiParseException) {
+            reportDeepLinkError(FfiErrorMessages.forParseError(e))
+            false
+        }
     }
 
     fun reportDeepLinkError(message: String) {
@@ -454,6 +489,9 @@ class AppViewModel internal constructor(
      * - [pendingDraft] — it carries a seed;
      * - [lastImportOutcome] — its skipped-record and bad-line descriptions are text taken from
      *   the imported file, and have no business sitting in memory behind the Lock screen;
+     * - [importChoices] — an import that was waiting for the user's choices: the account names
+     *   and notes it asked about, its number, and what its result would have needed. The
+     *   choices screen goes with them and does not come back after an unlock;
      * - the [UiSession]'s ViewModels, if this lock ends the session (i.e. the app is now locked,
      *   and the Lock screen is replacing the session's UI). Not when there is no vault on the
      *   phone at all — the first steps of onboarding: the app isn't locked then, those screens
@@ -486,6 +524,9 @@ class AppViewModel internal constructor(
         vaultKeyManager.wipeSession()
         pendingDraft = null
         lastImportOutcome = null
+        // An import that was asking which accounts to keep: the core wiped it with the lock;
+        // the questions, the answers so far and what the file's result needed go here.
+        importChoices.drop()
         // The session that just ended may have written the vault file for the first time.
         refreshDeviceState()
         if (isLocked) {

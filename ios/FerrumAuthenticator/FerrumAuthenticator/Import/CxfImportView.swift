@@ -9,30 +9,59 @@
 //  listed individually, same discipline as every other importer this
 //  sprint — never just a bare count.
 //
+//  2026-12-12 (the import that asks): the import can answer with questions
+//  instead of a report (`ImportChoices.swift`); the result is then shown
+//  once the choices have been made. The result itself is drawn by the one
+//  view every file import shares (`FileImportResultView`), which is what
+//  this screen's own copy of it already looked like.
+//
 
 import SwiftUI
 import UniformTypeIdentifiers
 
 struct CxfImportView: View {
     @Binding var path: NavigationPath
+    @ObservedObject var waitingImports: WaitingImports
     @EnvironmentObject private var session: VaultSession
 
     let onImported: (ImportOutcome) -> Void
 
     @State private var showFileImporter = false
     @State private var errorMessage: String?
-    @State private var isImporting = false
-    @State private var result: FfiThirdPartyImportResult?
+    /// Whether an import may be started from here now (`ImportStartGate`):
+    /// asked by the button's action and again when a file comes back from
+    /// the picker, not left to how the button was last drawn.
+    @State private var gate = ImportStartGate()
+    @State private var result: FinishedFileImport?
 
     var body: some View {
         Group {
             if let result {
-                resultView(result)
+                // FR-IM-4: HOTP credentials (CXF has no HOTP type) and any
+                // other credential that could not be used are listed one
+                // by one, not just counted.
+                FileImportResultView(result: result) {
+                    onImported(
+                        ImportOutcome(
+                            sourceTitle: "Credential Exchange file",
+                            report: result.report,
+                            skippedCount: result.skipped.count,
+                            totalSeen: result.total
+                        )
+                    )
+                    // Back to Import's own root list: this screen's own
+                    // route off the path, and nothing if it is not the
+                    // last thing in it (`NavigationPath.leave`).
+                    path.leave(.cxf)
+                }
             } else {
                 pickerView
             }
         }
         .navigationTitle("Credential Exchange file")
+        // Whatever this screen's import is left as, it is settled from here
+        // too (`settlingImports`).
+        .settlingImports(waitingImports, in: $path)
         .navigationBarTitleDisplayMode(.inline)
         .background(FerrumTheme.background.ignoresSafeArea())
         .fileImporter(
@@ -61,69 +90,21 @@ struct CxfImportView: View {
             }
 
             Button {
+                // No second file while one is being imported or is waiting
+                // for the user's choices.
+                guard gate.canBegin(with: .pickedFile) else { return }
                 showFileImporter = true
             } label: {
-                if isImporting {
+                if gate.isImporting {
                     ProgressView().tint(FerrumTheme.onAccent)
                 } else {
                     Text("Choose file")
                 }
             }
             .buttonStyle(FerrumPrimaryButtonStyle())
-            .disabled(isImporting)
+            .disabled(!gate.canBegin(with: .pickedFile))
         }
         .padding()
-    }
-
-    private func resultView(_ result: FfiThirdPartyImportResult) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                Text(ImportSummaryText.countsLine(result.report))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(FerrumTheme.titleText)
-
-                if result.skipped.isEmpty {
-                    Text("Every credential imported without a problem.")
-                        .font(.footnote)
-                        .foregroundStyle(FerrumTheme.secondaryText)
-                } else {
-                    VStack(alignment: .leading, spacing: 4) {
-                        if let callout = ImportSummaryText.skippedCredentialsCallout(count: result.skipped.count, totalSeen: result.total) {
-                            Text(callout)
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(FerrumTheme.warningText)
-                        }
-                        // FR-IM-4: HOTP credentials (CXF has no HOTP type)
-                        // and any other unsupported credential show up here
-                        // individually, not just as a number.
-                        ForEach(result.skipped, id: \.self) { warning in
-                            Text(ImportSummaryText.skippedItemDescription(warning))
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(FerrumTheme.titleText)
-                                .padding(10)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(FerrumTheme.warningBackground, in: RoundedRectangle(cornerRadius: 10))
-                        }
-                    }
-                }
-
-                Button("Done") {
-                    onImported(
-                        ImportOutcome(
-                            sourceTitle: "Credential Exchange file",
-                            report: result.report,
-                            unsupportedCount: UInt32(result.skipped.count)
-                        )
-                    )
-                    // Pop exactly one level — back to Import's own root
-                    // list, not past it (this path is now shared with
-                    // whichever ancestor stack pushed Import itself).
-                    path.removeLast()
-                }
-                .buttonStyle(FerrumPrimaryButtonStyle())
-            }
-            .padding()
-        }
     }
 
     private func handleFilePicked(_ result: Result<[URL], Error>) {
@@ -137,7 +118,7 @@ struct CxfImportView: View {
     }
 
     private func importFile(at url: URL) {
-        isImporting = true
+        guard gate.begin(with: .pickedFile) else { return }
         errorMessage = nil
 
         let didStartAccessing = url.startAccessingSecurityScopedResource()
@@ -150,15 +131,38 @@ struct CxfImportView: View {
             // limit before loading it, and overwrites the bytes it read
             // once they are decoded (`ImportSizeLimit.readText`).
             guard let text = try ImportSizeLimit.readText(contentsOf: url) else {
-                isImporting = false
+                gate.finished()
                 errorMessage = ImportFailureMessage.notReadableText
                 return
             }
             let imported = try session.importCxf(text: text)
-            isImporting = false
-            self.result = imported
+            let total = imported.total
+            let skipped = imported.skipped
+            switch imported.outcome {
+            case .imported(let report):
+                gate.finished()
+                self.result = FinishedFileImport(report: report, total: total, skipped: skipped)
+            case .needsChoices(let importId, let conflicts, let rest):
+                gate.asked()
+                let result = $result
+                let errorMessage = $errorMessage
+                let startGate = $gate
+                waitingImports.ask(
+                    importId: importId, conflicts: conflicts, rest: rest, in: session, path: $path
+                ) { end in
+                    startGate.wrappedValue.choicesEnded()
+                    switch end {
+                    case .imported(let report):
+                        result.wrappedValue = FinishedFileImport(report: report, total: total, skipped: skipped)
+                    case .failed(let message):
+                        errorMessage.wrappedValue = message
+                    case .cancelled:
+                        break
+                    }
+                }
+            }
         } catch {
-            isImporting = false
+            gate.finished()
             // One fixed sentence per kind of failure, and none at all if
             // the vault locked under the import (`ImportFailureMessage`).
             errorMessage = ImportFailureMessage.message(for: error)
@@ -168,7 +172,7 @@ struct CxfImportView: View {
 
 #Preview {
     NavigationStack {
-        CxfImportView(path: .constant(NavigationPath()), onImported: { _ in })
+        CxfImportView(path: .constant(NavigationPath()), waitingImports: WaitingImports(), onImported: { _ in })
             .environmentObject(VaultSession())
     }
 }

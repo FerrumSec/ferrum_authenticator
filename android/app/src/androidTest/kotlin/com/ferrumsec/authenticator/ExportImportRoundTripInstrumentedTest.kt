@@ -81,7 +81,7 @@ class ExportImportRoundTripInstrumentedTest {
         VaultHandle(dstFile.absolutePath, randomKey()).use { destination ->
             assertEquals(0, destination.listEntries().size)
 
-            val report = destination.importFerrumvault(exportedBytes, passphrase)
+            val report = destination.importFerrumvault(exportedBytes, passphrase).outcome.imported
             assertEquals("both entries are new to this vault", 2, report.added.toInt())
             assertEquals(0, report.updated.toInt())
             assertEquals(0, report.skipped.toInt())

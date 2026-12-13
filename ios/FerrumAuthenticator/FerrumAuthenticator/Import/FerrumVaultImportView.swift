@@ -30,8 +30,42 @@
 //  suspension, so it is used only if the vault is still in the opening the
 //  import was started in (`VaultSession.requireStill`) and this screen is
 //  still there; a vault that locked meanwhile ends the import with no
-//  message at all. While it runs the back button is hidden, so that the
-//  pop at the end is always this screen's own.
+//  message at all.
+//
+//  While it runs, this screen cannot be left by the user: the Back button
+//  is hidden, which also turns off the swipe back, and — since 2026-12-12,
+//  when review found the sheet could still be swiped down — the sheet this
+//  screen may be in (Settings) cannot be dismissed by a swipe: the import
+//  holds that sheet's lock for as long as its call is out
+//  (`SheetDismissalLock`; the modifier itself is on the sheet's root, in
+//  `SettingsView`, not on this pushed screen). It can still be *covered*: a link
+//  opened from another app puts Confirm entry on top of it. That counts
+//  as this screen having gone (the task is cancelled when it disappears):
+//  an import that was carried out is in the vault and in the list, with no
+//  result screen; one that comes back with questions is dropped in the
+//  core, there being nobody to ask (`VaultSession.dropIfWaiting`).
+//
+//  2026-12-12, two changes with the core's new import result:
+//
+//  - **What was left out is shown.** A backup's entries that could not be
+//    accounts here — no secret a code could come from, a text over its
+//    limit, too much data from a later version — used to be folded into
+//    the "skipped" count. They now come back as rows, each with its
+//    position, name and reason, and are no longer in that count. So this
+//    import ends on a result screen like every other file import — the
+//    same view, the same wording (`FileImportResultView`) — instead of
+//    returning straight to the Import list; "Done" then goes back there.
+//  - **The import can ask** (`ImportChoices.swift`): it answers with
+//    questions instead of a report when the backup holds accounts the
+//    vault already has, with different settings. The result screen is
+//    then shown once the choices have been made. If this screen has gone
+//    by the time the answer arrives, an import that is waiting is dropped
+//    in the core — there is nobody left to ask.
+//
+//  2026-12-12 (review): whether an import may be started is asked by the
+//  button's action itself (`ImportStartGate`) — not while one is in
+//  flight, and not while one this screen started is waiting for the
+//  user's choices, whatever the button was last drawn as.
 //
 
 import SwiftUI
@@ -39,15 +73,24 @@ import UniformTypeIdentifiers
 
 struct FerrumVaultImportView: View {
     @Binding var path: NavigationPath
+    @ObservedObject var waitingImports: WaitingImports
+    /// The lock of the sheet this screen is in, if it is in one: held
+    /// while an import call is out, so that the sheet is not swiped away
+    /// from under it.
+    var sheetLock: SheetDismissalLock?
     @EnvironmentObject private var session: VaultSession
 
-    let onImported: (FfiMergeReport) -> Void
+    let onImported: (ImportOutcome) -> Void
 
+    /// The import, once it has been carried out: the result screen.
+    @State private var result: FinishedFileImport?
     @State private var pickedFileURL: URL?
     @State private var showFileImporter = false
     @StateObject private var passphrase = SecretText()
     @State private var errorMessage: String?
-    @State private var isImporting = false
+    /// Whether an import may be started from here now: asked by the
+    /// button's action, every time.
+    @State private var gate = ImportStartGate()
     /// The import in progress, so that it can be told this screen has gone.
     @State private var importTask: Task<Void, Never>?
 
@@ -65,6 +108,61 @@ struct FerrumVaultImportView: View {
     }
 
     var body: some View {
+        Group {
+            if let result {
+                // A backup's entries are accounts, and are counted as such.
+                FileImportResultView(result: result, fileHolds: .accounts) {
+                    onImported(
+                        ImportOutcome(
+                            sourceTitle: "Ferrum vault file",
+                            report: result.report,
+                            skippedCount: result.skipped.count,
+                            totalSeen: result.total,
+                            fileHolds: .accounts
+                        )
+                    )
+                    // Back to Import's own root list: this screen's own
+                    // route off the path, and nothing if it is not the
+                    // last thing in it (`NavigationPath.leave`).
+                    path.leave(.ferrumVault)
+                }
+                .background(FerrumTheme.background.ignoresSafeArea())
+            } else {
+                form
+            }
+        }
+        .navigationTitle("Ferrum vault file")
+        // Whatever this screen's import is left as, it is settled from here
+        // too (`settlingImports`).
+        .settlingImports(waitingImports, in: $path)
+        .navigationBarTitleDisplayMode(.inline)
+        // While the key is being derived and the import carried out, the
+        // user cannot leave: no Back button (and so no swipe back). And no
+        // swiping away the sheet this screen may be in: the import holds
+        // that sheet's lock while it is out (`importTapped`).
+        .navigationBarBackButtonHidden(gate.isImporting)
+        .onDisappear {
+            passphrase.wipe()
+            // An import still running finishes in the vault or not at all;
+            // either way it has no screen left to report to.
+            importTask?.cancel()
+        }
+        .fileImporter(
+            isPresented: $showFileImporter,
+            // Scoped to just `.ferrumvault` now that it's a real declared
+            // UTI (see `ferrumVaultContentType`'s own doc comment) — no
+            // `.data` alongside it; unlike `ThirdPartyImportView`'s
+            // deliberately broad `.item` (FR-IM-5's "wrong file for this
+            // row" case), a `.ferrumvault` file always has this extension
+            // since Ferrum itself names it at export time, so there's no
+            // equivalent reason to keep this one maximally permissive.
+            allowedContentTypes: [ferrumVaultContentType],
+            allowsMultipleSelection: false,
+            onCompletion: handleFilePicked
+        )
+    }
+
+    private var form: some View {
         Form {
             Section("File") {
                 Button {
@@ -102,41 +200,19 @@ struct FerrumVaultImportView: View {
                     Button {
                         importTapped()
                     } label: {
-                        if isImporting {
+                        if gate.isImporting {
                             ProgressView().tint(FerrumTheme.onAccent)
                         } else {
                             Text("Import")
                         }
                     }
                     .buttonStyle(FerrumPrimaryButtonStyle())
-                    .disabled(passphrase.text.isEmpty || isImporting)
+                    .disabled(!gate.canBegin(with: .passphrase(passphrase.text)))
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
                 }
             }
         }
-        .navigationTitle("Ferrum vault file")
-        .navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(isImporting)
-        .onDisappear {
-            passphrase.wipe()
-            // An import still running finishes in the vault or not at all;
-            // either way it has no screen left to report to.
-            importTask?.cancel()
-        }
-        .fileImporter(
-            isPresented: $showFileImporter,
-            // Scoped to just `.ferrumvault` now that it's a real declared
-            // UTI (see `ferrumVaultContentType`'s own doc comment) — no
-            // `.data` alongside it; unlike `ThirdPartyImportView`'s
-            // deliberately broad `.item` (FR-IM-5's "wrong file for this
-            // row" case), a `.ferrumvault` file always has this extension
-            // since Ferrum itself names it at export time, so there's no
-            // equivalent reason to keep this one maximally permissive.
-            allowedContentTypes: [ferrumVaultContentType],
-            allowsMultipleSelection: false,
-            onCompletion: handleFilePicked
-        )
     }
 
     private func handleFilePicked(_ result: Result<[URL], Error>) {
@@ -150,9 +226,16 @@ struct FerrumVaultImportView: View {
     }
 
     private func importTapped() {
-        guard let pickedFileURL, !isImporting else { return }
-        isImporting = true
+        // Asked here, against what is true now, not left to how the
+        // button was last drawn: a file, and whatever the gate requires —
+        // a passphrase, no import in flight, none of this screen's
+        // waiting for the user's choices.
+        guard let pickedFileURL, gate.begin(with: .passphrase(passphrase.text)) else { return }
         errorMessage = nil
+        // From here until the call has come back, the sheet this screen
+        // may be in is not to be swiped away.
+        let sheetLock = sheetLock
+        let sheetHold = sheetLock?.hold()
 
         // I3: this shell only reads raw bytes off disk here — parsing and
         // decrypting the `.ferrumvault` payload happens entirely inside
@@ -166,7 +249,10 @@ struct FerrumVaultImportView: View {
             }
             data = try ImportSizeLimit.read(contentsOf: pickedFileURL)
         } catch {
-            isImporting = false
+            gate.finished()
+            if let sheetHold {
+                sheetLock?.release(sheetHold)
+            }
             errorMessage = ImportFailureMessage.message(for: error)
             return
         }
@@ -176,26 +262,56 @@ struct FerrumVaultImportView: View {
         let passphraseText = passphrase.text
         let opening = session.opening
         importTask = Task {
-            defer { isImporting = false }
+            // However this ends.
+            defer {
+                if let sheetHold {
+                    sheetLock?.release(sheetHold)
+                }
+            }
             do {
-                let report = try await session.importFerrumvault(bytes: data, passphrase: passphraseText)
-                // Back from the key derivation. The report is this
+                let imported = try await session.importFerrumvault(bytes: data, passphrase: passphraseText)
+                // Back from the key derivation. The result is this
                 // screen's to show only if the vault is still in the
                 // opening the import was started in…
                 try session.requireStill(opening)
-                // …and only if this screen is still here. (If it is not,
-                // the accounts are in the vault and in the list all the
-                // same; there is nothing left to report on, or to pop.)
-                guard !Task.isCancelled else { return }
-                // Its one use is over.
+                // …and only if this screen is still here. If it is not,
+                // an import that was carried out is in the vault and in
+                // the list all the same; one that is waiting for choices
+                // has nobody left to ask, and is dropped.
+                guard !Task.isCancelled else {
+                    gate.finished()
+                    session.dropIfWaiting(imported.outcome)
+                    return
+                }
+                // Its one use is over: the core has opened the file.
                 passphrase.wipe()
-                onImported(report)
-                // Pop exactly one level — back to Import's own root list,
-                // not past it (see `ImportView`'s header comment: this
-                // path is now shared with whichever ancestor stack pushed
-                // Import itself).
-                path.removeLast()
+                let total = imported.total
+                let skipped = imported.skipped
+                switch imported.outcome {
+                case .imported(let report):
+                    gate.finished()
+                    result = FinishedFileImport(report: report, total: total, skipped: skipped)
+                case .needsChoices(let importId, let conflicts, let rest):
+                    gate.asked()
+                    let result = $result
+                    let errorMessage = $errorMessage
+                    let startGate = $gate
+                    waitingImports.ask(
+                        importId: importId, conflicts: conflicts, rest: rest, in: session, path: $path
+                    ) { end in
+                        startGate.wrappedValue.choicesEnded()
+                        switch end {
+                        case .imported(let report):
+                            result.wrappedValue = FinishedFileImport(report: report, total: total, skipped: skipped)
+                        case .failed(let message):
+                            errorMessage.wrappedValue = message
+                        case .cancelled:
+                            break
+                        }
+                    }
+                }
             } catch {
+                gate.finished()
                 // One fixed sentence per kind of failure — a wrong
                 // passphrase leaves it in the field to be corrected — and
                 // none at all if the vault locked under the import
@@ -208,7 +324,7 @@ struct FerrumVaultImportView: View {
 
 #Preview {
     NavigationStack {
-        FerrumVaultImportView(path: .constant(NavigationPath()), onImported: { _ in })
+        FerrumVaultImportView(path: .constant(NavigationPath()), waitingImports: WaitingImports(), onImported: { _ in })
             .environmentObject(VaultSession())
     }
 }

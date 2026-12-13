@@ -91,7 +91,7 @@ final class ThirdPartyImportRoundTripTests: XCTestCase {
 
         let result = try handle.importCxf(text: cxfJSON)
 
-        XCTAssertEqual(result.report.added, 1, "the TOTP credential must be imported")
+        XCTAssertEqual(try result.outcome.report().added, 1, "the TOTP credential must be imported")
         XCTAssertEqual(result.skipped.count, 1, "the HOTP credential must be reported, not silently dropped")
 
         let entries = try handle.listEntries()
@@ -144,7 +144,7 @@ final class ThirdPartyImportRoundTripTests: XCTestCase {
 
         let result = try handle.importPlainOtpauthList(text: list)
 
-        XCTAssertEqual(result.report.added, 1)
+        XCTAssertEqual(try result.outcome.report().added, 1)
         XCTAssertEqual(result.badLines.map(\.lineNumber), [2, 3, 4])
         for badLine in result.badLines {
             let row = ImportSummaryText.badLineDescription(badLine)
@@ -168,7 +168,9 @@ final class ThirdPartyImportRoundTripTests: XCTestCase {
         // FORMAT.md's merge rule: same secret+issuer+account with no id
         // match keeps the existing entry and counts the incoming one as a
         // duplicate - it must not double the vault's entries.
-        XCTAssertEqual(secondResult.report.added, 0)
+        // An account the vault has, with nothing the vault's entry has
+        // not got, is skipped without a question.
+        XCTAssertEqual(try secondResult.outcome.report(), FfiMergeReport(added: 0, updated: 0, skipped: 1))
         XCTAssertEqual(try handle.listEntries().count, 1)
     }
 }

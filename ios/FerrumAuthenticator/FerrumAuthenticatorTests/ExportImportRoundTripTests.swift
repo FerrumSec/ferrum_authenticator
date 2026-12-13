@@ -73,7 +73,10 @@ final class ExportImportRoundTripTests: XCTestCase {
         let destinationHandle = try VaultHandle(path: try vaultPath("destination"), vaultKey: sampleVaultKey(seed: 99))
         XCTAssertTrue(try destinationHandle.listEntries().isEmpty, "destination must start empty")
 
-        let report = try destinationHandle.importFerrumvault(bytes: exportedBytes, passphrase: "correct-horse-battery-staple")
+        let result = try destinationHandle.importFerrumvault(bytes: exportedBytes, passphrase: "correct-horse-battery-staple")
+        let report = try result.outcome.report()
+        XCTAssertEqual(result.total, 2)
+        XCTAssertEqual(result.skipped, [], "nothing in an ordinary backup is left out")
         XCTAssertEqual(report.added, 2)
         XCTAssertEqual(report.updated, 0)
         XCTAssertEqual(report.skipped, 0)

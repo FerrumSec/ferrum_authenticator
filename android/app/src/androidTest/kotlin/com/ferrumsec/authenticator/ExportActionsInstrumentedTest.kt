@@ -77,7 +77,7 @@ class ExportActionsInstrumentedTest {
             assertNotNull(bytes)
             importFile.delete()
             VaultHandle(importFile.absolutePath, randomKey()).use { other ->
-                assertEquals(1u, other.importFerrumvault(bytes!!, passphrase).added)
+                assertEquals(1u, other.importFerrumvault(bytes!!, passphrase).outcome.imported.added)
             }
         }
     }

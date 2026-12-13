@@ -233,6 +233,22 @@ impl From<&vault::Entry> for FfiEntry {
 /// a separate type (rather than exposing `uri::UriError` itself across the
 /// boundary) so this crate's FFI surface doesn't leak an internal crate's
 /// error type directly, per this crate's own design rules.
+///
+/// **Nothing in an `FfiParseError` is taken from the input** — what was
+/// scanned or typed may be a secret, whatever field it was put in. The
+/// `String` payloads are the interface's shape; what is in them:
+///
+/// - `Malformed`, `InvalidSecret`: a reason written in the core — fixed
+///   text, and for a secret the position of what is wrong with it.
+///   `Malformed` is also what a link or a typed entry with an issuer or an
+///   account name over 255 characters, or a secret over 640 bytes, is
+///   refused with (`FORMAT.md` §3a), each with its own fixed text;
+/// - `WrongScheme`, `UnsupportedType`, `InvalidAlgorithm`,
+///   `InvalidDigitsValue`, `InvalidPeriodValue`, `InvalidCounterValue`:
+///   **always empty**. They used to hold what the link had in that place —
+///   and text shaped `SECRET:label` is a link whose scheme is the secret;
+/// - the two numbers: what the link said, up to 100,000, and that for
+///   anything larger.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum FfiParseError {
     #[error("not a valid URI: {0}")]
@@ -265,24 +281,9 @@ pub enum FfiParseError {
     InvalidCounterValue(String),
 }
 
-// NOT IN THE DOC COMMENT ABOVE, which is part of the generated bindings and
-// is left as it was: nothing in an `FfiParseError` is taken from the input.
-//
-// The `String` payloads are the interface's shape and stay. What is in them
-// since 2026-12-11:
-//
-// - `Malformed`, `InvalidSecret`: a reason written in `uri` — fixed text,
-//   and for a secret the position of what is wrong with it;
-// - `WrongScheme`, `UnsupportedType`, `InvalidAlgorithm`,
-//   `InvalidDigitsValue`, `InvalidPeriodValue`, `InvalidCounterValue`:
-//   **always empty**. They used to hold what the link had in that place —
-//   and text shaped `SECRET:label` is a link whose scheme is the secret;
-// - the two numbers: what the link said, up to `uri::REPORTED_NUMBER_CAP`,
-//   and that cap for anything larger.
-//
 // `uri::UriError` itself cannot hold input (its payloads are `&'static str`,
-// positions and bounded numbers), so there is nothing here to pass on by
-// mistake.
+// positions and numbers bounded by `uri::REPORTED_NUMBER_CAP`), so there is
+// nothing here to pass on by mistake.
 
 impl From<uri::UriError> for FfiParseError {
     fn from(err: uri::UriError) -> Self {
@@ -314,14 +315,20 @@ impl From<uri::UriError> for FfiParseError {
 /// (FR-AC-1). The only thing the QR-scan shell code is allowed to do with
 /// the raw scanned string — it must not inspect or parse it itself
 /// (invariant I3).
+///
+/// A link whose issuer or account name is longer than an entry may have —
+/// 255 characters each, a character being one Unicode scalar value — or
+/// whose secret is longer than 640 bytes (1,024 Base32 characters), is
+/// refused with [`FfiParseError::Malformed`] and a fixed text saying which
+/// (`FORMAT.md` §3a). Nothing is cut to fit.
+///
+/// The core's copy of `uri` — which is a seed — is overwritten before this
+/// returns.
 #[uniffi::export]
 pub fn parse_otpauth(uri: String) -> Result<FfiEntryDraft, FfiParseError> {
     // The link is a seed. The core's copy of it is wiped when this returns.
     let uri = crypto::SecretString::new(uri);
     let draft = uri::parse_otpauth(uri.expose())?;
-    // NOT IN THE DOC COMMENT ABOVE (frozen interface): a link whose issuer
-    // or account name is longer than an entry may have (`FORMAT.md` §3a —
-    // 255 characters each) is refused, with a fixed text. It is not cut.
     text_within_limits(draft.issuer.as_deref(), &draft.account, draft.secret.expose())?;
     Ok(draft.into())
 }
@@ -348,6 +355,18 @@ fn text_within_limits(issuer: Option<&str>, account: &str, secret: &[u8]) -> Res
 /// account that is empty or only whitespace is rejected with
 /// [`FfiParseError::MissingLabel`], the same answer a link with no label
 /// gets.
+///
+/// An issuer or an account name over 255 characters (a character being one
+/// Unicode scalar value), or a secret of more than 640 bytes — 1,024 Base32
+/// characters, however it was spaced or cased when typed — is refused with
+/// [`FfiParseError::Malformed`] and a fixed text saying which (`FORMAT.md`
+/// §3a). The names are checked first, before anything is done with the
+/// secret. Nothing is cut to fit. A text field that admits at most 255
+/// UTF-16 code units is always inside the limit for a name; a secret field
+/// is inside its limit if it holds at most 1,024 characters that are
+/// neither whitespace nor `=`.
+///
+/// The core's copy of `secret_base32` is overwritten before this returns.
 ///
 /// Implementation note: the secret, algorithm, digits and period/counter
 /// are checked by assembling a synthetic `otpauth://` URI from them and
@@ -381,10 +400,7 @@ pub fn validate_manual_entry(
     if account.trim().is_empty() {
         return Err(FfiParseError::MissingLabel);
     }
-    // NOT IN THE DOC COMMENT ABOVE (frozen interface): an issuer or an
-    // account name over 255 characters, or a secret of more than 640 bytes
-    // (1,024 Base32 characters), is refused — `FORMAT.md` §3a. The names
-    // first, before anything is done with the secret.
+    // The names first, before anything is done with the secret.
     text_within_limits(issuer.as_deref(), &account, &[])?;
 
     let uri_text = build_manual_otpauth_uri(otp_type, secret_base32.expose(), algorithm, digits, period_secs, counter);

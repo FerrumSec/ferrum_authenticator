@@ -25,7 +25,7 @@ class ImportResultFormattingInstrumentedTest {
     @Test
     fun unsupportedCallout_singular_forExactlyOne() {
         assertEquals(
-            "1 account uses an unsupported algorithm and was skipped.",
+            "1 account could not be imported.",
             ImportResultFormatting.unsupportedCalloutOrNull(1u),
         )
     }
@@ -33,7 +33,7 @@ class ImportResultFormattingInstrumentedTest {
     @Test
     fun unsupportedCallout_plural_forMoreThanOne() {
         assertEquals(
-            "3 accounts use an unsupported algorithm and were skipped.",
+            "3 accounts could not be imported.",
             ImportResultFormatting.unsupportedCalloutOrNull(3u),
         )
     }

@@ -16,7 +16,7 @@
 //  checked *before* calling into the core — not on `batchIndex`, which is
 //  only known after the call returns, and which a single-code
 //  (non-batched) export never has at all. Since 2026-12-11 what is kept
-//  for that is a hash of each string (`processedCodeHashes`), not the
+//  for that is a hash of each string (`MigrationScanLedger`), not the
 //  string: a migration code *is* the accounts' secrets, and every one
 //  scanned used to stay in memory for as long as this screen was open.
 //  The hash is Swift's own `Hashable` value — per-process, not reversible,
@@ -29,6 +29,25 @@
 //  bound while the user simply holds the phone still, which is its own
 //  bug worth avoiding rather than relying on the merge rule to mask it).
 //
+//  2026-12-12 (the import that asks): a scanned code can answer with
+//  questions instead of a report (`ImportChoices.swift`). The choices
+//  screen is then pushed over this one — which stops the camera — and no
+//  other code is taken until it has ended: starting the next import would
+//  end the one that is waiting. What it ends in decides what becomes of
+//  the code: imported, and counted like any other; or not imported — the
+//  user went back, or the import failed — in which case it is not counted
+//  and may be scanned again once it has been out of the camera's view
+//  (`MigrationScanLedger`, which is also where the hashes above now live).
+//  The same goes for a code whose import fails outright, before any
+//  choices: it used to stay marked as dealt with, so that "try scanning it
+//  again" could not be done without leaving the screen. All of this is
+//  `MigrationScan`'s to decide; this view only reports what happened.
+//  The callout for accounts that were left out no longer says they "use an
+//  unsupported algorithm": the core's count is of every account left out,
+//  for any reason (`ImportSummaryText.unsupportedCallout`). Nor does it say
+//  "in this code": what is shown here is the total over every code of the
+//  batch scanned so far.
+//
 //  Reuses `QRScannerView` (`AVCaptureMetadataOutput`, on-device, FR-AC-1's
 //  own scanner) and `CameraAuthorizationState` as-is from Add account —
 //  no second scanning implementation, per `ios-platform-security`/I1/I6.
@@ -39,20 +58,22 @@ import SwiftUI
 
 struct GoogleMigrationImportView: View {
     @Binding var path: NavigationPath
+    @ObservedObject var waitingImports: WaitingImports
     @EnvironmentObject private var session: VaultSession
 
     let onFinished: (ImportOutcome) -> Void
 
     @State private var cameraAuthorization: CameraAuthorizationState = .checking
-    @State private var isProcessingScan = false
     @State private var errorMessage: String?
 
-    @State private var totals = FfiMergeReport(added: 0, updated: 0, skipped: 0)
-    @State private var unsupportedTotal: UInt32 = 0
-    @State private var scannedBatchIndexes: Set<UInt32> = []
-    @State private var processedCodeHashes: Set<Int> = []
-    @State private var batchSize: UInt32?
-    @State private var scannedAnyCode = false
+    /// Which codes have been dealt with (hashes, never the codes), whether
+    /// one is being imported or is waiting for the user's choices, and
+    /// what the codes imported so far add up to. Everything this screen
+    /// decides about a scanned code is decided in there.
+    @State private var scan = MigrationScan()
+
+    private var progress: MigrationImportProgress { scan.progress }
+    private var scannedAnyCode: Bool { progress.scannedAnyCode }
 
     var body: some View {
         VStack(spacing: 16) {
@@ -81,10 +102,17 @@ struct GoogleMigrationImportView: View {
                 finish()
             }
             .buttonStyle(scannedAnyCode ? AnyButtonStyle(FerrumPrimaryButtonStyle()) : AnyButtonStyle(FerrumSecondaryButtonStyle()))
+            // Not while a code is being imported or is waiting for the
+            // user's choices. (What decides is `finish()` asking again:
+            // this is how the button was last drawn.)
+            .disabled(!scan.mayFinish)
         }
         .padding()
         .background(FerrumTheme.background.ignoresSafeArea())
         .navigationTitle("Google Authenticator")
+        // Whatever this screen's import is left as, it is settled from here
+        // too (`settlingImports`).
+        .settlingImports(waitingImports, in: $path)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear(perform: checkCameraAuthorization)
     }
@@ -159,15 +187,17 @@ struct GoogleMigrationImportView: View {
 
     private var progressSummary: some View {
         VStack(spacing: 6) {
-            if let progress = ImportSummaryText.scanProgress(scannedCount: scannedBatchIndexes.count, batchSize: batchSize) {
-                Text(progress)
+            if let scanned = ImportSummaryText.scanProgress(
+                scannedCount: progress.scannedBatchIndexes.count, batchSize: progress.batchSize
+            ) {
+                Text(scanned)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(FerrumTheme.titleText)
             }
-            Text(ImportSummaryText.countsLine(totals))
+            Text(ImportSummaryText.countsLine(progress.totals))
                 .font(.footnote)
                 .foregroundStyle(FerrumTheme.secondaryText)
-            if let unsupportedCallout = ImportSummaryText.unsupportedCallout(count: unsupportedTotal) {
+            if let unsupportedCallout = ImportSummaryText.unsupportedCallout(count: progress.unsupportedTotal) {
                 Text(unsupportedCallout)
                     .font(.footnote)
                     .foregroundStyle(FerrumTheme.warningText)
@@ -191,42 +221,45 @@ struct GoogleMigrationImportView: View {
     }
 
     private func handleScannedString(_ raw: String) {
-        guard !isProcessingScan else { return }
         // The same physical QR code fires this callback on every frame it's
-        // in view — check the raw string itself *before* calling into the
-        // core, so a code the user is still holding in frame is never
-        // re-imported (see file header).
-        let codeHash = raw.hashValue
-        guard !processedCodeHashes.contains(codeHash) else { return }
-
-        isProcessingScan = true
-        defer { isProcessingScan = false }
-        processedCodeHashes.insert(codeHash)
+        // in view. Whether this one is to be imported — it has not been
+        // dealt with, no other code is being imported, and none is waiting
+        // for the user's choices (the next import would end it) — is asked
+        // *before* calling into the core (see file header).
+        let code = raw.hashValue
+        guard scan.begin(code, at: Date()) else { return }
 
         do {
             // I3: the raw scanned string goes straight to the core; this
             // view never inspects or decodes the migration payload itself.
             let result = try session.importGoogleMigration(migrationUri: raw)
-
-            if let index = result.batchIndex {
-                scannedBatchIndexes.insert(index)
-            } else {
-                // No batch info at all (a single-code export): count it
-                // as the one-and-only "code" scanned so the summary still
-                // reads sensibly.
-                scannedBatchIndexes.insert(0)
-            }
-            batchSize = result.batchSize
-
-            totals = FfiMergeReport(
-                added: totals.added + result.report.added,
-                updated: totals.updated + result.report.updated,
-                skipped: totals.skipped + result.report.skipped
-            )
-            unsupportedTotal += result.unsupported
-            scannedAnyCode = true
             errorMessage = nil
+            let found = MigrationScan.Findings(
+                unsupported: result.unsupported, batchIndex: result.batchIndex, batchSize: result.batchSize
+            )
+
+            switch result.outcome {
+            case .imported(let report):
+                scan.imported(found, report: report)
+            case .needsChoices(let importId, let conflicts, let rest):
+                // Nothing has been imported. The code is counted only if
+                // the choices end in an import; otherwise it is put aside,
+                // to be scanned again.
+                scan.asked(code, found)
+                let scanState = $scan
+                let errorMessage = $errorMessage
+                waitingImports.ask(
+                    importId: importId, conflicts: conflicts, rest: rest, in: session, path: $path
+                ) { end in
+                    if let message = scanState.wrappedValue.choicesEnded(end, at: Date()) {
+                        errorMessage.wrappedValue = message
+                    }
+                }
+            }
         } catch {
+            // Not imported, so not dealt with: "try scanning it again" has
+            // to be something that can be done.
+            scan.failed(code, at: Date())
             // One fixed sentence per kind of failure, and none at all if
             // the vault locked under the scan (`ImportFailureMessage`).
             errorMessage = ImportFailureMessage.message(
@@ -236,19 +269,29 @@ struct GoogleMigrationImportView: View {
     }
 
     private func finish() {
+        // This is the one import screen on which an import starts by
+        // itself — from the camera — and not from a tap. A "Done" tapped a
+        // moment before a code in view turns out to ask arrives after the
+        // choices screen has been pushed and before it is drawn. It used
+        // to take "the last element" off the path — the choices screen's
+        // route — and to report totals without that code, leaving the
+        // import waiting in the core with no screen (found in review,
+        // 2026-12-13). So: not while a code is being imported or is
+        // waiting for the user's choices…
+        guard scan.mayFinish else { return }
         if scannedAnyCode {
             onFinished(
                 ImportOutcome(
                     sourceTitle: "Google Authenticator",
-                    report: totals,
-                    unsupportedCount: unsupportedTotal
+                    report: progress.totals,
+                    unsupportedCount: progress.unsupportedTotal
                 )
             )
         }
-        // Pop exactly one level — back to Import's own root list, not past
-        // it (see `ImportView`'s header comment: this path is now shared
-        // with whichever ancestor stack pushed Import itself).
-        path.removeLast()
+        // …and back to Import's own root list by taking this screen's own
+        // route off the path — nothing at all if it is not the last thing
+        // in it (`NavigationPath.leave`).
+        path.leave(.googleMigration)
     }
 }
 
@@ -265,7 +308,7 @@ private struct AnyButtonStyle: ButtonStyle {
 
 #Preview {
     NavigationStack {
-        GoogleMigrationImportView(path: .constant(NavigationPath()), onFinished: { _ in })
+        GoogleMigrationImportView(path: .constant(NavigationPath()), waitingImports: WaitingImports(), onFinished: { _ in })
             .environmentObject(VaultSession())
     }
 }

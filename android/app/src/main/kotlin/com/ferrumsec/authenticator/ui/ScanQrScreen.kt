@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.ferrumsec.authenticator.Core
 import com.ferrumsec.authenticator.FfiErrorMessages
 import com.ferrumsec.authenticator.MainThreadRelay
 import com.ferrumsec.authenticator.PendingDraft
@@ -58,7 +59,6 @@ import com.ferrumsec.authenticator.ui.theme.FerrumColors
 import com.ferrumsec.authenticator.ui.theme.FerrumIconTint
 import java.util.concurrent.Executors
 import uniffi.ferrum_ffi.FfiParseException
-import uniffi.ferrum_ffi.parseOtpauth
 
 /**
  * Add-by-QR (FR-AC-1): CameraX [ImageAnalysis] + [QrAnalyzer] (ZXing) decode frames entirely
@@ -149,7 +149,7 @@ fun ScanQrScreen(onBack: () -> Unit, onParsed: (PendingDraft) -> Unit) {
                     onDecoded = { raw ->
                         if (!navigatedAway) {
                             try {
-                                val draft = PendingDraft(parseOtpauth(raw))
+                                val draft = Core.parseOtpauth(raw)
                                 errorText = null
                                 navigatedAway = true
                                 onParsed(draft)

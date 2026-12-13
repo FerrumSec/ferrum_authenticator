@@ -8,6 +8,17 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import android.os.CancellationSignal
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -227,16 +238,16 @@ class ImportSizeLimitInstrumentedTest {
             repeat(8) { out.write(block) }
         }
         assertEquals(ImportSizeLimit.MAX_BYTES.toLong(), scratchFile.length())
-        val read = ImportSizeLimit.readBytes(resolver, uri)
+        val read = runBlocking { ImportSizeLimit.readBytes(resolver, uri) }
         assertEquals(ImportSizeLimit.MAX_BYTES, read.size)
         assertEquals(pattern(1024 * 1024)[12345], read[7 * 1024 * 1024 + 12345])
 
         scratchFile.appendBytes(byteArrayOf(1))
         assertThrows(ImportSizeLimit.TooLargeException::class.java) {
-            ImportSizeLimit.readBytes(resolver, uri)
+            runBlocking { ImportSizeLimit.readBytes(resolver, uri) }
         }
         assertThrows(ImportSizeLimit.TooLargeException::class.java) {
-            ImportSizeLimit.readText(resolver, uri)
+            runBlocking { ImportSizeLimit.readText(resolver, uri) }
         }
     }
 
@@ -245,7 +256,7 @@ class ImportSizeLimitInstrumentedTest {
         val text = "otpauth://totp/Café:zoë?secret=JBSWY3DPEHPK3PXP\n"
         scratchFile.writeText(text, Charsets.UTF_8)
 
-        assertEquals(text, ImportSizeLimit.readText(context.contentResolver, Uri.fromFile(scratchFile)))
+        assertEquals(text, runBlocking { ImportSizeLimit.readText(context.contentResolver, Uri.fromFile(scratchFile)) })
     }
 
     @Test
@@ -253,10 +264,165 @@ class ImportSizeLimitInstrumentedTest {
         scratchFile.delete()
 
         val failure = assertThrows(IOException::class.java) {
-            ImportSizeLimit.readBytes(context.contentResolver, Uri.fromFile(scratchFile))
+            runBlocking { ImportSizeLimit.readBytes(context.contentResolver, Uri.fromFile(scratchFile)) }
         }
 
         assertFalse(failure is ImportSizeLimit.TooLargeException)
+    }
+
+    // ---- A read that stalls ----------------------------------------------------------------
+    //
+    // The limit bounds how much is read, not how long it takes: the stream is a document
+    // provider's — another app's — and can simply never answer. A screen must be able to walk
+    // away from such a read at once, and what the read then does must reach nobody.
+
+    /**
+     * A provider's stream that gives nothing until it is told to, or is closed under the read —
+     * or, with [closingFreesTheRead] off, one whose blocked read a `close()` does not end (not
+     * every kind of stream's does).
+     */
+    private class Stalled(
+        private val content: ByteArray = ByteArray(0),
+        private val closingFreesTheRead: Boolean = true,
+    ) : InputStream() {
+        val reading = CountDownLatch(1)
+        private val released = CountDownLatch(1)
+        @Volatile var closed = false
+        @Volatile private var answer = false
+        private var position = 0
+
+        /** The provider wakes up and serves the document after all. */
+        fun answerAfterAll() {
+            answer = true
+            released.countDown()
+        }
+
+        override fun read(): Int = throw UnsupportedOperationException()
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            reading.countDown()
+            released.await(30, TimeUnit.SECONDS)
+            if (closed && !answer) throw IOException("closed under the read")
+            if (position >= content.size) return -1
+            val count = minOf(length, content.size - position)
+            content.copyInto(buffer, offset, position, position + count)
+            position += count
+            return count
+        }
+
+        override fun close() {
+            closed = true
+            if (closingFreesTheRead) released.countDown()
+        }
+    }
+
+    @Test
+    fun aReadThatStalls_isWalkedAwayFromAtOnce_andItsStreamIsClosedUnderIt(): Unit = runBlocking {
+        val stalled = Stalled()
+        val screen = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        val read = screen.async { ImportSizeLimit.abandonably({ stalled }, { open -> ImportSizeLimit.readText(open) }) }
+        assertTrue("the read never reached the provider", stalled.reading.await(30, TimeUnit.SECONDS))
+        assertFalse("it is stalled, not finished", read.isCompleted)
+
+        // Back, or Cancel: the caller is cancelled — and is free at once, though the provider
+        // has still not answered.
+        val startedLeaving = System.nanoTime()
+        read.cancel()
+        withTimeout(10_000) { read.join() }
+        assertTrue(read.isCancelled)
+        assertTrue("leaving waited for the provider", System.nanoTime() - startedLeaving < 5_000_000_000L)
+        // The stream was closed under the read, which is what ends a read blocked in it.
+        assertTrue(stalled.closed)
+        screen.cancel()
+    }
+
+    @Test
+    fun whatAnAbandonedReadReturnsAfterAll_reachesNobody_andIsWipedInstead(): Unit = runBlocking {
+        val secret = "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP".toByteArray()
+        // A stream whose read is not ended by closing it: the read goes on after it was abandoned.
+        val stalled = Stalled(secret, closingFreesTheRead = false)
+        val wiped = CompletableDeferred<ByteArray>()
+        var handedOn: ByteArray? = null
+        val screen = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        val read = screen.async {
+            ImportSizeLimit.abandonably(
+                open = { stalled },
+                read = { open -> ImportSizeLimit.readBytes(open) },
+                discard = { bytes ->
+                    bytes.fill(0)
+                    wiped.complete(bytes)
+                },
+            ).also { handedOn = it }
+        }
+        assertTrue(stalled.reading.await(30, TimeUnit.SECONDS))
+        read.cancel()
+        withTimeout(10_000) { read.join() }
+        assertTrue("it was closed all the same", stalled.closed)
+
+        // The provider serves the whole document a moment later, to a read nobody is waiting
+        // for. What it read is handed to nobody — the code after the read never runs, so no
+        // import can start from it — and is overwritten.
+        stalled.answerAfterAll()
+        val discarded = withTimeout(10_000) { wiped.await() }
+        assertEquals(secret.size, discarded.size)
+        assertTrue("the bytes were not wiped", discarded.all { it == 0.toByte() })
+        assertEquals(null, handedOn)
+        screen.cancel()
+    }
+
+    @Test
+    fun aProviderThatNeverOpensTheDocument_doesNotHoldTheCallerEither_andIsAskedToStop(): Unit = runBlocking {
+        val opening = CountDownLatch(1)
+        val letItOpen = CountDownLatch(1)
+        val late = Stalled()
+        var signalled: CancellationSignal? = null
+        val screen = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        val read = screen.async {
+            ImportSizeLimit.abandonably(
+                open = { signal ->
+                    signalled = signal
+                    opening.countDown()
+                    letItOpen.await(30, TimeUnit.SECONDS)
+                    late
+                },
+                read = { open -> ImportSizeLimit.readText(open) },
+            )
+        }
+        assertTrue(opening.await(30, TimeUnit.SECONDS))
+
+        read.cancel()
+        withTimeout(10_000) { read.join() }
+        assertTrue("the provider was asked to stop", signalled!!.isCanceled)
+
+        // It opens the document after all: the stream is closed at once, and nothing reads it.
+        letItOpen.countDown()
+        val deadline = System.nanoTime() + 10_000_000_000L
+        while (!late.closed && System.nanoTime() < deadline) Thread.sleep(5)
+        assertTrue("a stream opened for nobody was left open", late.closed)
+        assertEquals("nothing read it", 1L, late.reading.count)
+        screen.cancel()
+    }
+
+    @Test
+    fun aReadThatIsNotAbandoned_isReadAsBefore_onAThreadOfItsOwn(): Unit = runBlocking {
+        var readOn: String? = null
+        val text = ImportSizeLimit.abandonably(
+            open = {
+                readOn = Thread.currentThread().name
+                ByteArrayInputStream("a👍b".toByteArray())
+            },
+            read = { open -> ImportSizeLimit.readText(open) },
+        )
+        assertEquals("a👍b", text)
+        // Not one of the I/O dispatcher's threads: a provider that never answers keeps its
+        // thread, and the calls into the core must not run out of them.
+        assertEquals("ferrum-import-read", readOn)
+        // A failure of the read arrives as itself.
+        assertThrows(ImportSizeLimit.TooLargeException::class.java) {
+            runBlocking {
+                ImportSizeLimit.abandonably({ ByteArrayInputStream(ByteArray(11)) }, { open -> ImportSizeLimit.readBytes(open, maxBytes = 10) })
+            }
+        }
     }
 
     // ---- Pasted text -----------------------------------------------------------------------

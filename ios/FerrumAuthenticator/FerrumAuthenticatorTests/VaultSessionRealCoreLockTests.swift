@@ -263,9 +263,9 @@ final class VaultSessionRealCoreLockTests: XCTestCase {
         let fixture = try await openFixture(accounts: 1)
         let backup = try makeBackup(accounts: 2)
 
-        let report = try await fixture.session.importFerrumvault(bytes: backup, passphrase: Self.passphrase)
+        let result = try await fixture.session.importFerrumvault(bytes: backup, passphrase: Self.passphrase)
 
-        XCTAssertEqual(report.added, 2)
+        XCTAssertEqual(try result.outcome.report().added, 2)
         XCTAssertEqual(fixture.session.entries.count, 3)
     }
 
@@ -368,7 +368,7 @@ final class VaultSessionRealCoreLockTests: XCTestCase {
         let handle = try VaultHandle(
             path: try destination.vaultFileURL().path, vaultKey: VaultSessionSandbox.key(seed: 9)
         )
-        let report = try handle.importFerrumvault(bytes: file, passphrase: Self.passphrase)
+        let report = try handle.importFerrumvault(bytes: file, passphrase: Self.passphrase).outcome.report()
         XCTAssertEqual(report.added, 2)
     }
 }

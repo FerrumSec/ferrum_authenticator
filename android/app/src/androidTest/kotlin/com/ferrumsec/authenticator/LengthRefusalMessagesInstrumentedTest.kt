@@ -262,7 +262,7 @@ class LengthRefusalMessagesInstrumentedTest {
         val list = handle.importPlainOtpauthList(
             "otpauth://totp/$longName?secret=$key\notpauth://totp/Example:alice?secret=$key\n",
         )
-        assertEquals(1u, list.report.added)
+        assertEquals(1u, list.outcome.imported.added)
         assertEquals(1, list.badLines.size)
         assertEquals(
             "Line 1: the account name is longer than 255 characters",
@@ -277,7 +277,7 @@ class LengthRefusalMessagesInstrumentedTest {
               ] } }
         """.trimIndent()
         val result = handle.importAegis(aegis)
-        assertEquals(0u, result.report.added)
+        assertEquals(0u, result.outcome.imported.added)
         assertEquals(1, result.skipped.size)
         val row = ImportResultFormatting.skippedWarningDescription(result.skipped.single())
         assertTrue("\"${row.take(80)}\"", row.endsWith(": the note is longer than 4,096 characters"))

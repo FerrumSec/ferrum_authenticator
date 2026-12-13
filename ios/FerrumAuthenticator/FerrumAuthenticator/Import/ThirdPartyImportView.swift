@@ -19,45 +19,21 @@
 //  `FerrumVaultImportView`'s own note) — plain `Form`/card styling, nothing
 //  invented beyond what `s7`'s own rows already establish.
 //
+//  2026-12-12 (the import that asks): each of these imports can answer
+//  with questions instead of a report (`ImportChoices.swift`). The result
+//  screen is then shown after the choices have been made, from the report
+//  the resolve returns and what the first call already knew — the records
+//  it could not use — exactly as for an import that asked nothing. Its
+//  result view (`FileImportResultView`) is now also the one a Ferrum
+//  backup and a CXF file use.
+//
 
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The four sources behind "Other authenticator apps." `importEnte` is
-/// handled by a dedicated small view (`EnteImportView`) since its result
-/// type is `FfiPlainListImportResult`, not `FfiThirdPartyImportResult` — see
-/// file header.
-enum ThirdPartySource: String, Identifiable, CaseIterable {
-    case aegis
-    case twofas
-    case proton
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .aegis: return "Aegis"
-        case .twofas: return "2FAS"
-        case .proton: return "Proton Authenticator"
-        }
-    }
-
-    var subtitle: String {
-        switch self {
-        case .aegis: return "Plaintext export (.json)"
-        case .twofas: return "Plaintext backup (.2fas)"
-        case .proton: return "Export without a password"
-        }
-    }
-}
-
-private enum ThirdPartyRoute: Hashable {
-    case source(ThirdPartySource)
-    case ente
-}
-
 struct ThirdPartyImportView: View {
     @Binding var path: NavigationPath
+    @ObservedObject var waitingImports: WaitingImports
     let onImported: (ImportOutcome) -> Void
 
     var body: some View {
@@ -86,9 +62,11 @@ struct ThirdPartyImportView: View {
         .navigationDestination(for: ThirdPartyRoute.self) { route in
             switch route {
             case .source(let source):
-                ThirdPartySourceImportView(source: source, path: $path, onImported: onImported)
+                ThirdPartySourceImportView(
+                    source: source, path: $path, waitingImports: waitingImports, onImported: onImported
+                )
             case .ente:
-                EnteImportView(path: $path, onImported: onImported)
+                EnteImportView(path: $path, waitingImports: waitingImports, onImported: onImported)
             }
         }
     }
@@ -136,38 +114,46 @@ private struct ThirdPartySourceRow: View {
 struct ThirdPartySourceImportView: View {
     let source: ThirdPartySource
     @Binding var path: NavigationPath
+    @ObservedObject var waitingImports: WaitingImports
     @EnvironmentObject private var session: VaultSession
 
     let onImported: (ImportOutcome) -> Void
 
     @State private var showFileImporter = false
     @State private var errorMessage: String?
-    @State private var isImporting = false
-    @State private var result: FfiThirdPartyImportResult?
+    /// Whether an import may be started from here now (`ImportStartGate`):
+    /// asked by the button's action and again when a file comes back from
+    /// the picker, not left to how the button was last drawn.
+    @State private var gate = ImportStartGate()
+    @State private var result: FinishedFileImport?
 
     var body: some View {
         Group {
             if let result {
-                ThirdPartyResultView(sourceTitle: source.title, result: result) {
+                FileImportResultView(result: result) {
                     onImported(
                         ImportOutcome(
                             sourceTitle: source.title,
                             report: result.report,
-                            unsupportedCount: UInt32(result.skipped.count)
+                            skippedCount: result.skipped.count,
+                            totalSeen: result.total
                         )
                     )
-                    // Pop exactly two levels — Import -> "Other
-                    // authenticator apps" -> this source -- back to
-                    // Import's own root list, not past it (this path is
-                    // now shared with whichever ancestor stack pushed
-                    // Import itself).
-                    path.removeLast(2)
+                    // Back to Import's own root list, two levels up —
+                    // "Other authenticator apps", and this source: this
+                    // screen's own two routes off the path, and nothing
+                    // if they are not the last things in it
+                    // (`NavigationPath.leave`).
+                    path.leave(.otherApp(source))
                 }
             } else {
                 pickerView
             }
         }
         .navigationTitle(source.title)
+        // Whatever this screen's import is left as, it is settled from here
+        // too (`settlingImports`).
+        .settlingImports(waitingImports, in: $path)
         .navigationBarTitleDisplayMode(.inline)
         .background(FerrumTheme.background.ignoresSafeArea())
         // Deliberately broad (`.item`): these exports don't have a
@@ -198,16 +184,19 @@ struct ThirdPartySourceImportView: View {
             }
 
             Button {
+                // No second file while one is being imported or is waiting
+                // for the user's choices.
+                guard gate.canBegin(with: .pickedFile) else { return }
                 showFileImporter = true
             } label: {
-                if isImporting {
+                if gate.isImporting {
                     ProgressView().tint(FerrumTheme.onAccent)
                 } else {
                     Text("Choose file")
                 }
             }
             .buttonStyle(FerrumPrimaryButtonStyle())
-            .disabled(isImporting)
+            .disabled(!gate.canBegin(with: .pickedFile))
         }
         .padding()
     }
@@ -223,7 +212,7 @@ struct ThirdPartySourceImportView: View {
     }
 
     private func importFile(at url: URL) {
-        isImporting = true
+        guard gate.begin(with: .pickedFile) else { return }
         errorMessage = nil
 
         let didStartAccessing = url.startAccessingSecurityScopedResource()
@@ -236,7 +225,7 @@ struct ThirdPartySourceImportView: View {
             // import limit before loading it, and overwrites the bytes it
             // read once they are decoded (`ImportSizeLimit.readText`).
             guard let text = try ImportSizeLimit.readText(contentsOf: url) else {
-                isImporting = false
+                gate.finished()
                 errorMessage = ImportFailureMessage.notReadableText
                 return
             }
@@ -246,13 +235,44 @@ struct ThirdPartySourceImportView: View {
             case .twofas: imported = try session.importTwofas(text: text)
             case .proton: imported = try session.importProton(text: text)
             }
-            isImporting = false
-            self.result = imported
+            settle(imported)
         } catch {
-            isImporting = false
+            gate.finished()
             // One fixed sentence per kind of failure, and none at all if
             // the vault locked under the import (`ImportFailureMessage`).
             errorMessage = ImportFailureMessage.message(for: error)
+        }
+    }
+}
+
+extension ThirdPartySourceImportView {
+    /// The import is done — show the result — or it asks: show the
+    /// choices, and the result once they have been made.
+    private func settle(_ imported: FfiThirdPartyImportResult) {
+        let total = imported.total
+        let skipped = imported.skipped
+        switch imported.outcome {
+        case .imported(let report):
+            gate.finished()
+            result = FinishedFileImport(report: report, total: total, skipped: skipped)
+        case .needsChoices(let importId, let conflicts, let rest):
+            gate.asked()
+            let result = $result
+            let errorMessage = $errorMessage
+            let startGate = $gate
+            waitingImports.ask(
+                importId: importId, conflicts: conflicts, rest: rest, in: session, path: $path
+            ) { end in
+                startGate.wrappedValue.choicesEnded()
+                switch end {
+                case .imported(let report):
+                    result.wrappedValue = FinishedFileImport(report: report, total: total, skipped: skipped)
+                case .failed(let message):
+                    errorMessage.wrappedValue = message
+                case .cancelled:
+                    break
+                }
+            }
         }
     }
 }
@@ -262,14 +282,16 @@ struct ThirdPartySourceImportView: View {
 /// not `FfiThirdPartyImportResult` (skipped warnings) — see file header.
 struct EnteImportView: View {
     @Binding var path: NavigationPath
+    @ObservedObject var waitingImports: WaitingImports
     @EnvironmentObject private var session: VaultSession
 
     let onImported: (ImportOutcome) -> Void
 
     @State private var showFileImporter = false
     @State private var errorMessage: String?
-    @State private var isImporting = false
-    @State private var result: FfiPlainListImportResult?
+    /// Whether an import may be started from here now (`ImportStartGate`).
+    @State private var gate = ImportStartGate()
+    @State private var result: FinishedListImport?
 
     var body: some View {
         Group {
@@ -280,6 +302,9 @@ struct EnteImportView: View {
             }
         }
         .navigationTitle("Ente Auth")
+        // Whatever this screen's import is left as, it is settled from here
+        // too (`settlingImports`).
+        .settlingImports(waitingImports, in: $path)
         .navigationBarTitleDisplayMode(.inline)
         .background(FerrumTheme.background.ignoresSafeArea())
         .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item], allowsMultipleSelection: false, onCompletion: handleFilePicked)
@@ -303,21 +328,24 @@ struct EnteImportView: View {
             }
 
             Button {
+                // No second file while one is being imported or is waiting
+                // for the user's choices.
+                guard gate.canBegin(with: .pickedFile) else { return }
                 showFileImporter = true
             } label: {
-                if isImporting {
+                if gate.isImporting {
                     ProgressView().tint(FerrumTheme.onAccent)
                 } else {
                     Text("Choose file")
                 }
             }
             .buttonStyle(FerrumPrimaryButtonStyle())
-            .disabled(isImporting)
+            .disabled(!gate.canBegin(with: .pickedFile))
         }
         .padding()
     }
 
-    private func resultView(_ result: FfiPlainListImportResult) -> some View {
+    private func resultView(_ result: FinishedListImport) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 Text(ImportSummaryText.countsLine(result.report))
@@ -350,11 +378,11 @@ struct EnteImportView: View {
                     onImported(
                         ImportOutcome(sourceTitle: "Ente Auth", report: result.report, badLineCount: result.badLines.count)
                     )
-                    // Pop exactly two levels — Import -> "Other
-                    // authenticator apps" -> Ente Auth -- back to Import's
-                    // own root list, not past it (this path is now shared
-                    // with whichever ancestor stack pushed Import itself).
-                    path.removeLast(2)
+                    // Back to Import's own root list, two levels up:
+                    // this screen's own two routes off the path, and
+                    // nothing if they are not the last things in it
+                    // (`NavigationPath.leave`).
+                    path.leave(.ente)
                 }
                 .buttonStyle(FerrumPrimaryButtonStyle())
             }
@@ -373,7 +401,7 @@ struct EnteImportView: View {
     }
 
     private func importFile(at url: URL) {
-        isImporting = true
+        guard gate.begin(with: .pickedFile) else { return }
         errorMessage = nil
 
         let didStartAccessing = url.startAccessingSecurityScopedResource()
@@ -384,15 +412,37 @@ struct EnteImportView: View {
             // overwrites the bytes it read once they are decoded
             // (`ImportSizeLimit.readText`).
             guard let text = try ImportSizeLimit.readText(contentsOf: url) else {
-                isImporting = false
+                gate.finished()
                 errorMessage = ImportFailureMessage.notReadableText
                 return
             }
             let imported = try session.importEnte(text: text)
-            isImporting = false
-            self.result = imported
+            let badLines = imported.badLines
+            switch imported.outcome {
+            case .imported(let report):
+                gate.finished()
+                self.result = FinishedListImport(report: report, badLines: badLines)
+            case .needsChoices(let importId, let conflicts, let rest):
+                gate.asked()
+                let result = $result
+                let errorMessage = $errorMessage
+                let startGate = $gate
+                waitingImports.ask(
+                    importId: importId, conflicts: conflicts, rest: rest, in: session, path: $path
+                ) { end in
+                    startGate.wrappedValue.choicesEnded()
+                    switch end {
+                    case .imported(let report):
+                        result.wrappedValue = FinishedListImport(report: report, badLines: badLines)
+                    case .failed(let message):
+                        errorMessage.wrappedValue = message
+                    case .cancelled:
+                        break
+                    }
+                }
+            }
         } catch {
-            isImporting = false
+            gate.finished()
             // One fixed sentence per kind of failure, and none at all if
             // the vault locked under the import (`ImportFailureMessage`).
             errorMessage = ImportFailureMessage.message(for: error)
@@ -400,12 +450,15 @@ struct EnteImportView: View {
     }
 }
 
-/// `FfiThirdPartyImportResult`'s shared result display — merge counts plus
-/// every skipped item's own context + reason, not buried behind a count
-/// (same discipline as `PlainListImportView`'s bad-line list).
-private struct ThirdPartyResultView: View {
-    let sourceTitle: String
-    let result: FfiThirdPartyImportResult
+/// The result of a file import — another app's export, a CXF file, a
+/// Ferrum backup: the merge counts, plus every entry that was left out,
+/// each with its own context and reason, not buried behind a count (same
+/// discipline as `PlainListImportView`'s bad-line list).
+struct FileImportResultView: View {
+    let result: FinishedFileImport
+    /// What the file's entries are called: accounts in a Ferrum backup,
+    /// credentials in everything else this screen is shown for.
+    var fileHolds: ImportSummaryText.FileEntries = .credentials
     let onDone: () -> Void
 
     var body: some View {
@@ -416,12 +469,14 @@ private struct ThirdPartyResultView: View {
                     .foregroundStyle(FerrumTheme.titleText)
 
                 if result.skipped.isEmpty {
-                    Text("Every credential imported without a problem.")
+                    Text(ImportSummaryText.nothingSkipped(of: fileHolds))
                         .font(.footnote)
                         .foregroundStyle(FerrumTheme.secondaryText)
                 } else {
                     VStack(alignment: .leading, spacing: 4) {
-                        if let callout = ImportSummaryText.skippedCredentialsCallout(count: result.skipped.count, totalSeen: result.total) {
+                        if let callout = ImportSummaryText.skippedCallout(
+                            count: result.skipped.count, totalSeen: result.total, of: fileHolds
+                        ) {
                             Text(callout)
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(FerrumTheme.warningText)
@@ -447,7 +502,7 @@ private struct ThirdPartyResultView: View {
 
 #Preview {
     NavigationStack {
-        ThirdPartyImportView(path: .constant(NavigationPath()), onImported: { _ in })
+        ThirdPartyImportView(path: .constant(NavigationPath()), waitingImports: WaitingImports(), onImported: { _ in })
             .environmentObject(VaultSession())
     }
 }

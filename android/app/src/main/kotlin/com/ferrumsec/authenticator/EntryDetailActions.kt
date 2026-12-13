@@ -1,7 +1,7 @@
 package com.ferrumsec.authenticator
 
 import uniffi.ferrum_ffi.FfiEntry
-import uniffi.ferrum_ffi.VaultHandle
+import uniffi.ferrum_ffi.VaultHandleInterface
 
 /**
  * FR-OR-3 through FR-OR-5: the real `VaultHandle` calls behind Entry detail's Edit/Favourite/
@@ -20,14 +20,14 @@ object EntryDetailActions {
      * (matching [uniffi.ferrum_ffi.FfiEntryDraft]'s own optionality) rather than persisting an
      * empty string; `account` is required and passed through as-is.
      */
-    fun updateEntry(handle: VaultHandle, id: String, issuer: String?, account: String, note: String?): FfiEntry =
+    fun updateEntry(handle: VaultHandleInterface, id: String, issuer: String?, account: String, note: String?): FfiEntry =
         handle.updateEntry(id, issuer?.takeIf { it.isNotBlank() }, account, note?.takeIf { it.isNotBlank() })
 
     /**
      * FR-OR-2: no re-authentication gate here — toggling favourite isn't one of FR-LK-5's listed
      * sensitive actions (export, show-QR, delete).
      */
-    fun setFavorite(handle: VaultHandle, id: String, favorite: Boolean): FfiEntry =
+    fun setFavorite(handle: VaultHandleInterface, id: String, favorite: Boolean): FfiEntry =
         handle.setFavorite(id, favorite)
 
     /**
@@ -37,7 +37,7 @@ object EntryDetailActions {
      * [uniffi.ferrum_ffi.FfiVaultException] is a separate, genuine vault error, not folded into
      * this `false`).
      */
-    suspend fun deleteEntry(handle: VaultHandle, id: String, authenticate: suspend () -> Boolean): Boolean {
+    suspend fun deleteEntry(handle: VaultHandleInterface, id: String, authenticate: suspend () -> Boolean): Boolean {
         if (!authenticate()) return false
         handle.deleteEntry(id)
         return true
@@ -49,7 +49,7 @@ object EntryDetailActions {
      * Returns `null` for a cancelled/failed re-auth so the caller can't mistake "the user said no"
      * for "there's nothing to show."
      */
-    suspend fun showQr(handle: VaultHandle, id: String, authenticate: suspend () -> Boolean): String? {
+    suspend fun showQr(handle: VaultHandleInterface, id: String, authenticate: suspend () -> Boolean): String? {
         if (!authenticate()) return null
         return handle.entryOtpauthUri(id)
     }

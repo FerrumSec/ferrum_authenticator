@@ -77,13 +77,20 @@
 //! time of the import: a value later than now becomes now, a negative one
 //! becomes 0. This is done to the entry, not held against it.
 //!
-//! The reason is the merge. An imported entry whose `id` is live in the
-//! vault replaces it if its `updated_at` is the newer (`FORMAT.md` §6 rule
-//! 1), and the same holds on every later import. An entry dated in the
-//! future — by a clock that was wrong, or on purpose — would win now and go
-//! on winning against every edit made until that date; dated `i64::MAX`,
-//! for ever. Nothing can have been changed later than the moment it is
-//! imported, so that is the latest it is taken to have been.
+//! Nothing can have been changed later than the moment it is imported, so
+//! that is the latest it is taken to have been. An entry that comes in
+//! keeps its dates, and one dated in the future — by a clock that was
+//! wrong, or on purpose — would be stored, shown and exported as a change
+//! that has not happened yet, and would mislead whatever goes by dates:
+//! of two entries a file holds under one `id`, the newer is the one an
+//! import considers (`FORMAT.md` §6).
+//!
+//! (When this was written the stakes were higher: until 2026-12-12 an
+//! imported entry whose `id` was live in the vault replaced it if its
+//! `updated_at` was the newer, so an entry dated in the future won, and
+//! went on winning against every edit made until that date. Between the
+//! vault and a file `updated_at` now decides nothing — `FORMAT.md` §6
+//! rule 1.)
 
 use crate::{ImportWarning, Reason};
 
@@ -149,10 +156,10 @@ fn why_not(entry: &vault::Entry) -> Option<Reason> {
 /// may be merged and those that may not — see this module's documentation
 /// for the rules. `unix_time` is the time of the import.
 ///
-/// An entry that is left out takes no part in the merge at all: it does not
-/// replace the entry with its `id`, does not bring a deleted entry back,
-/// and is not what a duplicate is measured against. Whatever the vault has
-/// under that `id` stays exactly as it is.
+/// An entry that is left out takes no part in the merge at all: it is not
+/// set beside the entry with its `id`, is not asked about, does not bring
+/// a deleted entry back, and is not an entry of the file for any rule.
+/// Whatever the vault has under that `id` stays exactly as it is.
 pub fn check_ferrumvault_entries(entries: Vec<vault::Entry>, unix_time: i64) -> FerrumVaultBatch {
     let now = unix_time.max(0);
     let mut batch = FerrumVaultBatch { entries: Vec::with_capacity(entries.len()), total: entries.len(), skipped: Vec::new() };
@@ -377,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_dated_in_the_future_wins_the_import_it_arrives_in_and_no_later_one() {
+    fn an_entry_dated_in_the_future_is_taken_as_changed_at_the_moment_it_is_imported() {
         // What bringing a date into range is for, through the real merge,
         // with every time chosen here.
         let id = Uuid::new_v4();
@@ -387,41 +394,42 @@ mod tests {
                 e.updated_at = updated_at;
             })
         };
-        let import = |vault: &vault::VaultContents, entry: vault::Entry, now: i64| {
-            let checked = check_ferrumvault_entries(vec![entry], now);
-            vault::merge_entries(vault, &checked.entries, now)
-        };
+        let checked = |entries: Vec<vault::Entry>, now: i64| check_ferrumvault_entries(entries, now).entries;
+        let empty = vault::VaultContents::new(Uuid::new_v4());
+
+        // New here, imported at 1,000 and dated at the end of time: it is
+        // stored as changed at 1,000. Merged as it came, unchecked, it is
+        // stored with its date.
+        let in_the_future = || vec![version("dated in the future", i64::MAX)];
+        let (stored, _) = vault::prepare_import(&empty, checked(in_the_future(), 1_000)).apply(&empty, &[], 1_000).unwrap();
+        assert_eq!(stored.entries[0].updated_at, 1_000);
+        let (unchecked, _) = vault::prepare_import(&empty, in_the_future()).apply(&empty, &[], 1_000).unwrap();
+        assert_eq!(unchecked.entries[0].updated_at, i64::MAX);
+
+        // Of two entries a file holds under one id, the newer is the one
+        // considered. Dated in the future, neither is newer than the
+        // other — both were changed, at the latest, now — and it is the
+        // first. Unchecked, the later date wins.
+        let twice = || vec![version("first in the file", i64::MAX - 1), version("second in the file", i64::MAX)];
+        let (stored, report) = vault::prepare_import(&empty, checked(twice(), 1_000)).apply(&empty, &[], 1_000).unwrap();
+        assert_eq!((report.added, report.skipped), (1, 1));
+        assert_eq!((stored.entries[0].account.as_str(), stored.entries[0].updated_at), ("first in the file", 1_000));
+        let (unchecked, _) = vault::prepare_import(&empty, twice()).apply(&empty, &[], 1_000).unwrap();
+        assert_eq!(unchecked.entries[0].account, "second in the file");
+
+        // Against the vault's own entry of that id a date decides nothing
+        // at all, in the future or not: the file's copy has another name,
+        // and that is asked about. "Use the file's" stamps the entry with
+        // the time of the import, not with anything the file says.
         let here = vault::VaultContents::with_entries(Uuid::new_v4(), vec![version("here", 500)]);
-
-        // Imported at 1,000, dated at the end of time: it is the newer, and
-        // replaces the one here — stored as changed at 1,000.
-        let (after_first, report) = import(&here, version("dated in the future", i64::MAX), 1_000);
-        assert_eq!((report.updated, report.skipped), (1, 0));
-        assert_eq!((after_first.entries[0].account.as_str(), after_first.entries[0].updated_at), ("dated in the future", 1_000));
-
-        // An honest file, changed at 1,500 and imported at 2,000, is newer
-        // than that and wins. Against `i64::MAX` nothing ever would have.
-        let (after_second, report) = import(&after_first, version("changed later", 1_500), 2_000);
-        assert_eq!((report.updated, report.skipped), (1, 0));
-        assert_eq!(after_second.entries[0].account, "changed later");
-
-        // And so that the comparison is seen to be what decides it: merged
-        // as it came, unchecked, the future-dated entry is stored with its
-        // date and the honest file loses to it.
-        let (poisoned, _) = vault::merge_entries(&here, &[version("dated in the future", i64::MAX)], 1_000);
-        assert_eq!(poisoned.entries[0].updated_at, i64::MAX);
-        let (still_poisoned, report) = vault::merge_entries(&poisoned, &[version("changed later", 1_500)], 2_000);
-        assert_eq!((report.updated, report.skipped), (0, 1));
-        assert_eq!(still_poisoned.entries[0].account, "dated in the future");
-
-        // What it does not buy: the same future-dated file, imported again
-        // after an edit made here, is again taken as changed at the moment
-        // it is imported, and wins again. A file someone chooses to import
-        // is one whose accounts they are asking for.
-        let mut edited = after_first.clone();
-        edited.entries[0].account = "edited here".to_string();
-        edited.entries[0].updated_at = 1_200;
-        let (after_again, report) = import(&edited, version("dated in the future", i64::MAX), 1_300);
-        assert_eq!((report.updated, after_again.entries[0].updated_at), (1, 1_300));
+        for (what, dated) in [("in the future", i64::MAX), ("long ago", 1)] {
+            let prepared = vault::prepare_import(&here, checked(vec![version("renamed in the file", dated)], 1_000));
+            assert_eq!(prepared.conflicts().len(), 1, "{what}");
+            let (kept, report) = prepared.apply(&here, &[vault::ConflictChoice::KeepExisting], 1_000).unwrap();
+            assert_eq!((&kept, report.skipped), (&here, 1), "{what}");
+            let (edited, report) = prepared.apply(&here, &[vault::ConflictChoice::UseIncoming], 1_000).unwrap();
+            assert_eq!(report.updated, 1, "{what}");
+            assert_eq!((edited.entries[0].account.as_str(), edited.entries[0].updated_at), ("renamed in the file", 1_000), "{what}");
+        }
     }
 }

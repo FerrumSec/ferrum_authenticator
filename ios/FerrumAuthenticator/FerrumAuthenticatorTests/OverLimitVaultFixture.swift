@@ -54,12 +54,18 @@ enum OverLimitVaultFixture {
             .appendingPathComponent("OverLimitVaultFixture-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let file = directory.appendingPathComponent("vault.ferrumvault")
+        try write(to: file)
+        return (try VaultHandle(path: file.path, vaultKey: vaultKey), directory)
+    }
+
+    /// Writes the vault file to `file` — for a test that opens it some
+    /// other way, such as through a `VaultSession`.
+    static func write(to file: URL) throws {
         let bytes = try XCTUnwrap(
             Data(base64Encoded: fileBase64, options: .ignoreUnknownCharacters),
             "the fixture is not Base64"
         )
         try bytes.write(to: file)
-        return (try VaultHandle(path: file.path, vaultKey: vaultKey), directory)
     }
 
     private static let fileBase64 = """

@@ -3,6 +3,7 @@ package com.ferrumsec.authenticator.ui
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.SystemClock
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -26,6 +27,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,17 +43,18 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import com.ferrumsec.authenticator.FfiErrorMessages
+import com.ferrumsec.authenticator.ImportCall
+import com.ferrumsec.authenticator.ImportChoicesController
+import com.ferrumsec.authenticator.ImportChoicesEnded
+import com.ferrumsec.authenticator.ImportExtras
+import com.ferrumsec.authenticator.ImportOrigin
 import com.ferrumsec.authenticator.ImportOutcome
 import com.ferrumsec.authenticator.ImportResultFormatting
 import com.ferrumsec.authenticator.ScannedCodeLedger
-import com.ferrumsec.authenticator.VaultRepository
 import com.ferrumsec.authenticator.ui.theme.FerrumColors
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import uniffi.ferrum_ffi.FfiVaultException
 
 /**
  * Import > Google Authenticator (FR-IM-2): the same CameraX+ZXing pipeline
@@ -74,7 +77,7 @@ import uniffi.ferrum_ffi.FfiVaultException
  */
 @Composable
 fun ImportGoogleAuthScreen(
-    vaultRepository: VaultRepository,
+    importChoices: ImportChoicesController,
     onBack: () -> Unit,
     onDone: (ImportOutcome.GoogleAuthenticator) -> Unit,
 ) {
@@ -103,32 +106,61 @@ fun ImportGoogleAuthScreen(
     var statusText by remember { mutableStateOf("Point the camera at a Google Authenticator export QR code") }
     var isError by remember { mutableStateOf(false) }
 
+    // One code's accounts are in the vault: add them to the running totals. Called for a code
+    // that went straight in, and for one that asked which accounts to keep, once it has been
+    // answered — the same summary either way.
+    fun codeImported(report: uniffi.ferrum_ffi.FfiMergeReport, batch: ImportExtras.GoogleBatch) {
+        ledger.finishImported()
+        totalAdded += report.added
+        totalUpdated += report.updated
+        totalSkipped += report.skipped
+        totalUnsupported += batch.unsupported
+        scannedCodes += 1
+        progressLabel = ImportResultFormatting.batchProgressLabel(batch.batchIndex, batch.batchSize)
+        isError = false
+        statusText = "Scanned code $scannedCodes — point at the next one, or tap Done"
+    }
+
     // Main thread. `raw` is seed-bearing: it goes to the one `core/ffi` call below and nowhere
     // else — the ledger keeps a fingerprint of it, not the text (I2).
     fun handleDecoded(raw: String) {
         if (!ledger.tryBegin(raw, SystemClock.elapsedRealtime())) return
         scope.launch {
             try {
-                val result = vaultRepository.inSession { handle ->
-                    withContext(Dispatchers.IO) { handle.importGoogleMigration(raw) }
-                }
-                ledger.finishImported()
-                totalAdded += result.report.added
-                totalUpdated += result.report.updated
-                totalSkipped += result.report.skipped
-                totalUnsupported += result.unsupported
-                scannedCodes = ledger.importedCount
-                progressLabel = ImportResultFormatting.batchProgressLabel(result.batchIndex, result.batchSize)
-                isError = false
-                statusText = "Scanned code $scannedCodes — point at the next one, or tap Done"
-            } catch (e: FfiVaultException) {
-                ledger.finishFailed(SystemClock.elapsedRealtime())
-                // `null` when the vault locked underneath the import: nothing was imported,
-                // the Lock screen is replacing this one, and there is nothing to say here.
-                val message = FfiErrorMessages.forVaultError(e)
-                if (message != null) {
-                    isError = true
-                    statusText = message
+                // In — or this code asks which accounts to keep. Then nothing has been
+                // imported, this screen is the choices screen (and the camera goes with it:
+                // the next code cannot be scanned until this one is answered or backed out of),
+                // and the ledger's slot stays taken until `importChoices.ended` says how it went.
+                val call = importChoices.importing(
+                    ImportOrigin.GOOGLE_AUTHENTICATOR,
+                    { it.outcome },
+                    { ImportExtras.GoogleBatch(it.unsupported, it.batchIndex, it.batchSize) },
+                ) { handle -> handle.importGoogleMigration(raw) }
+                when (call) {
+                    // Not started: this screen is no longer the one on top, or another code's
+                    // import is still under way. The code may be offered again.
+                    null -> ledger.finishFailed(SystemClock.elapsedRealtime())
+                    is ImportCall.Failed -> {
+                        ledger.finishFailed(SystemClock.elapsedRealtime())
+                        // No message when the vault locked underneath the import: nothing was
+                        // imported, the Lock screen is replacing this one, and there is
+                        // nothing to say here.
+                        call.message?.let { message ->
+                            isError = true
+                            statusText = message
+                        }
+                    }
+                    is ImportCall.Answered -> {
+                        val report = call.report
+                        val batch = call.extras as? ImportExtras.GoogleBatch
+                        if (report != null && batch != null) {
+                            codeImported(report, batch)
+                        } else if (importChoices.pending?.origin != ImportOrigin.GOOGLE_AUTHENTICATOR) {
+                            // It asked, and the questions were not put up (this screen had
+                            // been left): the import was dropped, and the ledger's slot with it.
+                            ledger.finishFailed(SystemClock.elapsedRealtime())
+                        }
+                    }
                 }
             } catch (e: CancellationException) {
                 // This screen went away mid-import (back, or the app locked). Nothing to update.
@@ -138,17 +170,52 @@ fun ImportGoogleAuthScreen(
         }
     }
 
+    // A code that asked which accounts to keep has been answered, or backed out of.
+    LaunchedEffect(importChoices.ended) {
+        when (val ended = importChoices.takeEnded(ImportOrigin.GOOGLE_AUTHENTICATOR)) {
+            is ImportChoicesEnded.Imported ->
+                (ended.extras as? ImportExtras.GoogleBatch)?.let { codeImported(ended.report, it) }
+            is ImportChoicesEnded.Failed -> {
+                // Nothing was imported; the same code may be scanned again after a moment.
+                ledger.finishFailed(SystemClock.elapsedRealtime())
+                isError = true
+                statusText = ended.message
+            }
+            is ImportChoicesEnded.Cancelled -> {
+                // The user backed out of this code. It is not offered again while this screen
+                // is open — the camera is very likely still pointed at it, and would otherwise
+                // bring the same questions straight back.
+                ledger.finishDeclined()
+                isError = false
+                statusText = GoogleImportCopy.CODE_NOT_IMPORTED
+            }
+            null -> Unit
+        }
+    }
+
+    // While a code is waiting, this screen is the choices screen: see [ImportChoicesScreen].
+    val waiting = importChoices.pending
+    if (waiting != null && waiting.origin == ImportOrigin.GOOGLE_AUTHENTICATOR) {
+        ImportChoicesScreen(waiting, importChoices)
+        return
+    }
+
+    // While a scanned code is being imported this screen is not left: what comes back — its
+    // accounts for the running totals, or questions — has nowhere else to arrive.
+    val busy = importChoices.inFlight == ImportOrigin.GOOGLE_AUTHENTICATOR
+    BackHandler(enabled = busy) {}
+
     Surface(modifier = Modifier.fillMaxSize(), color = FerrumColors.Background) {
         Column(modifier = Modifier.fillMaxSize()) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = onBack, enabled = !busy) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Back",
-                        tint = FerrumColors.TextPrimary,
+                        tint = if (busy) FerrumColors.TextTertiary else FerrumColors.TextPrimary,
                     )
                 }
                 Text(text = "Google Authenticator", color = FerrumColors.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
@@ -216,7 +283,7 @@ fun ImportGoogleAuthScreen(
                                 ),
                             )
                         },
-                        enabled = scannedCodes > 0,
+                        enabled = scannedCodes > 0 && !busy,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = FerrumColors.Accent, contentColor = FerrumColors.AccentOnDark),
@@ -227,6 +294,11 @@ fun ImportGoogleAuthScreen(
             }
         }
     }
+}
+
+/** The scanner's own fixed text for a code the user backed out of. */
+internal object GoogleImportCopy {
+    const val CODE_NOT_IMPORTED = "That code was not imported. Point at the next one, or tap Done."
 }
 
 @Composable

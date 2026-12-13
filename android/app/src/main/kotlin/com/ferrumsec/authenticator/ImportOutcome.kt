@@ -14,7 +14,25 @@ import uniffi.ferrum_ffi.FfiMergeReport
 sealed class ImportOutcome {
     abstract val report: FfiMergeReport
 
-    data class FerrumVault(override val report: FfiMergeReport) : ImportOutcome()
+    /**
+     * The counts, and nothing of the rows beside them: a skipped record's description names an
+     * account of the imported file, which is the user's data and has no business in anything
+     * that prints an object.
+     */
+    final override fun toString(): String =
+        "ImportOutcome.${javaClass.simpleName}(added=${report.added}, updated=${report.updated}, skipped=${report.skipped})"
+
+    /**
+     * [skipped] are the entries of the file that could not be accounts here (no usable secret, a
+     * text over its limit, …), each with its position, its name and the reason — shown exactly
+     * as a third-party import's skipped records are. They are not in [report]'s `skipped`,
+     * which counts entries the vault already had. [total] is every live entry the file held.
+     */
+    data class FerrumVault(
+        override val report: FfiMergeReport,
+        val total: UInt,
+        val skipped: List<FfiImportWarning>,
+    ) : ImportOutcome()
 
     /** [scannedCodes] is how many separate QR codes were scanned into this running total. */
     data class GoogleAuthenticator(
