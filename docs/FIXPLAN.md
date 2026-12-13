@@ -774,14 +774,15 @@ bold; the options not taken are named so that nobody re-argues them by accident.
 still running at the commit; it found nothing blocking, and with the independent reviews of both
 shells' last changes it led to a follow-up the same evening (a waiting import let go of however
 its wipe is left; a test that the replaced vault is let go of; "No accounts yet" only on the
-latest read; iOS Export while the list is unread), reviewed twice more and **committed for the
-core with the bindings (`91207e8`) and Android (`b6ee7fe`); iOS is built and not committed.**
+latest read; iOS Export while the list is unread), reviewed twice more and **committed: the
+core with the bindings `91207e8`, Android `b6ee7fe`, iOS `a0b9684`; pushed on 2026-12-13.**
 Suites on the follow-up's tree: core 560 (clippy clean); iOS Mac-side 764 (9 skipped) and
 `build-for-testing`, run again after the last one-line fix; Android 605 on the emulator with
 the library rebuilt from that core. **The owner's Simulator run of that tree (iPhone 17 Pro,
 iOS 26.5): 870 tests, 7 skipped, 3 failures, all in `PastedListEditorTests`** (from `dd948fb`,
-never run in the Simulator before) — the open item "after a pasted list is wiped" below; iOS is
-committed once it passes. Ticked items name the commit.
+never run in the Simulator before) — the item "after a pasted list is wiped" below. Fixed in
+`a0b9684`; the owner's run of that: **870 tests, 7 skipped, 0 failures**. Nothing of it is on a
+phone. Ticked items name the commit.
 
 1. **A crash inside the core, outside the imports: say so, and stay open.** Every call into the
    vault, in both apps, catches the binding's own error, shows one fixed sentence where it
@@ -856,15 +857,14 @@ the reviews found and the round fixed is not listed here; this is what stays ope
       accounts, the save goes through, and the read after it is broken off: the list keeps the
       empty answer and draws the empty state under "N added". The empty state must need the
       *latest* read to have answered empty. (iOS second review, finding 1; Android stated the
-      same behaviour as a consequence of its rule.) *(Android `b6ee7fe`; iOS built, to be committed
-      once the Simulator suite passes.)* Both apps draw the empty state only
+      same behaviour as a consequence of its rule.) *(Android `b6ee7fe`, iOS `a0b9684`.)* Both apps draw the empty state only
       when the latest read answered empty; iOS also reads the list again at once after a change
       the core breaks off (`changing` in `VaultSession.swift`), which closes the second it could
       still be seen. Android's code list is composed anew after every add or import, so it never
       held an empty answer across one.
 - [x] **iOS: while the list is unread, Export is switched off and counts "0 accounts"**
       (`Export/ExportView.swift`, `Export/PlainTextExportView.swift` read `session.entries`).
-      With the list failing to read, export is the one way to get the accounts out. *(Built; to be committed with iOS.)*
+      With the list failing to read, export is the one way to get the accounts out. *(`a0b9684`.)*
       Offered while unread, with a line that names no number (Android's words); off only when
       the latest read said the vault is empty. The count keeps the phone's number format.
 - [x] iOS comments and type documentation that still say "nothing was imported / added" for an
@@ -872,8 +872,8 @@ the reviews found and the round fixed is not listed here; this is what stays ope
       (`Import/ImportChoices.swift` `.failed`, `ConfirmEntry/ConfirmEntrySave.swift`
       `.notAdded`, `Import/MigrationScan.swift`, `Vault/VaultSession.swift` near the import
       funnel, `Vault/VaultFailureMessage.swift`); Android's import comments the same
-      (`ImportChoices.kt`, `ui/ImportGoogleAuthScreen.kt`). Not user-facing. *(Android `b6ee7fe`;
-      iOS built, to be committed with iOS.)*
+      (`ImportChoices.kt`, `ui/ImportGoogleAuthScreen.kt`). Not user-facing. *(Android `b6ee7fe`, iOS
+      `a0b9684`.)*
 - [ ] **(device)** iPhone: a link waiting while a file picker is up for a CXF, Aegis/2FAS/Proton
       or Ente import — whether SwiftUI lowers the picker before or in the same turn as it hands
       over the file. In the bad order Confirm entry opens over the import and its result is
@@ -884,7 +884,7 @@ the reviews found and the round fixed is not listed here; this is what stays ope
 - [x] iOS: the source-reading test that keeps every core call behind the one rule misses some
       spellings (a rebinding of the handle inside the session, an error interpolated under a
       name bound by `as?`/`as NSError`, a declared error's text payload, writes to standard
-      error). A guard against a mistake, as on Android. *(Built; to be committed with iOS.)* It now also follows an error's
+      error). A guard against a mistake, as on Android. *(`a0b9684`.)* It now also follows an error's
       other names, refuses a declared error's text used other than compared, writes to the
       standard streams, and crash calls with a message that is not a literal. What it still
       misses is in its header and in the next item.
@@ -901,14 +901,21 @@ the reviews found and the round fixed is not listed here; this is what stays ope
       with the test-only drop counter, at the path the apps' libraries are taken from. Build an
       app's library only with the commands in `core/README.md` ("Building and testing"), which
       never include it; the counter is harmless if shipped (a per-thread count, no secret).
-- [ ] **iOS: after a pasted list is wiped, the field that was typed into is still in the window.**
+- [x] **iOS: after a pasted list is wiped, the field that was typed into is still in the window.**
       The first Simulator run of `PastedListEditorTests` (from `dd948fb`, owner's run of
       2026-12-13 evening, iPhone 17 Pro / iOS 26.5) failed: after `wipe()` the old `UITextView`
       is still on screen, no longer bound, and `.id(pasted.wipes)` on SwiftUI's `TextEditor` did
       not take it out. Whether an undo (shake, Cmd-Z) can bring the wiped list back is not yet
       known. Being fixed: the app's own text view with an undo history of its own, cleared on
       every wipe, and a test that undoes everything reachable and checks nothing comes back.
-      The Mac-side host passes; only the Simulator or the iPhone can show this.
+      The Mac-side host passes; only the Simulator or the iPhone can show this. *(`a0b9684`; the
+      owner's Simulator run of it: 870 tests, 0 failures. After the wipe the typed-into field is
+      out of the window and empty, and nothing anywhere can undo.)*
+- [ ] **(device)** iPhone: paste a list of links into the import field (from the edit menu, as a
+      user would), import it, then shake to undo and press Cmd-Z on a keyboard: nothing of the
+      list may come back. The Simulator test types its text programmatically, which created no
+      undo history at all ("before the wipe … canUndo=false"), so it cannot show that a real
+      history is cleared.
 - [ ] **(device)** iPhone: after a change the core breaks off, the list read again at once is what
       the code list shows on going back; the Export count in the phone's own number format.
 - [ ] Before any install: the device libraries (`core/target/aarch64-apple-ios/…`, and

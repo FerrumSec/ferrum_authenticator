@@ -21,13 +21,16 @@ screen, design `s10`, on both platforms; the core, each shell and the fixes were
 **Both phones carry that code since 2026-12-13** (`39f0360`; the owner confirmed both work,
 the device checklists in the fix plan are not done). Later on 2026-12-13 the owner took
 fourteen more decisions ("Decisions taken by the owner on 2026-12-13" in the fix plan) and
-they were built and committed, **not pushed and not on a phone** (`3459713` core, `dd948fb`
-iOS, `18a04cc` Android): a core crash outside an import is said in one sentence and the app
-stays open (the core now makes every change to a copy, saved before it replaces the vault in
-memory); a backup file holding one `id` twice brings both accounts in when their secrets
-differ; the reminder remembers imports; links wait through an import on both platforms. The
-phones' libraries must be rebuilt from that core before any install (eleven checksums moved),
-and the fuzz gate must run on the final code. The iPhone's round-1 checks are confirmed; the Samsung's are not all, the later changes
+they were built, reviewed, committed and pushed, **not on a phone** (`3459713` core, `dd948fb`
+iOS, `18a04cc` Android, then a reviewed follow-up `91207e8` core, `b6ee7fe` Android, `a0b9684`
+iOS): a core crash outside an import is said in one sentence and the app stays open (the core
+makes every change to a copy, saved before it replaces the vault in memory, and lets a waiting
+import go however its wipe is left); a backup file holding one `id` twice brings both accounts
+in when their secrets differ; the reminder remembers imports; links wait through an import on
+both platforms; "No accounts yet" only when the latest read said so; on iOS the pasted list is
+the app's own text view, cleared on every wipe. Suites on that code: core 560, Android 605
+(emulator), iOS 870 on the Simulator (the owner's run). The phones' libraries must be rebuilt
+from `91207e8` or later before any install, and the fuzz gate must run on the final code. The iPhone's round-1 checks are confirmed; the Samsung's are not all, the later changes
 have device checks of their own, and **Android 11, the minimum supported version, has never
 been run** (emulator testing is on Android 16 only, by the owner's decision). A long list of
 deferred items is still open, and so are a few decisions that are the owner's (marked
