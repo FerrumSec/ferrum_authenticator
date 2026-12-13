@@ -70,5 +70,19 @@ rand_core = { version = "0.9", features = ["os_rng"] }
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 thiserror = "1"
 
+[features]
+# For tests: a per-thread count of the secret texts dropped (`crypto::drops`),
+# so that a test can see a seed that is never let go of. No dependency, and
+# no code in a build that does not ask for it. Only `ffi`'s dev-dependencies
+# switch it on, and no normal dependency may. Cargo then applies it to every
+# unit of a build that also builds `ffi`'s tests — `cargo test`, `cargo build
+# --all-targets` — including `ffi`'s library, written where a plain `cargo
+# build` writes it; a build that builds no tests (`cargo build -p ferrum-ffi`,
+# `cargo ndk … build -p ferrum-ffi --release`, `generate-bindings.sh`) never
+# has it. The apps' libraries are built only with those commands; the check
+# is `cargo tree -e features,no-dev -i crypto --target <triple>`
+# (`core/README.md`).
+test-drop-counter = []
+
 [dev-dependencies]
 hex = "0.4"

@@ -29,6 +29,31 @@ cargo test                        # runs unit tests, including the ffi crate's
 cargo clippy --workspace          # lints; keep this clean, don't suppress warnings
 ```
 
+**A build that also builds tests is not the build that ships.** `ffi`'s dev-dependencies switch on
+`crypto`'s `test-drop-counter` feature (`crypto::drops`, a per-thread count of the secret texts
+dropped, which the tests read). Cargo applies a dev-dependency's features to every unit of a build
+that also builds that crate's tests, so `cargo test` and `cargo build --all-targets` build `ffi`'s
+library with the counter in it — and write it where a plain build writes it
+(`target/<profile>/libferrum_ffi.{a,dylib}`, or under `target/<triple>/` with `--target`). It is a
+count and nothing more; it keeps and reads no secret. A build that builds no tests never has it,
+and the apps' libraries are built only with the commands this file and the shells' build
+documentation give: `cargo build -p ferrum-ffi [--release] --target <triple>` for iOS (below),
+`cargo ndk … build -p ferrum-ffi --release` (the Android Gradle task, `android/README.md`), and
+`core/generate-bindings.sh` for the host library the bindings are generated from. Don't hand an
+app a library that a `cargo test` or an `--all-targets` build left in `target/`: rebuild it with
+its own command first. The check, for each shipped triple, is that
+
+```sh
+cargo tree -p ferrum-ffi -e features,no-dev -i crypto --target <triple>
+```
+
+lists no `crypto feature "test-drop-counter"` (without `no-dev` it does, under
+`[dev-dependencies]`). Looking for the counter's symbols with `nm` proves nothing on a linked
+release library: the release profile has `strip = true`, so the Android `.so` and a release
+`.dylib` have no symbol names to find whether the counter is in them or not. (The iOS release
+`.a` is a static archive, which Cargo does not link, and keeps its names — but the `cargo tree`
+check is the one that covers every triple.)
+
 ## Regenerating the UniFFI bindings
 
 The `ffi` crate uses UniFFI's proc-macro ("library mode") workflow —
@@ -199,7 +224,8 @@ Nothing in the core or in a shell may compare the two sides a second way.
 
 `resolve_import` does everything in one save, all or nothing, and uses the import up whether that
 save succeeds, fails, or is broken off by a panic (a guard ends the import when the work is left,
-however it is left). **An import that leaves the vault exactly as it was writes nothing** (since
+however it is left — and the ending itself leaves no import waiting however *its* wipe is left;
+below). **An import that leaves the vault exactly as it was writes nothing** (since
 2026-12-13) — a backup imported straight back, a question answered `KeepPhone` with nothing else
 in the file: the merged vault is compared with the vault, field for field, and the file is
 replaced only if they differ. It is reported, and ended, as any other. (So such an import no
@@ -217,13 +243,47 @@ one that has that `id`.
 
 The import that waits is ended — and its copy of the file's seeds overwritten —
 by `resolve_import`, by `cancel_import`, by the start of another import, by **any call that changes
-the vault** (add, edit, delete, reorder, favourite, an HOTP code), and by `lock`. Reading the vault
-does not end it. That is held by construction and by a test: reading goes through `unlocked`,
-which gives a shared reference a mutating method cannot be written against, and changing goes
-through `unlocked_to_change`, which ends a waiting import before it hands the vault out (the third
-way in, `unlocked_with_its_waiting_import`, is for `resolve_import` and `cancel_import` alone); and
-a test drives every exported method there is against a waiting import — a method added to the
-handle later fails it until it has been classified as reading or changing.
+the vault** (add, edit, delete, reorder, favourite, an HOTP code), and by `lock`. A call that
+changes the vault ends it before it checks its arguments, so one that is then refused has ended it
+too (`add_entry` checked its draft first until 2026-12-13, and a refused draft left the import
+waiting). Reading the vault does not end it. That is held by construction and by a test: reading
+goes through `unlocked`, which gives a shared reference a mutating method cannot be written
+against, and changing goes through `unlocked_to_change`, which ends a waiting import before it
+hands the vault out (the third way in, `unlocked_with_its_waiting_import`, is for `resolve_import`
+and `cancel_import` alone); and a test drives every exported method there is against a waiting
+import — a method added to the handle later fails it until it has been classified as reading or
+changing.
+
+**However an ending is left, no import is waiting afterwards** (since 2026-12-13). Each ending wipes
+the import where it is and then lets go of it; in every ending but `lock` the letting go came
+second, after the wipe, and a panic inside the wipe skipped it. The handle's mutex is recovered
+from its poisoning, so the import stayed waiting, wiped as far as the wipe had got, under the
+number the shell still had: a review answered it after a broken-off cancel, and the seed the wipe
+had reached was saved empty — an account listed in the file that can show no code — while a seed it
+had not reached was still in memory after the "cancel". (No panic is known in a wipe.) Now
+`VaultState::discard_waiting_import`, which every ending but `lock` goes through, lets go of the
+import by a guard, as `lock` empties the handle by one: the wipe is still made in place first; on
+an unwind, what it had not reached is overwritten as the import is dropped. Tests in
+`ffi/src/vault_handle.rs` break the wipe off in every ending at the two points a test build can
+reach — before the import's first seed is overwritten and after its last — and replay the
+review's calls (an import that asks, a cancel broken off in its wipe, an answer to it) at both.
+The review broke the wipe off between those two, after the first seed; that point is inside
+`vault`'s wipe, which has no test hook, and was replayed once, by hand, in a scratch copy of the
+core (the old order saved the account with an empty secret; this one answers `NoImportWaiting`
+and writes nothing).
+
+An `import_*` call that asks puts the import in the handle to wait as its last step, once everything
+it returns has been made, so no call broken off leaves an import waiting under a number the shell
+was never given. (Held by construction only, and no test can break a call off after that step:
+nothing after it can panic in practice — the result is put together from values already made,
+locals are dropped, and UniFFI lowers the result, which for lists bounded by the import limits
+(5,000 entries, 8 MiB) cannot reach the lengths at which its conversion panics.)
+
+`resolve_import` uses an import up from the statement after the two checks that it is the import
+named and that there is one answer for each question; the answers are read only after that (until
+a later review on 2026-12-13 they were read first, and a panic there would have left the import
+waiting). A test breaks the call off as an answer is read, and checks that a wrong `import_id` or
+a wrong number of answers is not read at all and leaves the import waiting.
 
 **What ties an answer to its questions, and what does not.** `resolve_import` applies the choices
 to the import waiting under the `import_id` it is given, and to no other; and that import is
@@ -267,10 +327,22 @@ replace them. (Until 2026-12-13 the six changing methods changed the vault in pl
 only if the save returned an error; a panic inside the save left the change in memory.)
 
 - **Cost.** One more copy of the whole vault — every seed — per change, for as long as the save
-  takes. A save already held two for part of that time (the serialized payload, and the vault as
-  read back); reordering held a third as its undo. All are in the wiping types, exist only while
+  takes. A save already held more for part of that time (while it seals, a copy of each entry the
+  payload is serialized from and the serialized payload; while it checks, the vault as read
+  back); reordering held one more as its undo. All are in the wiping types, exist only while
   the handle's mutex is held (a `lock()` never finds one), and are overwritten as they are
-  dropped, by a return or by an unwind.
+  dropped, by a return or by an unwind. **What each change lets go of is counted by a test**
+  (`crypto::drops`: a per-thread count of the `SecretString`s dropped — every secret text, which
+  is every seed but also each passphrase, link, imported file's text, seed normalized on the way
+  to its bytes and link parameter being parsed — not counting one whose value `release` handed
+  out; compiled in only by a build that also builds tests, "Building and testing" above):
+  besides what its save lets go of, every change drops exactly one whole vault — the vault as it
+  was if it was saved, the copy if it was not. A vault kept alive by mistake (a `forget` where the
+  drop is) is invisible to every other test, `freed_blocks.rs` included: it frees no block. The
+  same count pins what the plain-list import lets go of (the file's text and every entry read from
+  it, however the import ends but by waiting) — and with it the path every importer shares,
+  `merge_import` and `import_or_ask` — and what ending a waiting import lets go of. What each
+  other importer's own parsing lets go of, and `import_ferrumvault`'s decryption, are not counted.
 - **What remains.** The other direction: a call broken off *after* the rename and *before* the
   swap in memory would leave the file ahead — the change in the file, not in memory, the shell
   told it failed. Nothing is done in between that can fail or unwind (the rename returns, the
@@ -279,7 +351,8 @@ only if the save returned an error; a panic inside the save left the change in m
   pins what it would mean: memory as before the call, the file complete with the change, and the
   next save in that session writing what memory holds.
 - **Not undone by a broken-off call:** an import that was waiting is ended by any call that
-  changes the vault, before that call does anything (`unlocked_to_change`), and stays ended.
+  changes the vault, before that call does anything else (`unlocked_to_change`), and stays ended —
+  also when that ending is itself broken off (above, "However an ending is left").
 
 ## Secrets in memory: what is wiped, when, and what cannot be
 
@@ -301,7 +374,11 @@ call found it: the first save replaced the vault file with one sealed under the 
 which the real key cannot open. (No panic is known in a wipe; found by review.) A guard now
 empties the handle when `lock` is left, by its end or by an unwind. On the unwind, what the wipe
 had not reached is overwritten as the state is dropped, and every later call answers `Locked`.
-The wipe itself is still made where the vault is, before anything is moved.
+The wipe itself is still made where the vault is, before anything is moved. (Every other way a
+waiting import ends had the same order until a later review the same day, and has the same kind
+of guard now: "However an ending is left", above.) `lock` itself has no error type: a panic in it
+ends the app in the Swift binding (`try!`) and is UniFFI's internal exception in the Kotlin one;
+either way the handle is locked.
 
 Everything below is held in a type that overwrites itself when dropped — `crypto::VaultKey`,
 `crypto::DerivedKey`, `crypto::Secret` (`SecretString`, `SecretBytes`), `vault::SecretJson` — so
@@ -332,7 +409,7 @@ array, integer or struct field that can be moved.
 | An export's own key, and the passphrase-derived key that wraps it (kept until the export has been read back) | when the export is sealed, or abandoned |
 | An imported `.ferrumvault` file's key | before `import_ferrumvault` returns |
 | An import's accounts — every entry read from the file, of any format — when the import is carried out by the call that started it, or fails | before that `import_*` call returns |
-| The same, when the import has to ask: every entry of the file, held in the handle beside the vault (`WaitingImport`, in `VaultState`) | overwritten in place by `lock()`; by `resolve_import` (whether its save succeeds, fails, or panics); by `cancel_import`; when another import starts; when any call that changes the vault is made; and when the handle is dropped |
+| The same, when the import has to ask: every entry of the file, held in the handle beside the vault (`WaitingImport`, in `VaultState`) | overwritten in place by `lock()`; by `resolve_import` (whether its save succeeds, fails, or panics); by `cancel_import`; when another import starts; when any call that changes the vault is made; and when the handle is dropped. If one of those wipes is broken off by a panic, the import is dropped all the same, and what the wipe had not reached is overwritten as it goes |
 | A decrypted payload; the payload as serialized for sealing | before the open / the save returns |
 | The fields of each payload element as read — including the secret of a deleted entry in a file from before 2026-12-11 | as soon as that element has been read |
 | A seed decoded to bytes for one code, one link or one draft; the Base32 text normalized on the way | before the call returns |
@@ -418,7 +495,13 @@ no block is freed still holding one. (A panic cannot be
 made from outside the crate; that an import is wiped in place when its answer panics, and that a
 change broken off leaves the vault's seeds where they were, are seen by tests inside it.) That catches a copy nobody meant to make (an outgrown buffer, a clone
 dropped as it was), which a test of the intended wipe cannot. It sees the heap only, a seed only
-when it is whole, and only what the core itself frees. No test reads memory after it has been
+when it is whole, and only what the core itself frees — **not a block that is never freed**. That
+one is the drop count's (`crypto::drops`, in builds that also build tests): tests inside `ffi`
+count the secret texts each kind of change lets go of — saved, failed, broken off at each point of
+its save — and each way an import ends — carried out and saved, failed, with nothing to write,
+locked once it has read its file, refused, answered — so that a vault or a file's entries kept
+alive by mistake, every seed in them, fail a test; and the tests of an import whose wipe is broken
+off count the import's seeds being let go of. No test reads memory after it has been
 freed, so none shows what the allocator hands out afterwards, and none can show that a copy never
 existed somewhere in the list above.
 

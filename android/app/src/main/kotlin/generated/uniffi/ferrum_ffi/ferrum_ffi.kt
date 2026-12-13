@@ -1069,7 +1069,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_ente() and 0xFFFF) != 33136) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_ferrumvault() and 0xFFFF) != 52055) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_ferrumvault() and 0xFFFF) != 19802) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_google_migration() and 0xFFFF) != 49185) {
@@ -1087,7 +1087,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_list_entries() and 0xFFFF) != 39432) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_lock() and 0xFFFF) != 7558) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_lock() and 0xFFFF) != 11820) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_next_code() and 0xFFFF) != 63187) {
@@ -1096,7 +1096,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_reorder() and 0xFFFF) != 33094) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_resolve_import() and 0xFFFF) != 10687) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_resolve_import() and 0xFFFF) != 61775) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_set_favorite() and 0xFFFF) != 32295) {
@@ -1539,8 +1539,13 @@ public object FfiConverterByteArray: FfiConverterRustBuffer<ByteArray> {
  * been locked — `None`. See "Locking" in this module's documentation.
  *
  * **A call that is broken off.** A call on this handle can end by a
- * panic, which reaches the shell as UniFFI's internal error and not as an
- * [`FfiVaultError`]. The handle stays open and every later call works.
+ * panic. In every method that can fail — all but [`Self::lock`] — the
+ * panic reaches the shell as UniFFI's internal error and not as an
+ * [`FfiVaultError`]; the handle stays open, and every later call works.
+ * `lock` has no error to report one through: in the Swift binding a panic
+ * in it ends the app (the call is `try!`); in the Kotlin binding it is
+ * UniFFI's internal exception. Either way the handle is locked (see
+ * there).
  * No call changes the vault in memory where it is: a change is made to a
  * copy, which takes the vault's place only once the file has been
  * replaced. So if the call was broken off before its save had gone
@@ -1551,7 +1556,10 @@ public object FfiConverterByteArray: FfiConverterRustBuffer<ByteArray> {
  * ever broken off there, the file would hold the change and memory would
  * not.) The shell cannot tell which: after such an error, read the list
  * again and assume neither. An import that was waiting for choices is
- * ended by any call that changes the vault, broken off or not.
+ * ended by any call that changes the vault other than
+ * [`Self::resolve_import`] (whose own rules are there) — first, before
+ * the call checks its arguments — and stays ended whether the call then
+ * succeeds, is refused, fails or is broken off.
  */
 public interface VaultHandleInterface {
     
@@ -1957,7 +1965,9 @@ public interface VaultHandleInterface {
      * meanwhile, the import fails with [`FfiVaultError::Locked`] and
      * nothing is merged, written or left waiting. If the call is broken
      * off before its save has gone through, the vault in memory is as it
-     * was before it, and no import is left waiting. Both hold for every
+     * was before it. However it is broken off, no import is left waiting:
+     * one that asks is left waiting as the call's last step, once
+     * everything it returns has been made. All three hold for every
      * `import_*` method. The core's copy of `passphrase` is overwritten
      * before this returns.
      */
@@ -2078,8 +2088,11 @@ public interface VaultHandleInterface {
      * this thread or another, does nothing.
      * If this call is itself broken off — no way is known — the handle
      * is locked all the same: it holds nothing, every later call fails
-     * with [`FfiVaultError::Locked`], and what it held was overwritten as
-     * it was dropped.
+     * with [`FfiVaultError::Locked`], and the vault key and every seed it
+     * held — the vault's and a waiting import's — were overwritten, in
+     * place or as they were dropped. (Names, notes and fields this version
+     * does not understand are not overwritten by a lock, broken off or
+     * not: they are freed as they are.)
      *
      * What this cannot reach is anything the shell was given: a code, an
      * `otpauth://` link, an export — including the result of a call that
@@ -2145,10 +2158,13 @@ public interface VaultHandleInterface {
      * The report returned is for the whole import.
      *
      * **The import is used up by this call, whether or not the save
-     * succeeds** — and also if the call is broken off by a panic, which
-     * reaches the shell as UniFFI's own internal error and not as an
-     * [`FfiVaultError`]. Its copy of the file's secrets is overwritten
-     * before this returns. After a failure, import the file again.
+     * succeeds** — and also if, once the import and the number of choices
+     * have been found right, the call is broken off by a panic: in the
+     * merge, in the save, or in the using-up itself. Such a panic reaches
+     * the shell as UniFFI's own internal error and not as an
+     * [`FfiVaultError`]. Either way the import's copy of the file's secrets
+     * is overwritten before the call is left. After a failure, import the
+     * file again.
      *
      * Errors, none of which has changed the vault or its file:
      *
@@ -2235,8 +2251,13 @@ public interface VaultHandleInterface {
  * been locked — `None`. See "Locking" in this module's documentation.
  *
  * **A call that is broken off.** A call on this handle can end by a
- * panic, which reaches the shell as UniFFI's internal error and not as an
- * [`FfiVaultError`]. The handle stays open and every later call works.
+ * panic. In every method that can fail — all but [`Self::lock`] — the
+ * panic reaches the shell as UniFFI's internal error and not as an
+ * [`FfiVaultError`]; the handle stays open, and every later call works.
+ * `lock` has no error to report one through: in the Swift binding a panic
+ * in it ends the app (the call is `try!`); in the Kotlin binding it is
+ * UniFFI's internal exception. Either way the handle is locked (see
+ * there).
  * No call changes the vault in memory where it is: a change is made to a
  * copy, which takes the vault's place only once the file has been
  * replaced. So if the call was broken off before its save had gone
@@ -2247,7 +2268,10 @@ public interface VaultHandleInterface {
  * ever broken off there, the file would hold the change and memory would
  * not.) The shell cannot tell which: after such an error, read the list
  * again and assume neither. An import that was waiting for choices is
- * ended by any call that changes the vault, broken off or not.
+ * ended by any call that changes the vault other than
+ * [`Self::resolve_import`] (whose own rules are there) — first, before
+ * the call checks its arguments — and stays ended whether the call then
+ * succeeds, is refused, fails or is broken off.
  */
 open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
 {
@@ -2979,7 +3003,9 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * meanwhile, the import fails with [`FfiVaultError::Locked`] and
      * nothing is merged, written or left waiting. If the call is broken
      * off before its save has gone through, the vault in memory is as it
-     * was before it, and no import is left waiting. Both hold for every
+     * was before it. However it is broken off, no import is left waiting:
+     * one that asks is left waiting as the call's last step, once
+     * everything it returns has been made. All three hold for every
      * `import_*` method. The core's copy of `passphrase` is overwritten
      * before this returns.
      */
@@ -3178,8 +3204,11 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * this thread or another, does nothing.
      * If this call is itself broken off — no way is known — the handle
      * is locked all the same: it holds nothing, every later call fails
-     * with [`FfiVaultError::Locked`], and what it held was overwritten as
-     * it was dropped.
+     * with [`FfiVaultError::Locked`], and the vault key and every seed it
+     * held — the vault's and a waiting import's — were overwritten, in
+     * place or as they were dropped. (Names, notes and fields this version
+     * does not understand are not overwritten by a lock, broken off or
+     * not: they are freed as they are.)
      *
      * What this cannot reach is anything the shell was given: a code, an
      * `otpauth://` link, an export — including the result of a call that
@@ -3280,10 +3309,13 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * The report returned is for the whole import.
      *
      * **The import is used up by this call, whether or not the save
-     * succeeds** — and also if the call is broken off by a panic, which
-     * reaches the shell as UniFFI's own internal error and not as an
-     * [`FfiVaultError`]. Its copy of the file's secrets is overwritten
-     * before this returns. After a failure, import the file again.
+     * succeeds** — and also if, once the import and the number of choices
+     * have been found right, the call is broken off by a panic: in the
+     * merge, in the save, or in the using-up itself. Such a panic reaches
+     * the shell as UniFFI's own internal error and not as an
+     * [`FfiVaultError`]. Either way the import's copy of the file's secrets
+     * is overwritten before the call is left. After a failure, import the
+     * file again.
      *
      * Errors, none of which has changed the vault or its file:
      *

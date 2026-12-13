@@ -212,13 +212,101 @@ impl<T: Zeroize> Secret<T> {
     where
         T: Default,
     {
-        std::mem::take(&mut self.0)
+        let value = std::mem::take(&mut self.0);
+        // (Test builds only: the wrapper is still dropped as this returns,
+        // emptied, and nothing is overwritten — so it is not counted as a
+        // secret let go of. See [`drops`].)
+        #[cfg(any(test, feature = "test-drop-counter"))]
+        drops::note_released::<T>();
+        value
     }
 }
 
 impl<T: Zeroize> Drop for Secret<T> {
     fn drop(&mut self) {
         self.0.zeroize();
+        // (Test builds only — see [`drops`].)
+        #[cfg(any(test, feature = "test-drop-counter"))]
+        drops::note_dropped::<T>();
+    }
+}
+
+/// **Test builds only:** how many secret texts have been dropped, and so
+/// overwritten, on the calling thread. A secret text is a [`SecretString`],
+/// whatever it holds: a seed, and also a passphrase, an `otpauth://` link,
+/// the text of a file being imported, a Base32 seed normalized on the way
+/// to its bytes, a parameter of a link as it is parsed. One whose value was
+/// handed out by [`Secret::release`] is not counted: nothing of it was
+/// overwritten.
+///
+/// Compiled in for this crate's own tests, and wherever the
+/// `test-drop-counter` feature is switched on, which only `ffi`'s
+/// dev-dependencies do. **That is not only in tests:** Cargo applies a
+/// dev-dependency's features to every unit of a build that also builds the
+/// tests of the crate declaring it, so `cargo test` and `cargo build
+/// --all-targets` build `ffi`'s library with this in it — and write that
+/// library where a plain `cargo build` writes it. A build that builds no
+/// tests has none of it: `cargo build -p ferrum-ffi` (with or without
+/// `--release` and `--target`), `cargo ndk … build -p ferrum-ffi
+/// --release`, and the library `core/generate-bindings.sh` builds — the
+/// only commands the apps' libraries are built with (`core/README.md`).
+/// Where it is compiled in it is a count and nothing more: it keeps no
+/// secret and reads none.
+///
+/// What it is for is the one thing a test of the wipe cannot see: a secret
+/// that is **never let go of**. That dropping a `Secret` overwrites it is
+/// tested here, and `ffi/tests/freed_blocks.rs` looks at every block the
+/// core gives back; neither notices a whole vault kept alive by mistake —
+/// say, one `std::mem::forget` where a drop was meant — with every seed in
+/// it readable for as long as the process runs. A count of the secret
+/// texts each kind of call lets go of does.
+///
+/// Per thread, so that tests running side by side do not count each
+/// other's drops; a test that reads it makes its calls on its own thread.
+#[cfg(any(test, feature = "test-drop-counter"))]
+pub mod drops {
+    use std::cell::Cell;
+
+    thread_local! {
+        static TEXTS_DROPPED: Cell<usize> = const { Cell::new(0) };
+        static TEXTS_RELEASED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// `type_name` and not `TypeId`: the latter needs `T: 'static`, which
+    /// `Secret`'s `Drop` cannot ask for.
+    fn is_text<T>() -> bool {
+        std::any::type_name::<T>() == std::any::type_name::<String>()
+    }
+
+    /// (`try_with`: a secret dropped while the thread itself is ending is
+    /// not counted, and is no reason to fail.)
+    fn add_one(count: &'static std::thread::LocalKey<Cell<usize>>) {
+        let _ = count.try_with(|count| count.set(count.get() + 1));
+    }
+
+    /// Called by every `Secret<T>` as it is dropped, after its wipe; counts
+    /// the ones that hold text.
+    pub(crate) fn note_dropped<T>() {
+        if is_text::<T>() {
+            add_one(&TEXTS_DROPPED);
+        }
+    }
+
+    /// Called by [`crate::Secret::release`], whose emptied wrapper is then
+    /// dropped — and counted by [`note_dropped`] — as it returns. This takes
+    /// it off again.
+    pub(crate) fn note_released<T>() {
+        if is_text::<T>() {
+            add_one(&TEXTS_RELEASED);
+        }
+    }
+
+    /// How many [`crate::SecretString`]s have been dropped on this thread
+    /// since it started, not counting those whose value was handed out by
+    /// [`crate::Secret::release`]. Read it before and after a call: the
+    /// difference is what that call let go of.
+    pub fn secret_texts_dropped() -> usize {
+        TEXTS_DROPPED.with(Cell::get) - TEXTS_RELEASED.with(Cell::get)
     }
 }
 
@@ -899,6 +987,56 @@ mod tests {
         let many: Vec<Secret<Probe>> = (0..5).map(|_| Secret::new(Probe(Arc::clone(&wipes)))).collect();
         drop(many);
         assert_eq!(wipes.load(Ordering::SeqCst), 7);
+    }
+
+    #[test]
+    fn the_drop_counter_counts_each_secret_text_dropped_on_this_thread_and_nothing_else() {
+        let count = drops::secret_texts_dropped;
+        let start = count();
+
+        drop(SecretString::from("JBSWY3DPEHPK3PXP"));
+        assert_eq!(count(), start + 1, "a text that is dropped");
+
+        // Bytes are not texts; a key is not a `Secret` at all.
+        drop(SecretBytes::new(b"12345678901234567890".to_vec()));
+        drop(VaultKey::generate());
+        assert_eq!(count(), start + 1);
+
+        // A clone is a second text, dropped on its own.
+        let held = SecretString::from("KRSXG5CTMVRXEZLU");
+        let copy = held.clone();
+        drop(held);
+        drop(copy);
+        assert_eq!(count(), start + 3);
+
+        // Each one in a collection, and one left by an unwinding panic.
+        drop((0..4).map(|_| SecretString::from("MZXW6YTBOI")).collect::<Vec<_>>());
+        let unwound = std::panic::catch_unwind(|| {
+            let _held = SecretString::from("ONSWG4TFOQ");
+            std::panic::resume_unwind(Box::new("unwinding"));
+        });
+        assert!(unwound.is_err());
+        assert_eq!(count(), start + 8);
+
+        // What the counter is for: a secret that is never let go of is not
+        // counted. (A test leaks this one on purpose.)
+        std::mem::forget(SecretString::from("never let go of"));
+        assert_eq!(count(), start + 8);
+
+        // Nor is one handed out by `release`: its wrapper is dropped, but
+        // emptied, and nothing was overwritten. What is handed out counts
+        // when it is wrapped again and dropped.
+        let handed_out = SecretString::from("KRSXG5CTMVRXEZLU").release();
+        assert_eq!(count(), start + 8, "a released text is not a text let go of");
+        drop(SecretString::new(handed_out));
+        assert_eq!(count(), start + 9);
+        // (Bytes released are not texts either way.)
+        drop(SecretBytes::new(b"12345678901234567890".to_vec()).release());
+        assert_eq!(count(), start + 9);
+
+        // Another thread's drops are that thread's.
+        std::thread::spawn(|| drop(SecretString::from("elsewhere"))).join().unwrap();
+        assert_eq!(count(), start + 9);
     }
 
     #[test]

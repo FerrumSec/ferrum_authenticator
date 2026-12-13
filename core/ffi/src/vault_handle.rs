@@ -76,12 +76,16 @@
 //!
 //! What it costs: one more copy of the vault — every entry, and so every
 //! seed — for as long as a save takes, on every change. (A save has always
-//! held two such copies for part of that time: the payload as it is
-//! serialized, and the vault as it is read back. Reordering held a third,
-//! as its undo; editing one entry held a copy of that entry.) All of them
-//! are in the types that overwrite themselves when dropped, are made and
-//! dropped with the handle's mutex held — so a `lock` never finds one —
-//! and are dropped by a panic's unwinding like any local.
+//! held more for part of that time: while it seals, a copy of each entry
+//! the payload is serialized from, and the payload as serialized; while it
+//! checks, the vault as it is read back. Reordering held one more, as its
+//! undo; editing one entry held a copy of that entry.) All of them are in
+//! the types that overwrite themselves when dropped, are made and dropped
+//! with the handle's mutex held — so a `lock` never finds one — and are
+//! dropped by a panic's unwinding like any local. A test counts what each
+//! kind of change lets go of (`crypto::drops`): besides what its save lets
+//! go of, exactly one whole vault — the vault as it was if the change was
+//! saved, the copy if it was not.
 //!
 //! What remains: the other direction. Between the rename that replaces the
 //! file and the statement that replaces the vault in memory, a call broken
@@ -219,7 +223,12 @@
 //! broken off by a panic ([`UsingUpTheWaitingImport`]) — when it is
 //! cancelled, when another import starts, when any call that changes the
 //! vault is made, and when the handle is locked; dropping the handle wipes
-//! it as it wipes the vault.
+//! it as it wipes the vault. **However that wipe is left, the import is
+//! gone afterwards** (since 2026-12-13): a guard lets go of it when the
+//! ending is left, by its end or by a panic, and dropping it overwrites
+//! what the wipe had not reached ([`VaultState::discard_waiting_import`];
+//! for a lock, `lock`'s own guard). Until then a wipe broken off by a panic
+//! left the import waiting, half wiped, to be answered.
 //!
 //! **Answers are applied to the import they name, against the vault its
 //! questions were about.** What an import decided is about the vault as it
@@ -582,7 +591,13 @@ struct WaitingImport {
 impl WaitingImport {
     /// Overwrites the seed of every entry of the file, in place.
     fn wipe(&mut self) {
+        // (Test builds only: the two points at which a test breaks the wipe
+        // off — before any seed is overwritten, and after every one is.)
+        #[cfg(test)]
+        tests::import_wipe_begins();
         self.prepared.wipe_secrets();
+        #[cfg(test)]
+        tests::import_seeds_wiped();
     }
 }
 
@@ -695,14 +710,49 @@ impl VaultState {
     /// Ends the import that is waiting for the user's choices, if there is
     /// one: its seeds are overwritten where they are, and then it is
     /// dropped. Nothing of it was ever in the vault or in the file, so
-    /// nothing else changes.
+    /// nothing else changes. Every way an import ends but a lock comes
+    /// through here: a cancel, an answer ([`UsingUpTheWaitingImport`]), a
+    /// change to the vault and the start of another import
+    /// ([`unlocked_to_change`]).
+    ///
+    /// **However this is left, no import is waiting afterwards** (since
+    /// 2026-12-13). The wipe comes first and the letting go second — the
+    /// order `lock` has, and for the same reason. Had the wipe been broken
+    /// off by a panic in between, the import used to stay where it was,
+    /// under its number, wiped as far as the wipe had got; the mutex is
+    /// recovered from its poisoning, so the next call found it there, and
+    /// an answer to it was carried out: a seed the wipe had reached was
+    /// saved empty, as an account that is listed and can show no code, and
+    /// one it had not reached was still in memory after the "cancel". (No
+    /// panic is known in a wipe. Found by review.) Now the letting go is
+    /// done by a guard when this is left, by its end or by an unwind; on the
+    /// unwind, what the wipe had not reached is overwritten as the import is
+    /// dropped — each seed in its own allocation. The wipe itself is still
+    /// made where the import is, before anything is moved.
     fn discard_waiting_import(&mut self) {
-        if let Some(waiting) = self.waiting_import.as_mut() {
+        /// Takes the import out of the state and drops it when it goes out
+        /// of scope — **however** the scope is left: by its end, or by a
+        /// panic unwinding through it. Taking it out cannot fail (a move of
+        /// pointers: nothing secret is inline in a [`WaitingImport`]), and
+        /// dropping it overwrites whatever the wipe had not reached.
+        struct Ended<'slot>(&'slot mut Option<WaitingImport>);
+
+        impl Drop for Ended<'_> {
+            fn drop(&mut self) {
+                let waiting = self.0.take();
+                drop(waiting);
+            }
+        }
+
+        let ended = Ended(&mut self.waiting_import);
+        if let Some(waiting) = ended.0.as_mut() {
             waiting.wipe();
             #[cfg(test)]
             tests::import_wiped_and_still_in_the_handle(waiting);
         }
-        self.waiting_import = None;
+        // Then: no import is waiting — here, or already on the way out if
+        // the wipe was broken off.
+        drop(ended);
     }
 }
 
@@ -715,11 +765,16 @@ impl VaultState {
 /// The ending is [`VaultState::discard_waiting_import`], run on the state
 /// itself: the import's seeds are overwritten where they are, and then it
 /// is dropped. Nothing is taken out of the state to be wiped elsewhere —
-/// this holds a reference to the state, not the import.
+/// this holds a reference to the state, not the import. That ending is
+/// itself left with no import waiting however its wipe is left, so a panic
+/// in the using-up — not only in the work before it — uses the import up
+/// too. (A panic in that wipe while a panic in the work is already
+/// unwinding would be a second panic, which ends the process, as it does
+/// anywhere in Rust: nothing is written then either.)
 ///
-/// (No panic is known in a merge, a seal or a read-back. But a panic in an
-/// exported call does not end the process — UniFFI catches it at the
-/// boundary and the shell gets an error — and the handle's mutex is
+/// (No panic is known in a merge, a seal, a read-back or a wipe. But a
+/// panic in an exported call does not end the process — UniFFI catches it
+/// at the boundary and the shell gets an error — and the handle's mutex is
 /// recovered from its poisoning ([`VaultHandle::guard`]), so the handle
 /// lives on. Without this, the import would have lived on in it: answered,
 /// not carried out, and still holding the file's seeds until the next
@@ -1081,6 +1136,10 @@ mod committed {
             // The file holds `changed`. So does memory, from here:
             let as_it_was = std::mem::replace(&mut self.0, changed);
 
+            // Every seed of the vault as it was, overwritten as it goes. (A
+            // test counts these: no other test would notice the vault kept
+            // alive instead, every seed in it — see
+            // `every_change_lets_go_of_the_vault_it_replaced_or_else_of_its_copy`.)
             drop(as_it_was);
             drop(sealed);
             sync_parent_dir(path);
@@ -1275,6 +1334,12 @@ fn import_or_ask(
     let import_id = NEXT_IMPORT_ID.fetch_add(1, Ordering::Relaxed);
     // (Whatever import was waiting before has been ended already: the
     // caller got `state` from `unlocked_to_change`.)
+    //
+    // Left waiting last of all: everything the shell is handed about it is
+    // made above, and every `import_*` method makes the rest of its result
+    // before it gets here. From here on nothing is done but returning what
+    // was made — so no call broken off by a panic leaves an import waiting
+    // under a number the shell was never given.
     state.waiting_import = Some(WaitingImport { id: import_id, read_at, prepared });
     Ok(FfiImportOutcome::NeedsChoices { import_id, conflicts, rest })
 }
@@ -1288,8 +1353,13 @@ fn import_or_ask(
 /// been locked — `None`. See "Locking" in this module's documentation.
 ///
 /// **A call that is broken off.** A call on this handle can end by a
-/// panic, which reaches the shell as UniFFI's internal error and not as an
-/// [`FfiVaultError`]. The handle stays open and every later call works.
+/// panic. In every method that can fail — all but [`Self::lock`] — the
+/// panic reaches the shell as UniFFI's internal error and not as an
+/// [`FfiVaultError`]; the handle stays open, and every later call works.
+/// `lock` has no error to report one through: in the Swift binding a panic
+/// in it ends the app (the call is `try!`); in the Kotlin binding it is
+/// UniFFI's internal exception. Either way the handle is locked (see
+/// there).
 /// No call changes the vault in memory where it is: a change is made to a
 /// copy, which takes the vault's place only once the file has been
 /// replaced. So if the call was broken off before its save had gone
@@ -1300,7 +1370,10 @@ fn import_or_ask(
 /// ever broken off there, the file would hold the change and memory would
 /// not.) The shell cannot tell which: after such an error, read the list
 /// again and assume neither. An import that was waiting for choices is
-/// ended by any call that changes the vault, broken off or not.
+/// ended by any call that changes the vault other than
+/// [`Self::resolve_import`] (whose own rules are there) — first, before
+/// the call checks its arguments — and stays ended whether the call then
+/// succeeds, is refused, fails or is broken off.
 #[derive(uniffi::Object)]
 pub struct VaultHandle {
     inner: Mutex<Option<VaultState>>,
@@ -1326,7 +1399,8 @@ fn unlocked<'guard>(guard: &'guard MutexGuard<'_, Option<VaultState>>) -> Result
 /// were to questions about that vault. A call that takes this and then
 /// changes nothing after all — its arguments were refused, its save failed
 /// — has ended the waiting import all the same; the file is still there to
-/// be imported again.
+/// be imported again. So every method that changes the vault takes this
+/// before it checks its arguments.
 fn unlocked_to_change<'guard>(
     guard: &'guard mut MutexGuard<'_, Option<VaultState>>,
 ) -> Result<&'guard mut VaultState, FfiVaultError> {
@@ -1496,8 +1570,11 @@ impl VaultHandle {
     /// this thread or another, does nothing.
     /// If this call is itself broken off — no way is known — the handle
     /// is locked all the same: it holds nothing, every later call fails
-    /// with [`FfiVaultError::Locked`], and what it held was overwritten as
-    /// it was dropped.
+    /// with [`FfiVaultError::Locked`], and the vault key and every seed it
+    /// held — the vault's and a waiting import's — were overwritten, in
+    /// place or as they were dropped. (Names, notes and fields this version
+    /// does not understand are not overwritten by a lock, broken off or
+    /// not: they are freed as they are.)
     ///
     /// What this cannot reach is anything the shell was given: a code, an
     /// `otpauth://` link, an export — including the result of a call that
@@ -1572,7 +1649,8 @@ impl VaultHandle {
     /// before the call (see "A call that is broken off" on [`VaultHandle`]).
     pub fn add_entry(&self, draft: FfiEntryDraft) -> Result<FfiEntry, FfiVaultError> {
         // The draft's secret goes into the wiping type before anything can
-        // fail: from here it is either in the vault or overwritten.
+        // fail: from here it is either in the vault or overwritten. (Nothing
+        // here can fail; the vault is taken next.)
         let now = now_unix();
         let entry = vault::Entry {
             id: Uuid::new_v4(),
@@ -1591,6 +1669,15 @@ impl VaultHandle {
             updated_at: now,
             ext: Default::default(),
         };
+
+        // The vault, to change: an import that was waiting for the user's
+        // choices is ended here, before the draft is checked — as by every
+        // call that changes the vault, whether it is then refused or not.
+        // (Until 2026-12-13 the check came first, and a refused draft left
+        // the import waiting.)
+        let mut guard = self.guard();
+        let state = unlocked_to_change(&mut guard)?;
+
         // The check an imported entry passes, by the same code
         // (`import::ferrumvault`), so that what can be added is what a
         // backup returns whatever draft is passed. (`entry` is dropped, and
@@ -1599,9 +1686,6 @@ impl VaultHandle {
             return Err(FfiVaultError::Malformed(why));
         }
         let added = FfiEntry::from(&entry);
-
-        let mut guard = self.guard();
-        let state = unlocked_to_change(&mut guard)?;
 
         // Moved in, not copied — into the copy of the vault that is saved
         // and then becomes the vault. If the save fails or is broken off,
@@ -2242,7 +2326,9 @@ impl VaultHandle {
     /// meanwhile, the import fails with [`FfiVaultError::Locked`] and
     /// nothing is merged, written or left waiting. If the call is broken
     /// off before its save has gone through, the vault in memory is as it
-    /// was before it, and no import is left waiting. Both hold for every
+    /// was before it. However it is broken off, no import is left waiting:
+    /// one that asks is left waiting as the call's last step, once
+    /// everything it returns has been made. All three hold for every
     /// `import_*` method. The core's copy of `passphrase` is overwritten
     /// before this returns.
     pub fn import_ferrumvault(
@@ -2267,12 +2353,13 @@ impl VaultHandle {
         let now = now_unix();
         let checked = import::check_ferrumvault_entries(std::mem::take(&mut incoming.entries), now);
 
+        // The rest of the result is made before the merge, which may leave
+        // the import waiting: after that nothing is done but returning.
+        // (The same in every `import_*` method.)
+        let total = checked.total as u32;
+        let skipped = checked.skipped.into_iter().map(FfiImportWarning::from).collect();
         let outcome = self.merge_import(checked.entries, now)?;
-        Ok(FfiFerrumVaultImportResult {
-            outcome,
-            total: checked.total as u32,
-            skipped: checked.skipped.into_iter().map(FfiImportWarning::from).collect(),
-        })
+        Ok(FfiFerrumVaultImportResult { outcome, total, skipped })
     }
 
     /// Imports one scanned Google Authenticator migration QR code
@@ -2300,14 +2387,10 @@ impl VaultHandle {
 
         let now = now_unix();
         let batch = import::parse_migration_uri(migration_uri.expose(), now)?;
+        let (total, unsupported) = (batch.total as u32, batch.unsupported as u32);
+        let (batch_size, batch_index) = (batch.batch_size, batch.batch_index);
         let outcome = self.merge_import(batch.entries, now)?;
-        Ok(FfiGoogleMigrationImportResult {
-            outcome,
-            total: batch.total as u32,
-            unsupported: batch.unsupported as u32,
-            batch_size: batch.batch_size,
-            batch_index: batch.batch_index,
-        })
+        Ok(FfiGoogleMigrationImportResult { outcome, total, unsupported, batch_size, batch_index })
     }
 
     /// Imports a plain `otpauth://` list, one URI per line (FR-IM-3). Bad
@@ -2335,11 +2418,9 @@ impl VaultHandle {
 
         let now = now_unix();
         let batch = import::parse_plain_otpauth_list(text.expose(), now)?;
+        let bad_lines = batch.bad_lines.into_iter().map(FfiBadLine::from).collect();
         let outcome = self.merge_import(batch.entries, now)?;
-        Ok(FfiPlainListImportResult {
-            outcome,
-            bad_lines: batch.bad_lines.into_iter().map(FfiBadLine::from).collect(),
-        })
+        Ok(FfiPlainListImportResult { outcome, bad_lines })
     }
 
     // ---- S6: CXF/Aegis/2FAS/Ente/Proton import, plaintext export --------
@@ -2363,12 +2444,9 @@ impl VaultHandle {
 
         let now = now_unix();
         let batch = import::parse_cxf(text.expose(), now)?;
+        let (total, skipped) = (batch.total as u32, batch.skipped.into_iter().map(FfiImportWarning::from).collect());
         let outcome = self.merge_import(batch.entries, now)?;
-        Ok(FfiThirdPartyImportResult {
-            outcome,
-            total: batch.total as u32,
-            skipped: batch.skipped.into_iter().map(FfiImportWarning::from).collect(),
-        })
+        Ok(FfiThirdPartyImportResult { outcome, total, skipped })
     }
 
     /// Imports an Aegis plaintext JSON export (FR-IM-5). An *encrypted*
@@ -2385,12 +2463,9 @@ impl VaultHandle {
 
         let now = now_unix();
         let batch = import::parse_aegis_export(text.expose(), now)?;
+        let (total, skipped) = (batch.total as u32, batch.skipped.into_iter().map(FfiImportWarning::from).collect());
         let outcome = self.merge_import(batch.entries, now)?;
-        Ok(FfiThirdPartyImportResult {
-            outcome,
-            total: batch.total as u32,
-            skipped: batch.skipped.into_iter().map(FfiImportWarning::from).collect(),
-        })
+        Ok(FfiThirdPartyImportResult { outcome, total, skipped })
     }
 
     /// Imports a 2FAS plaintext backup file (FR-IM-5). An *encrypted*
@@ -2406,12 +2481,9 @@ impl VaultHandle {
 
         let now = now_unix();
         let batch = import::parse_twofas_export(text.expose(), now)?;
+        let (total, skipped) = (batch.total as u32, batch.skipped.into_iter().map(FfiImportWarning::from).collect());
         let outcome = self.merge_import(batch.entries, now)?;
-        Ok(FfiThirdPartyImportResult {
-            outcome,
-            total: batch.total as u32,
-            skipped: batch.skipped.into_iter().map(FfiImportWarning::from).collect(),
-        })
+        Ok(FfiThirdPartyImportResult { outcome, total, skipped })
     }
 
     /// Imports a Proton Authenticator JSON export (FR-IM-5). A
@@ -2427,12 +2499,9 @@ impl VaultHandle {
 
         let now = now_unix();
         let batch = import::parse_proton_export(text.expose(), now)?;
+        let (total, skipped) = (batch.total as u32, batch.skipped.into_iter().map(FfiImportWarning::from).collect());
         let outcome = self.merge_import(batch.entries, now)?;
-        Ok(FfiThirdPartyImportResult {
-            outcome,
-            total: batch.total as u32,
-            skipped: batch.skipped.into_iter().map(FfiImportWarning::from).collect(),
-        })
+        Ok(FfiThirdPartyImportResult { outcome, total, skipped })
     }
 
     /// Imports an Ente Auth plaintext export (FR-IM-5) — the same
@@ -2452,11 +2521,9 @@ impl VaultHandle {
         // The only error an Ente export can have is being over the import
         // limits, as for `import_plain_otpauth_list`.
         let batch = import::parse_ente_export(text.expose(), now)?;
+        let bad_lines = batch.bad_lines.into_iter().map(FfiBadLine::from).collect();
         let outcome = self.merge_import(batch.entries, now)?;
-        Ok(FfiPlainListImportResult {
-            outcome,
-            bad_lines: batch.bad_lines.into_iter().map(FfiBadLine::from).collect(),
-        })
+        Ok(FfiPlainListImportResult { outcome, bad_lines })
     }
 
     /// Carries out the import that is waiting in this handle — the one an
@@ -2479,10 +2546,13 @@ impl VaultHandle {
     /// The report returned is for the whole import.
     ///
     /// **The import is used up by this call, whether or not the save
-    /// succeeds** — and also if the call is broken off by a panic, which
-    /// reaches the shell as UniFFI's own internal error and not as an
-    /// [`FfiVaultError`]. Its copy of the file's secrets is overwritten
-    /// before this returns. After a failure, import the file again.
+    /// succeeds** — and also if, once the import and the number of choices
+    /// have been found right, the call is broken off by a panic: in the
+    /// merge, in the save, or in the using-up itself. Such a panic reaches
+    /// the shell as UniFFI's own internal error and not as an
+    /// [`FfiVaultError`]. Either way the import's copy of the file's secrets
+    /// is overwritten before the call is left. After a failure, import the
+    /// file again.
     ///
     /// Errors, none of which has changed the vault or its file:
     ///
@@ -2535,15 +2605,25 @@ impl VaultHandle {
         if choices.len() != questions {
             return Err(vault::ImportError::WrongChoiceCount { expected: questions, got: choices.len() }.into());
         }
-        let choices: Vec<vault::ConflictChoice> = choices.into_iter().map(Into::into).collect();
 
-        // From here on the import is used up, whichever way this goes — the
-        // save succeeds, it fails, or something in it panics: when
-        // `using_up` goes, the import's seeds are overwritten in place and
-        // it is dropped. On success the vault has its own copies of what
-        // was merged; otherwise nothing of the import is kept anywhere, and
-        // the user starts again from the file.
+        // From here on — the very next statement after the two checks
+        // above — the import is used up, whichever way this goes: the
+        // answers are read, the save succeeds, it fails, or something in
+        // any of it panics. When `using_up` goes, the import's seeds are
+        // overwritten in place and it is dropped. On success the vault has
+        // its own copies of what was merged; otherwise nothing of the
+        // import is kept anywhere, and the user starts again from the file.
+        // (Until 2026-12-13 the answers were read first, and a panic there
+        // would have left the import waiting.)
         let using_up = UsingUpTheWaitingImport(&mut *state);
+        let choices: Vec<vault::ConflictChoice> = choices
+            .into_iter()
+            .map(|choice| {
+                #[cfg(test)]
+                tests::an_answer_read();
+                vault::ConflictChoice::from(choice)
+            })
+            .collect();
 
         // The merge, the read-back and the write — with the import still
         // where it is, in the state — and then, if and only if the file
@@ -9621,6 +9701,22 @@ mod tests {
             vault.handle.resolve_import(import_id, vec![FfiConflictChoice::UseFile]),
             Err(FfiVaultError::NoImportWaiting)
         );
+
+        // And a draft that is refused. (Until 2026-12-13 `add_entry` checked
+        // its draft before it took the vault, and a refused one left the
+        // import waiting.)
+        let vault = LockTestVault::new("asking-refused-draft");
+        let (import_id, _) = waiting_import_of(&vault.handle, &asking_about(&sample_draft(), "&digits=8"));
+        while_watching_the_waiting_import_go("a refused draft", &vault.handle, || {
+            let mut no_account = another_draft();
+            no_account.digits = 9;
+            assert!(matches!(vault.handle.add_entry(no_account), Err(FfiVaultError::Malformed(_))));
+        });
+        vault.assert_file_untouched("a refused draft");
+        assert_eq!(
+            vault.handle.resolve_import(import_id, vec![FfiConflictChoice::UseFile]),
+            Err(FfiVaultError::NoImportWaiting)
+        );
     }
 
     // ---- A change that is broken off (2026-12-13) --------------------------------
@@ -11207,5 +11303,575 @@ mod tests {
         // entries; `uri` when it reads a link; the handle when it shows a
         // code. The first two crates do not depend on each other.
         assert_eq!(vault::DEFAULT_PERIOD_SECS, uri::DEFAULT_PERIOD_SECS);
+    }
+
+    // ---- An import whose wipe is broken off (2026-12-13) ---------------------
+    //
+    // Every way a waiting import ends wipes it where it is and then lets go
+    // of it. In `lock` the letting go has been a guard's since commit
+    // 3459713 (2026-12-13); everywhere else — a cancel, an answer, a change
+    // to the vault, the start of another import — it came after the wipe,
+    // and a panic inside the wipe skipped it. The mutex is recovered, so the
+    // import stayed waiting, half wiped, under the number the shell still
+    // had — and the review answered it: the seed the wipe had reached was
+    // saved empty, as an account that is listed and can show no code. No
+    // panic is known in a wipe. These make one, at the two points a test
+    // can reach: before any of the import's seeds is overwritten, and after
+    // every one is.
+
+    /// Where in the wipe of a waiting import a test breaks it off.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ImportWipe {
+        /// Before any of its seeds has been overwritten.
+        NoSeedYet,
+        /// With every one of its seeds overwritten, the import still where
+        /// it was.
+        EverySeed,
+    }
+
+    const EVERY_IMPORT_WIPE_POINT: [ImportWipe; 2] = [ImportWipe::NoSeedYet, ImportWipe::EverySeed];
+
+    thread_local! {
+        /// Where the next wipe of a waiting import on this thread is to be
+        /// broken off, if anywhere — once.
+        static BREAK_THE_IMPORT_WIPE_OFF_AT: Cell<Option<ImportWipe>> = const { Cell::new(None) };
+    }
+
+    fn import_wipe_reached(point: ImportWipe) {
+        if BREAK_THE_IMPORT_WIPE_OFF_AT.with(Cell::get) == Some(point) {
+            BREAK_THE_IMPORT_WIPE_OFF_AT.with(|at| at.set(None));
+            std::panic::resume_unwind(Box::new(BROKEN_OFF));
+        }
+    }
+
+    pub(super) fn import_wipe_begins() {
+        import_wipe_reached(ImportWipe::NoSeedYet);
+    }
+
+    pub(super) fn import_seeds_wiped() {
+        import_wipe_reached(ImportWipe::EverySeed);
+    }
+
+    /// Runs `call` and returns what it returned and how many seeds —
+    /// `crypto::SecretString`s, each of which overwrites itself as it goes
+    /// — were let go of on this thread while it ran (`crypto::drops`, which
+    /// only a test build has).
+    fn seeds_let_go_of_by<R>(call: impl FnOnce() -> R) -> (R, usize) {
+        let before = crypto::drops::secret_texts_dropped();
+        let result = call();
+        (result, crypto::drops::secret_texts_dropped() - before)
+    }
+
+    /// Runs `call` with the first wipe of a waiting import it reaches
+    /// broken off — by a panic — at `point`, and returns how many seeds
+    /// were let go of meanwhile. Fails unless the call ended by that panic.
+    fn import_wipe_broken_off_at<R>(point: ImportWipe, call: impl FnOnce() -> R) -> usize {
+        BREAK_THE_IMPORT_WIPE_OFF_AT.with(|at| at.set(Some(point)));
+        let (outcome, seeds) = seeds_let_go_of_by(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)));
+        let never_reached = BREAK_THE_IMPORT_WIPE_OFF_AT.with(|at| at.replace(None));
+        assert_eq!(never_reached, None, "the call did not get as far as the import's wipe ({point:?})");
+        match outcome {
+            Ok(_) => panic!("the call was to be broken off in the import's wipe ({point:?}), and returned"),
+            Err(payload) => assert_eq!(payload.downcast_ref::<&str>(), Some(&BROKEN_OFF), "another panic than the injected one"),
+        }
+        seeds
+    }
+
+    /// Where the open vault in `handle` keeps its key and its seeds.
+    fn where_the_handles_secrets_are(handle: &VaultHandle) -> WhereTheSecretsAre {
+        where_the_secrets_are(unlocked(&handle.guard()).unwrap())
+    }
+
+    /// The import numbered `import_id` is gone from `vault`'s handle, which
+    /// is open — its mutex recovered from the panic — and nothing can be
+    /// resolved from it, whatever is answered.
+    fn assert_the_import_is_gone(what: &str, vault: &LockTestVault, import_id: u64) {
+        assert!(vault.handle.inner.is_poisoned(), "{what}: it was a panic with the mutex held");
+        assert!(!has_a_waiting_import(&vault.handle), "{what}: an import is still waiting");
+        for choice in [FfiConflictChoice::KeepPhone, FfiConflictChoice::UseFile, FfiConflictChoice::KeepBoth] {
+            assert_eq!(vault.handle.resolve_import(import_id, vec![choice]), Err(FfiVaultError::NoImportWaiting), "{what}");
+        }
+        assert_eq!(vault.handle.cancel_import(import_id), Ok(()), "{what}");
+    }
+
+    /// A lock still overwrites the key and every seed where they are, and
+    /// empties the handle.
+    fn assert_a_lock_still_wipes(what: &str, vault: &LockTestVault) {
+        let before_the_lock = where_the_handles_secrets_are(&vault.handle);
+        assert!(before_the_lock.waiting_seeds.is_empty(), "{what}");
+        assert_eq!(lock_and_look(&vault.handle, &before_the_lock), 1, "{what}");
+        vault.assert_locked_and_wiped(what);
+    }
+
+    #[test]
+    fn the_reviewers_case_an_answer_to_an_import_whose_cancel_was_broken_off_is_refused_and_nothing_is_written() {
+        // The review's sequence, call for call. The vault holds `alice`,
+        // six digits; a list of `alice` with eight and of `bob`, whom the
+        // vault has not got, asks one question; the cancel is broken off
+        // in the import's wipe; and the answer the review sent next —
+        // "keep both", under the same number — is refused. (Under the old
+        // order it was carried out, `added: 2`, and the file held `alice`
+        // with eight digits and an empty secret; and with the wipe broken
+        // off before its first seed, `bob`'s seed was in memory after the
+        // cancel.)
+        const LIST: &str = "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example&digits=8\n\
+                            otpauth://totp/Example:bob?secret=KRSXG5CTMVRXEZLU&issuer=Example\n";
+        for point in EVERY_IMPORT_WIPE_POINT {
+            let what = format!("the cancel broken off in the import's wipe at {point:?}");
+            let dir = unique_temp_dir("import-wipe-reviewers-case");
+            let path = dir.join(VAULT_FILE_NAME);
+            let handle = open_handle(&path, &ASKING_KEY);
+            let alice = handle.add_entry(draft_for("alice", "JBSWY3DPEHPK3PXP")).unwrap();
+            assert_eq!(alice.digits, 6);
+            let file_before = std::fs::read(&path).unwrap();
+            let listed_before = handle.list_entries().unwrap();
+
+            let (import_id, conflicts) = waiting_import_of(&handle, LIST);
+            assert_eq!(conflicts.len(), 1, "{what}");
+
+            // Broken off — and the import is gone all the same, both of its
+            // seeds let go of: each overwritten as it went, by its type,
+            // whatever the wipe had reached.
+            let seeds = import_wipe_broken_off_at(point, || handle.cancel_import(import_id));
+            assert_eq!(seeds, 2, "{what}: the import's two seeds");
+            assert!(handle.inner.is_poisoned(), "{what}");
+            assert!(!has_a_waiting_import(&handle), "{what}");
+
+            // The review's next call, refused; and nothing to cancel.
+            assert_eq!(
+                handle.resolve_import(import_id, vec![FfiConflictChoice::KeepBoth]),
+                Err(FfiVaultError::NoImportWaiting),
+                "{what}"
+            );
+            assert_eq!(handle.cancel_import(import_id), Ok(()), "{what}");
+
+            // The file is byte for byte what it was, and alone; the vault
+            // lists what it listed, and shows `alice`'s six digits.
+            assert_eq!(std::fs::read(&path).unwrap(), file_before, "{what}");
+            assert_eq!(file_names_in(&dir), vec![VAULT_FILE_NAME.to_string()], "{what}");
+            assert_eq!(handle.list_entries().unwrap(), listed_before, "{what}");
+            assert_eq!(handle.current_code(alice.id.clone()).unwrap().code.len(), 6, "{what}");
+            assert_eq!(open_handle(&path, &ASKING_KEY).list_entries().unwrap(), listed_before, "{what}");
+
+            // The same list, imported again and answered the same way, is
+            // carried out — with both seeds whole, and a code from each.
+            let (again, _) = waiting_import_of(&handle, LIST);
+            assert_ne!(again, import_id, "{what}");
+            assert_eq!(
+                handle.resolve_import(again, vec![FfiConflictChoice::KeepBoth]),
+                Ok(FfiMergeReport { added: 2, updated: 0, skipped: 0 }),
+                "{what}"
+            );
+            let on_disk = entries_on_disk(&path, &ASKING_KEY);
+            assert_eq!(on_disk.len(), 3, "{what}");
+            assert!(on_disk.iter().all(|e| !e.secret.expose().is_empty()), "{what}");
+            for listed in handle.list_entries().unwrap() {
+                assert_eq!(handle.current_code(listed.id).unwrap().code.len(), listed.digits as usize, "{what}");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn an_import_is_gone_however_its_wipe_is_left_whichever_way_it_ends() {
+        // Every way a waiting import ends, broken off in its wipe at both
+        // points: a call that changes the vault (the six changes, the eight
+        // imports), a cancel, an answer (one that writes nothing, one whose
+        // save fails, one whose save goes through), and a lock. Each time:
+        // the import is gone and nothing can be resolved from it; the file
+        // is byte for byte what it was (but after an answer that was
+        // saved, where it holds what memory holds); and a lock still wipes.
+        let backup = a_backup();
+        let names: Vec<&str> = {
+            let vault = LockTestVault::new("import-wipe-names");
+            one_call_of_every_method(&vault, &backup).iter().map(|(name, _)| *name).collect()
+        };
+        // The vault's TOTP account with eight digits: one question.
+        let one_question = asking_about(&sample_draft(), "&digits=8");
+        let mut endings = 0;
+
+        for point in EVERY_IMPORT_WIPE_POINT {
+            // 1. A call that changes the vault ends the import before it
+            //    does anything else — so, broken off there, it does nothing
+            //    else: the vault in memory is untouched, where it was.
+            for (index, name) in names.iter().enumerate() {
+                if only_reads(name) || matches!(*name, "resolve_import" | "cancel_import") {
+                    continue;
+                }
+                let what = format!("{name}, broken off in the import's wipe at {point:?}");
+                let vault = LockTestVault::new("import-wipe-change");
+                let (_, call) = one_call_of_every_method(&vault, &backup).swap_remove(index);
+                let (import_id, _) = waiting_import_of(&vault.handle, &one_question);
+                let before = vault_in_memory(&vault.handle);
+                let where_before = where_the_handles_secrets_are(&vault.handle);
+
+                let seeds = import_wipe_broken_off_at(point, || call(&vault.handle));
+                // The import's one seed — and the call's own secret, where
+                // it was passed one (a draft's secret; an import's text,
+                // link or passphrase). Nothing of the vault.
+                let its_own = usize::from(*name == "add_entry" || name.starts_with("import_"));
+                assert_eq!(seeds, 1 + its_own, "{what}");
+                assert_eq!(vault_in_memory(&vault.handle), before, "{what}");
+                let where_now = where_the_handles_secrets_are(&vault.handle);
+                assert_eq!((where_now.state, where_now.key, &where_now.seeds), (where_before.state, where_before.key, &where_before.seeds), "{what}");
+                assert_the_import_is_gone(&what, &vault, import_id);
+                vault.assert_file_untouched(&what);
+                assert_a_lock_still_wipes(&what, &vault);
+                endings += 1;
+            }
+
+            // 2. A cancel.
+            let what = format!("cancel_import, broken off in the import's wipe at {point:?}");
+            let vault = LockTestVault::new("import-wipe-cancel");
+            let (import_id, _) = waiting_import_of(&vault.handle, &one_question);
+            let before = vault_in_memory(&vault.handle);
+            assert_eq!(import_wipe_broken_off_at(point, || vault.handle.cancel_import(import_id)), 1, "{what}");
+            assert_eq!(vault_in_memory(&vault.handle), before, "{what}");
+            assert_the_import_is_gone(&what, &vault, import_id);
+            vault.assert_file_untouched(&what);
+            assert_a_lock_still_wipes(&what, &vault);
+            endings += 1;
+
+            // 3. An answer. The import is used up after its work, whatever
+            //    became of that work.
+            //
+            //    a. "Keep the phone's", and nothing else in the list: the
+            //       merged vault is the vault, and nothing is written. Let
+            //       go of: the merged vault (two seeds) and the import's.
+            let what = format!("resolve_import writing nothing, broken off in the import's wipe at {point:?}");
+            let vault = LockTestVault::new("import-wipe-resolve-nothing");
+            let (import_id, _) = waiting_import_of(&vault.handle, &one_question);
+            let before = vault_in_memory(&vault.handle);
+            let seeds =
+                import_wipe_broken_off_at(point, || vault.handle.resolve_import(import_id, vec![FfiConflictChoice::KeepPhone]));
+            assert_eq!(seeds, 2 + 1, "{what}");
+            assert_eq!(vault_in_memory(&vault.handle), before, "{what}");
+            assert_the_import_is_gone(&what, &vault, import_id);
+            vault.assert_file_untouched(&what);
+            assert_a_lock_still_wipes(&what, &vault);
+            endings += 1;
+
+            //    b. "Use the file's", with a save that fails: let go of, the
+            //       merged vault, the copy of each entry the seal made and
+            //       the read-back (two seeds each), and the import's.
+            let what = format!("resolve_import whose save fails, broken off in the import's wipe at {point:?}");
+            let vault = LockTestVault::new("import-wipe-resolve-fails");
+            let (import_id, _) = waiting_import_of(&vault.handle, &one_question);
+            let before = vault_in_memory(&vault.handle);
+            let blocked = BlockedWrites::on(&vault.path);
+            let seeds =
+                import_wipe_broken_off_at(point, || vault.handle.resolve_import(import_id, vec![FfiConflictChoice::UseFile]));
+            drop(blocked);
+            assert_eq!(seeds, 2 + 2 + 2 + 1, "{what}");
+            assert_eq!(vault_in_memory(&vault.handle), before, "{what}");
+            assert_the_import_is_gone(&what, &vault, import_id);
+            vault.assert_file_untouched(&what);
+            assert_a_lock_still_wipes(&what, &vault);
+            endings += 1;
+
+            //    c. "Use the file's", saved: the import was carried out, and
+            //       only the call's result was lost. The file and memory
+            //       both hold it; and it cannot be carried out twice. Let go
+            //       of: the vault as it was, the seal's copies and the
+            //       read-back, and the import's seed.
+            let what = format!("resolve_import that was saved, broken off in the import's wipe at {point:?}");
+            let vault = LockTestVault::new("import-wipe-resolve-saved");
+            let (import_id, _) = waiting_import_of(&vault.handle, &one_question);
+            let seeds =
+                import_wipe_broken_off_at(point, || vault.handle.resolve_import(import_id, vec![FfiConflictChoice::UseFile]));
+            assert_eq!(seeds, 2 + 2 + 2 + 1, "{what}");
+            assert_eq!(vault_in_the_file(&vault.path, &LOCK_TEST_KEY), vault_in_memory(&vault.handle), "{what}");
+            let digits = vault.handle.list_entries().unwrap().into_iter().find(|e| e.id == vault.totp.id).map(|e| e.digits);
+            assert_eq!(digits, Some(8), "{what}");
+            let file_after = std::fs::read(&vault.path).unwrap();
+            assert_the_import_is_gone(&what, &vault, import_id);
+            assert_eq!(std::fs::read(&vault.path).unwrap(), file_after, "{what}: nothing was written again");
+            assert_eq!(file_names_in(&vault.dir), vec![VAULT_FILE_NAME.to_string()], "{what}");
+            assert_a_lock_still_wipes(&what, &vault);
+            endings += 1;
+
+            // 4. A lock — whose own guard has emptied the handle however
+            //    its wipe is left since commit 3459713: locked all the
+            //    same, with the vault's two seeds and the import's let go
+            //    of as the state was dropped.
+            let what = format!("lock, broken off in the import's wipe at {point:?}");
+            let vault = LockTestVault::new("import-wipe-lock");
+            waiting_import_of(&vault.handle, &one_question);
+            assert_eq!(import_wipe_broken_off_at(point, || vault.handle.lock()), 2 + 1, "{what}");
+            assert!(vault.handle.inner.is_poisoned(), "{what}");
+            vault.assert_locked_and_wiped(&what);
+            for (name, call) in one_call_of_every_method(&vault, &backup) {
+                assert_eq!(call(&vault.handle), Err(FfiVaultError::Locked), "{what}: {name}");
+            }
+            vault.assert_file_untouched(&what);
+            endings += 1;
+        }
+        // Fourteen calls that change the vault, a cancel, three answers and
+        // a lock — at each of the two points.
+        assert_eq!(endings, 2 * (14 + 1 + 3 + 1));
+    }
+
+    // ---- What a change lets go of (2026-12-13) -------------------------------
+    //
+    // Every change is made to a copy of the whole vault; once the copy has
+    // been saved and has taken the vault's place, the vault as it was is
+    // dropped — every seed in it overwritten as it goes. Nothing else looks
+    // at that drop. The tests above see the vault in memory and the file;
+    // `tests/freed_blocks.rs` sees each block as it is freed, and a vault
+    // that is never let go of frees no block. With `Committed::save`'s
+    // `drop(as_it_was)` made a `std::mem::forget`, every change left the
+    // whole previous vault — every seed — readable in the heap for the life
+    // of the process, out of `lock`'s reach, and every test passed. This
+    // counts the seeds each kind of change lets go of (`crypto::drops`,
+    // test builds only).
+
+    #[test]
+    fn every_change_lets_go_of_the_vault_it_replaced_or_else_of_its_copy() {
+        // A save lets go of two vaults' worth of seeds of its own, whatever
+        // becomes of it once it has sealed: the copy of each entry the seal
+        // serializes the payload from, and the vault read back from the
+        // sealed bytes. Besides those, a change lets go of exactly one
+        // whole vault: the vault as it was, if the change was saved; the
+        // copy the change was made to, if it was not.
+        let backup = a_backup();
+        const BEFORE: usize = 2; // a `LockTestVault`'s two accounts
+        // Each change, the number of accounts after it, and the seeds it
+        // lets go of itself besides any vault: `add_entry` and
+        // `generate_hotp_code` the seed's Base32 text, normalized on the way
+        // to the bytes a code is made from (to check the draft; to make the
+        // code); `delete_entry` the entry it removes from the copy.
+        let changes = [
+            ("add_entry", 3, 1),
+            ("update_entry", 2, 0),
+            ("set_favorite", 2, 0),
+            ("reorder", 2, 0),
+            ("generate_hotp_code", 2, 1),
+            ("delete_entry", 1, 1),
+        ];
+        let call_named = |vault: &LockTestVault, name: &str| {
+            one_call_of_every_method(vault, &backup).into_iter().find(|(named, _)| *named == name).unwrap().1
+        };
+
+        for (name, after, its_own) in changes {
+            let the_save = 2 * after;
+
+            // Saved: the vault as it was. Not the copy — that is the vault
+            // now, every seed whole.
+            let vault = LockTestVault::new("seeds-let-go-of-saved");
+            let call = call_named(&vault, name);
+            let (result, seeds) = seeds_let_go_of_by(|| call(&vault.handle));
+            assert_eq!(result, Ok(()), "{name}");
+            assert_eq!(seeds, BEFORE + the_save + its_own, "{name}, saved: the vault as it was ({BEFORE})");
+            assert_eq!(vault_in_memory(&vault.handle), vault_in_the_file(&vault.path, &LOCK_TEST_KEY), "{name}");
+            assert!(vault_in_memory(&vault.handle).entries.iter().all(|e| !e.secret.expose().is_empty()), "{name}");
+
+            // The save fails: the copy. The vault as it was is kept, where
+            // it was.
+            let vault = LockTestVault::new("seeds-let-go-of-failed");
+            let call = call_named(&vault, name);
+            let where_before = where_the_handles_secrets_are(&vault.handle);
+            let blocked = BlockedWrites::on(&vault.path);
+            let (result, seeds) = seeds_let_go_of_by(|| call(&vault.handle));
+            drop(blocked);
+            assert!(matches!(result, Err(FfiVaultError::Io(_))), "{name}: {result:?}");
+            assert_eq!(seeds, after + the_save + its_own, "{name}, failed: the copy ({after})");
+            assert_eq!(where_the_handles_secrets_are(&vault.handle), where_before, "{name}");
+            vault.assert_file_untouched(name);
+
+            // Broken off: the copy — and what the save let go of, once it
+            // had sealed. The vault as it was is kept, where it was.
+            for (point, sealed) in [(SavePoint::Sealing, 0), (SavePoint::ReadBack, 1), (SavePoint::Renaming, 1), (SavePoint::Renamed, 1)] {
+                let vault = LockTestVault::new("seeds-let-go-of-broken-off");
+                let call = call_named(&vault, name);
+                let where_before = where_the_handles_secrets_are(&vault.handle);
+                let (_, seeds) = seeds_let_go_of_by(|| broken_off_at(point, || call(&vault.handle)));
+                assert_eq!(seeds, after + sealed * the_save + its_own, "{name}, broken off at {point:?}: the copy ({after})");
+                assert_eq!(where_the_handles_secrets_are(&vault.handle), where_before, "{name}, broken off at {point:?}");
+            }
+        }
+    }
+
+    // ---- What an import lets go of (2026-12-13) ------------------------------
+    //
+    // An import holds the file's seeds twice over before it is done: the
+    // text it was handed, and the entries read from it. Both are to be let
+    // go of — overwritten as they go — before the call returns, however it
+    // ends, unless the import is left waiting for the user's choices (and
+    // then when that ends: above). A review made the entries a
+    // `std::mem::forget` in the two places they are let go of there — an
+    // import that asks nothing, and one that finds the handle locked once
+    // it has read its file — and every test passed: nothing that looks at
+    // the vault, the file or each freed block sees a block never freed.
+    // These count the secret texts each way of ending lets go of
+    // (`crypto::drops`).
+
+    /// The secret texts reading `text` as a plain `otpauth://` list lets go
+    /// of: what the parser makes on the way to each entry, and each entry's
+    /// seed — the batch is dropped here — so what an import of `text`
+    /// lets go of for its file, if it lets go of everything it read.
+    fn reading_lets_go_of(text: &str) -> usize {
+        let (_, texts) = seeds_let_go_of_by(|| drop(import::parse_plain_otpauth_list(text, 0)));
+        texts
+    }
+
+    /// A plain list of `drafts`, one link a line.
+    fn list_of(drafts: &[FfiEntryDraft]) -> String {
+        drafts.iter().map(|draft| asking_about(draft, "")).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn every_import_lets_go_of_the_files_seeds_however_it_ends() {
+        const V: usize = 2; // a `LockTestVault`'s two accounts
+        const ITS_OWN_TEXT: usize = 1; // the core's copy of the list it is handed
+
+        // Two accounts the vault has not got: nothing to ask.
+        let new_accounts = list_of(&[another_draft(), draft_for("carol@example.com", "MZXW6YTBOI")]);
+        const N: usize = 2;
+        let reading = reading_lets_go_of(&new_accounts);
+        assert!(reading >= N, "each entry's seed, at least");
+        let the_save = |after: usize| 2 * after; // the seal's copy of each entry, and the read-back
+
+        // Carried out and saved: the file's entries, once merged (the vault
+        // has its own copies), and the vault as it was.
+        let vault = LockTestVault::new("import-lets-go-saved");
+        let (result, texts) = seeds_let_go_of_by(|| vault.handle.import_plain_otpauth_list(new_accounts.clone()));
+        assert!(matches!(result.unwrap().outcome, FfiImportOutcome::Imported { .. }));
+        assert_eq!(texts, ITS_OWN_TEXT + reading + V + the_save(V + N), "saved");
+        assert_eq!(vault.handle.list_entries().unwrap().len(), V + N);
+
+        // Carried out, and its save fails: the file's entries, and the copy
+        // they were merged into. The vault is kept, where it was.
+        let vault = LockTestVault::new("import-lets-go-failed");
+        let where_before = where_the_handles_secrets_are(&vault.handle);
+        let blocked = BlockedWrites::on(&vault.path);
+        let (result, texts) = seeds_let_go_of_by(|| vault.handle.import_plain_otpauth_list(new_accounts.clone()));
+        drop(blocked);
+        assert!(matches!(result, Err(FfiVaultError::Io(_))), "{result:?}");
+        assert_eq!(texts, ITS_OWN_TEXT + reading + (V + N) + the_save(V + N), "the save failed");
+        assert_eq!(where_the_handles_secrets_are(&vault.handle), where_before);
+        vault.assert_file_untouched("the save failed");
+
+        // Carried out, with nothing to write — the file's one account is the
+        // vault's already: the file's entry, and the merged vault, which was
+        // the vault entry for entry.
+        let vault = LockTestVault::new("import-lets-go-nothing-to-write");
+        let the_vaults_own = list_of(&[sample_draft()]);
+        let reading_them = reading_lets_go_of(&the_vaults_own);
+        let (result, texts) = seeds_let_go_of_by(|| vault.handle.import_plain_otpauth_list(the_vaults_own.clone()));
+        assert!(matches!(result.unwrap().outcome, FfiImportOutcome::Imported { .. }));
+        assert_eq!(texts, ITS_OWN_TEXT + reading_them + V, "nothing to write");
+        vault.assert_file_untouched("nothing to write");
+
+        // The handle is locked once the list has been read: the file's
+        // entries, and nothing else. (The lock is taken on another thread,
+        // whose drops — the vault's — are that thread's.)
+        let vault = LockTestVault::new("import-lets-go-locked");
+        let handle = Arc::clone(&vault.handle);
+        let ((result, texts), reached) = run_with_checkpoints(
+            move |point| {
+                if point == Checkpoint::ImportRead {
+                    let handle = Arc::clone(&handle);
+                    std::thread::spawn(move || handle.lock()).join().unwrap();
+                }
+            },
+            || seeds_let_go_of_by(|| vault.handle.import_plain_otpauth_list(new_accounts.clone())),
+        );
+        assert_eq!(result.unwrap_err(), FfiVaultError::Locked);
+        assert_eq!(reached, [Checkpoint::ImportRead]);
+        assert_eq!(texts, ITS_OWN_TEXT + reading, "locked once it had read its file");
+        vault.assert_locked_and_wiped("locked once it had read its file");
+        vault.assert_file_untouched("locked once it had read its file");
+
+        // The list cannot be imported — one account more than an import may
+        // hold, found once every one before it has been read: every one of
+        // those, and the last one as far as it was read.
+        let vault = LockTestVault::new("import-lets-go-refused");
+        let one_line = list_of(&[another_draft()]);
+        let per_line = reading_lets_go_of(&one_line);
+        let too_many = vec![one_line; import::MAX_IMPORT_ENTRIES + 1].join("\n");
+        let reading_too_many = reading_lets_go_of(&too_many);
+        // (The last line is read like the others, and then has no entry
+        // made of it — so no seed of its own in the wiping type.)
+        assert_eq!(reading_too_many, (import::MAX_IMPORT_ENTRIES + 1) * per_line - 1);
+        let (result, texts) = seeds_let_go_of_by(|| vault.handle.import_plain_otpauth_list(too_many.clone()));
+        assert!(matches!(result, Err(FfiVaultError::Malformed(_))), "{result:?}");
+        assert_eq!(texts, ITS_OWN_TEXT + reading_too_many, "refused");
+        vault.assert_file_untouched("refused");
+
+        // It asks, and the answer is "keep both": the file's entries, the
+        // vault as it was, and what the save let go of — in the answer,
+        // not in the import.
+        let vault = LockTestVault::new("import-lets-go-resolved");
+        let asking = list_of(&[sample_draft(), another_draft()]).replacen("&issuer=Example", "&issuer=Example&digits=8", 1);
+        let (outcome, texts) = seeds_let_go_of_by(|| vault.handle.import_plain_otpauth_list(asking.clone()));
+        let (import_id, conflicts, _) = waiting(outcome.unwrap().outcome);
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(texts, ITS_OWN_TEXT + reading_lets_go_of(&asking) - N, "waiting: the file's entries are held, and nothing else");
+        let (result, texts) =
+            seeds_let_go_of_by(|| vault.handle.resolve_import(import_id, vec![FfiConflictChoice::KeepBoth]));
+        assert_eq!(result.unwrap().added, 2);
+        assert_eq!(texts, N + V + the_save(V + N), "resolved");
+        assert!(!has_a_waiting_import(&vault.handle));
+    }
+
+    // ---- An answer broken off as it is read (2026-12-13) ---------------------
+    //
+    // `resolve_import` uses the import up from the moment it has found the
+    // import and the number of answers right. Until a later review the same
+    // day the answers were then read — converted, one by one — before the
+    // using-up began, so a panic there would have left the import waiting.
+
+    thread_local! {
+        /// Whether the next answer `resolve_import` reads on this thread is
+        /// to break the call off — once.
+        static BREAK_OFF_READING_AN_ANSWER: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(super) fn an_answer_read() {
+        if BREAK_OFF_READING_AN_ANSWER.with(|at| at.replace(false)) {
+            std::panic::resume_unwind(Box::new(BROKEN_OFF));
+        }
+    }
+
+    #[test]
+    fn an_answer_broken_off_as_it_is_read_uses_the_import_up_and_a_wrong_one_is_not_read() {
+        let vault = LockTestVault::new("answer-broken-off");
+        let asking = list_of(&[sample_draft(), another_draft()]).replacen("&issuer=Example", "&issuer=Example&digits=8", 1);
+        let (import_id, conflicts) = waiting_import_of(&vault.handle, &asking);
+        assert_eq!(conflicts.len(), 1);
+
+        // Answers to another import, or not one for each question: not read
+        // at all, and the import goes on waiting.
+        BREAK_OFF_READING_AN_ANSWER.with(|at| at.set(true));
+        assert_eq!(
+            vault.handle.resolve_import(import_id + 1, vec![FfiConflictChoice::KeepBoth]),
+            Err(FfiVaultError::NoImportWaiting)
+        );
+        assert!(matches!(
+            vault.handle.resolve_import(import_id, vec![FfiConflictChoice::KeepBoth, FfiConflictChoice::KeepBoth]),
+            Err(FfiVaultError::WrongNumberOfChoices { .. })
+        ));
+        assert!(BREAK_OFF_READING_AN_ANSWER.with(|at| at.replace(false)), "no answer was read");
+        assert!(has_a_waiting_import(&vault.handle));
+
+        // The right import and the right number: broken off as the answer is
+        // read, the import is used up all the same — its two seeds let go of
+        // — and nothing else has changed.
+        let where_before = where_the_handles_secrets_are(&vault.handle);
+        BREAK_OFF_READING_AN_ANSWER.with(|at| at.set(true));
+        let (outcome, texts) = seeds_let_go_of_by(|| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                vault.handle.resolve_import(import_id, vec![FfiConflictChoice::KeepBoth])
+            }))
+        });
+        let payload = outcome.expect_err("the call was to be broken off as the answer was read");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&BROKEN_OFF));
+        assert!(!BREAK_OFF_READING_AN_ANSWER.with(Cell::get));
+        assert_eq!(texts, 2, "the import's two seeds");
+        assert_the_import_is_gone("an answer broken off as it was read", &vault, import_id);
+        let where_after = where_the_handles_secrets_are(&vault.handle);
+        assert_eq!((where_after.key, &where_after.seeds), (where_before.key, &where_before.seeds));
+        vault.assert_file_untouched("an answer broken off as it was read");
+        assert_a_lock_still_wipes("an answer broken off as it was read", &vault);
     }
 }

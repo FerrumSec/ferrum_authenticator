@@ -49,6 +49,17 @@ percent-encoding = "2"
 # workspace (`vault` and `import` use it) — nothing new is downloaded, and
 # nothing is linked into a shipped build.
 base64 = "0.23"
+# For tests: the same `crypto` as above, with its drop counter switched on
+# (`crypto::drops`) — how the tests see that a call lets go of what it
+# should. Not only the tests get it: a build that also builds this crate's
+# tests (`cargo test`, `cargo build --all-targets`) builds this crate's
+# library with it too, and writes that library where a plain `cargo build`
+# writes it. A build that builds no tests — `cargo build -p ferrum-ffi`
+# (with or without `--release` and `--target`), `cargo ndk … build -p
+# ferrum-ffi --release`, `core/generate-bindings.sh` — never has it, and the
+# apps' libraries are built only with those (`core/README.md`, which has the
+# check). Nothing new is downloaded.
+crypto = { path = "../crypto", features = ["test-drop-counter"] }
 
 [[bin]]
 name = "uniffi-bindgen"

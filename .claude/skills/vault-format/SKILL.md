@@ -248,8 +248,13 @@ Then, for each entry considered, in the file's order:
 Through the `ffi` crate: every `import_*` returns `Imported { report }` or `NeedsChoices {
 import_id, conflicts, rest }` having changed nothing; `resolve_import(import_id, choices)` /
 `cancel_import(import_id)` end it. The import that waits holds the file's seeds inside the
-handle's state, where `lock()` wipes it; any call that changes the vault, and the start of another
-import, ends it — and `resolve_import` uses it up even if it panics. A conflict record holds no
+handle's state, where `lock()` wipes it; any call that changes the vault (before it checks its
+arguments, so a refused one too), and the start of another import, ends it — and `resolve_import`
+uses it up even if it panics. **Every ending lets go of the import however its wipe is left** (a
+guard, as in `lock`; since 2026-12-13): a wipe broken off by a panic used to leave the import
+waiting, half wiped, to be answered — and saved with an empty secret. Wipe in place first, let go
+second, and never make the letting go depend on the wipe returning. An `import_*` call that asks
+leaves the import waiting as its last step. A conflict record holds no
 seed, but its names (the *file's* entry's) and its note are the user's data: shown, never logged.
 An `import_id` means nothing in another run of the app (each run starts counting at a random
 point); a shell never keeps one. Entries left out by rules 6 and 7 below come back as rows (position, name,
