@@ -24,7 +24,7 @@ summary pointing to it. Where the two differ, `FORMAT.md` is right and this file
 | `period` | Seconds | TOTP only; default 30 |
 | `counter` | Integer | HOTP only; persisted, survives app kill |
 | `note`, `favorite`, `sort` | Text, flag, number | Organisation only. `note` at most 4,096 characters |
-| `created_at`, `updated_at` | Unix seconds | `updated_at` decides nothing between a vault and an imported file (since 2026-12-12); it only says which of several entries one *file* holds under one `id` is considered |
+| `created_at`, `updated_at` | Unix seconds | `updated_at` decides nothing between a vault and an imported file (since 2026-12-12); it only says which of several entries one *file* holds under one `id` **with one secret** is considered |
 | `ext` | Map | Unknown fields must survive a round trip unchanged |
 
 Those are the fields of a **live** entry. A **deleted** entry is not an entry with a flag: deleting
@@ -65,7 +65,11 @@ whole entry with `deleted_at` set) still opens, as its `id` and `deleted_at` onl
   under one `id` are one account only if they show the same codes (same type, secret, algorithm,
   digits, period, counter) — each compared with every earlier entry under that `id`; otherwise the
   later one is kept under a new `id` that nothing in the file has, live or deleted; a live entry
-  beats its own tombstone; two tombstones are one.
+  beats its own tombstone; two tombstones are one. (An **import** has its own reading of a
+  repeated `id` — merge rules, below — and draws the line at the *secret*, not at "the same
+  codes": two entries under one `id` with one secret and other digits are two accounts to the
+  device reader and one entry held twice to an import. `FORMAT.md` §3b sets the two side by
+  side; neither is to be changed to match the other without the owner.)
 - **Length limits** (owner's decisions of 2026-12-11, `FORMAT.md` §3a): `issuer` and `account` at
   most 255 characters, `note` at most 4,096, `secret` at most 1,024 — one rule for all four, where
   a character is one **Unicode scalar value of the string as stored** (no normalising, no
@@ -127,12 +131,16 @@ An import adds and restores; it **never deletes or hides** a live entry (owner, 
 Where the file holds something the vault already has and the two differ, **it asks which to
 keep** (owner, 2026-12-12: of an account under another `id`, and — a second decision the same
 day — of an entry under the same `id`; `FORMAT.md` §10 has both entries). *Chosen while
-implementing those decisions, and the owner's to revise* (`FORMAT.md` §10): an import **changes
+implementing those decisions, and **accepted by the owner on 2026-12-13*** ("Accept as
+recorded" — read as covering the one principle and all 22 numbered choices of the two 2026-12-12
+entries but the one the twin-`id` decision replaces, though the question spoke of "about a dozen"
+and named three; `FORMAT.md` §10 states that reading so the owner can narrow it): an import **changes
 an entry of the vault only through an answer** — `updated_at` decides nothing between the vault
 and a file, nothing is ever replaced whole, and a copy that offers nothing brings nothing (no
 star, place, dates or unknown fields); it asks only when the file offers something the vault
 has not got, "Use the file's" changes exactly what was shown as different and nothing else, and
-everything about how an entry found by its `id` is handled. It is two pure
+everything about how an entry found by its `id` is handled. These are no longer open
+questions: don't reopen one without the owner. It is two pure
 functions: `vault::prepare_import(existing, incoming)` decides and changes nothing;
 `PreparedImport::apply(existing, choices, now)` carries it out. There is no one-call merge any
 more — don't add one that picks an answer.
@@ -148,7 +156,39 @@ one-way on purpose. Don't write a second comparison beside it, in the core or
 in a shell: skipping, asking, what a question shows and what an answer changes must stay the same
 list.
 
-A file is read as holding one entry of each `id` (the newest; the others are skipped). Then:
+**A file that holds an `id` more than once loses no secret by it** (owner, 2026-12-13, whose
+words call entries with different secrets different accounts; no file this app writes, and no
+importer, produces one — only a `.ferrumvault` file made by something else). What tells entries
+under one `id` apart is the `secret`, as stored:
+
+- **Same secret → one entry, held twice.** The newest `updated_at` is the one *considered* (the
+  earliest in the file if equal — and dates are compared as rule 6 leaves them, so two copies
+  both dated in the future tie); the others are skipped and counted as skipped. Nothing else is
+  compared — an older copy with other names or digits is still just skipped: by rule 2's own
+  definition (secret + issuer + account) that can be another *account* passed over with only a
+  count. Say "no secret is lost", not "no account".
+- **Another secret → another entry.** Every one is considered; none is dropped. One of them has
+  the `id`: where the `id` is live in the vault, the one with the vault entry's secret (rule 1);
+  otherwise the one with the secret of the **first entry of the file, in the file's order, with
+  that `id`** — also the one a tombstone's `id` is restored to (rule 3). The others go by rule 2
+  like any other entry and come in, if they do, **under a new `id`** — never under the shared
+  one, whatever is answered and whether or not the entry that has it comes in.
+- *Decided:* both come in, the second under a new `id`; same secret, the newer stands. *Chosen
+  while implementing it, the owner's to revise* (`FORMAT.md` §10, fourteen parts): "first in the
+  file" has the `id`; an entry without its `id` never comes in under it; only the secret is
+  compared; of equal dates the earliest in the file stands; with three or more secrets under one
+  `id`, every entry but the one that has it gets a new `id`.
+- **New `id`s are counted on, not random.** *Whether* an entry gets a new `id` never depends on
+  an answer; *which* one it gets can (*Keep both* on an entry found by its `id` takes one and
+  moves every later one on). Two phones importing one file with different answers can give one
+  account two `id`s, or one `id` to two accounts. Nothing today goes by an `id` across devices —
+  **anything that will (sync) must not assume an import gives the same `id` everywhere.**
+- Until 2026-12-13 only the newest entry under an `id` was considered at all, and a second
+  account under it was "skipped" with no row and no question. **Don't bring that back**, and
+  keep it linear: `merge_state::Copies` answers "which copy is considered" and "which entry has
+  the `id`" by one lookup each — a 5,000-entry file can give every entry one `id`.
+
+Then, for each entry considered, in the file's order:
 
 1. Its `id` is a live entry here. **Don't bring back "the newer wins".**
    - **Same secret → the same entry.** Skipped if the file's copy offers nothing (whatever the
@@ -159,8 +199,10 @@ A file is read as holding one entry of each `id` (the newest; the others are ski
    - **Another secret → another entry.** It goes by rule 2, and if it comes in, under a new
      `id`. It never replaces, edits or is asked about against the entry that has that `id`: no
      import takes a secret out of the vault.
-   - An entry whose `id` is live never comes in under it. A new `id` is one nothing uses (no
-     live entry, tombstone, or entry of the file that was handed to the merge — entries left
+   - An entry whose `id` is live never comes in under it (nor one whose `id` is another
+     entry's in the file — above). A new `id` is one nothing uses (no
+     live entry, tombstone, or entry of the file that was handed to the merge, however many of
+     them share an `id` — entries left
      out by rules 6 and 7 and the file's tombstones are not); `merge_state::NewIds` counts on from one
      place so that the cost stays linear — don't search afresh from each entry's own `id`.
 2. Not that entry, but the vault **already had** the same account — same `secret` + `issuer` +
@@ -190,12 +232,16 @@ A file is read as holding one entry of each `id` (the newest; the others are ski
    nothing to choose against an entry the vault has, it stays deleted; in conflict it is asked
    about. Its `updated_at` becomes the
    time of the import if that is later. A tombstone in the imported file does nothing — it is not
-   applied, not kept and not counted.
+   applied, not kept and not counted. **Removals are not carried either:** a note or an issuer
+   removed on the other phone is nothing its backup offers — not asked about, not taken; this
+   phone keeps its old text (owner, 2026-12-13: "Keep as built").
 4. Entries imported from a third-party app (not a `.ferrumvault` file) always get a new `id` —
    they're new to this merge graph, so rule 1 never applies to them.
 5. Report counts of added / updated / skipped back to the caller — every import flow (FR-IM-1
    through FR-IM-5) needs this for its result screen. A restored entry, and one kept beside the
-   vault's, counts as added; **updated counts only "Use the file's"**. Before the questions are
+   vault's, counts as added; **updated counts only "Use the file's"**; skipped includes an
+   older copy of an entry the file holds twice (same `id`, same secret — never another secret).
+   Before the questions are
    answered there is only a *forecast* for the entries not asked about — added and skipped, no
    "updated" — never show it as a result.
 
@@ -208,6 +254,34 @@ seed, but its names (the *file's* entry's) and its note are the user's data: sho
 An `import_id` means nothing in another run of the app (each run starts counting at a random
 point); a shell never keeps one. Entries left out by rules 6 and 7 below come back as rows (position, name,
 reason), not in the three counts.
+
+**No call changes the vault in memory where it is** (`ffi`, since 2026-12-13). The file is the
+only copy, and a call can end by a panic that the shell survives (owner: it says one fixed
+sentence and stays open, unlocked) — so memory must never hold more than the file. Every change —
+`add_entry`, `update_entry`, `set_favorite`, `reorder`, `delete_entry`, `generate_hotp_code`, an
+import — is made to a *copy* of the vault (`change_and_save`), which is sealed, read back and
+renamed over the file, and only then takes the vault's place (`committed::Committed::save`, the
+one place memory is replaced; the contents are private to that module). Broken off anywhere
+before the rename, memory and file are exactly as they were. Don't add an in-place change with an
+undo; don't put anything that can fail between the rename and the swap; and remember the cost —
+one more copy of every seed for the length of a save, in wiping types, under the mutex.
+
+Three more things about an import, as of 2026-12-13 — the first a change in the `ffi` crate
+(not a format rule, and not an owner's decision), the other two the owner's answers:
+
+- **An import that leaves the vault exactly as it was writes nothing** (`apply_and_save`): the
+  merged vault is compared with the vault — contents, not the three counts — and the file is
+  replaced only if they differ. It is still reported, and a waiting import is still ended and
+  wiped. Don't "simplify" this to a test of the counts, and don't count on an import to flush
+  what opening changed in memory (expired tombstones, a settled `id`): that waits for the next
+  real change.
+- **The backup reminder is the apps' to close, not the core's** (owner: "Apps remember the
+  import"). An account an import adds from a `.ferrumvault` file keeps the file's dates, so
+  `has_changed_since` does not see it; each app records "an import changed the vault at T"
+  beside "last export at T". Don't change `has_changed_since`, and don't re-date imported
+  entries to make the reminder speak.
+- **Every question starts on "This phone"** on both apps' screens — the owner's decision now
+  ("Keep 'This phone'"), not part of the format.
 
 Before the merge, the live entries of an imported **`.ferrumvault`** file are checked
 (`import::check_ferrumvault_entries`; `FORMAT.md` §6 rules 6 and 7, both of 2026-12-11). The
@@ -254,7 +328,10 @@ across imports.
 | `period` | `period` | `period` |
 
 CXF 1.0 has no HOTP credential type (per the spec section reviewed for the PRD) — HOTP entries are
-excluded from CXF exports and must be counted in the export report, not silently dropped.
+excluded from CXF exports and must be counted in the export report, not silently dropped. A CXF
+export names **`authenticator.ferrumsec.com`** as its exporter (`exporterRpId`; owner's decision
+of 2026-12-13 — until then `ferrum-authenticator.app`). The importer never reads that field, so
+older exports still import; a fixture (`cxf_ferrum_export_old_exporter_rp_id.json`) pins it.
 
 ## Supported import sources (v1)
 

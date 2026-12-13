@@ -32,7 +32,8 @@ use crate::entry::{FfiAlgorithm, FfiOtpType};
 
 /// What an import did (`FORMAT.md` §6 rule 5): the counts an import's
 /// result screen shows. It exists only for an import that has been carried
-/// out and saved — inside [`FfiImportOutcome::Imported`], or returned by
+/// out — and saved, if it changed anything in the vault — inside
+/// [`FfiImportOutcome::Imported`], or returned by
 /// `VaultHandle::resolve_import`.
 ///
 /// It counts the entries the import could use. The lines and records it
@@ -56,14 +57,16 @@ pub struct FfiMergeReport {
     /// nothing the phone's entry has not got; or the phone's kept by the
     /// user's choice.
     ///
-    /// The fourth is about the file alone: **an entry whose `id` the file
-    /// holds more than once, and which is not the newest of them.** A file
-    /// is read as holding one entry of each `id`; the others are counted
-    /// here, with no question and no row — also when they are *different
-    /// accounts* that a file from elsewhere has put under one `id`, in
-    /// which case an account of the file has been left out and this
-    /// number is all that says so. No file this app writes holds an `id`
-    /// twice, and no importer of another app's format produces one.
+    /// The fourth is about the file alone: **an older copy of an entry the
+    /// file holds more than once — under one `id`, with one secret.** The
+    /// newest of them is the one read; the others are counted here, with
+    /// no question and no row, whatever else differs between them. Entries
+    /// under one `id` with *different* secrets are different accounts and
+    /// are never counted here for that: every one of them is read, and of
+    /// those that come in at most one keeps the `id` — the others get a
+    /// new one (`FORMAT.md` §6; until 2026-12-13 only the newest entry
+    /// under an `id` was read at all). No file this app writes holds an
+    /// `id` twice, and no importer of another app's format produces one.
     pub skipped: u32,
 }
 
@@ -277,9 +280,10 @@ pub enum FfiConflictChoice {
     /// comes in **under a new `id`**: from then on they are two separate
     /// accounts, and the one that came in has nothing to do with the
     /// entry it shared an `id` with. Importing the same file again asks
-    /// nothing about it. (So does a file's entry whose `id` is that of
-    /// *another* entry of the phone, with another secret: it was asked
-    /// about by its account, and its own `id` is taken.)
+    /// nothing about it. (So does a file's entry whose `id` is not its own
+    /// to come in under — it is that of *another* entry of the phone, with
+    /// another secret, or the file itself holds that `id` for another
+    /// account before it: it was asked about by its account.)
     KeepBoth,
 }
 
@@ -298,8 +302,9 @@ impl From<FfiConflictChoice> for vault::ConflictChoice {
 /// nothing — not the vault in memory and not the file.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiImportOutcome {
-    /// The import has been merged into the vault and saved. `report` is
-    /// what it did.
+    /// The import has been carried out: merged into the vault, and saved
+    /// if that changed anything (an import that leaves the vault exactly
+    /// as it was writes nothing). `report` is what it did.
     Imported { report: FfiMergeReport },
     /// The file holds entries the vault already has — by their `id`, or
     /// as the same account under another — with something the vault's

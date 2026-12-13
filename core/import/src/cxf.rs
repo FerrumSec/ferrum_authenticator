@@ -244,6 +244,17 @@ pub struct CxfExport {
     pub skipped_hotp: usize,
 }
 
+/// What a CXF export this app writes gives as its header's `exporterRpId`
+/// — in CXF 1.0, the relying-party identifier of the exporting provider: a
+/// domain that provider answers for. The owner's decision of 2026-12-13.
+///
+/// Until then the export said `ferrum-authenticator.app`, a domain nobody
+/// had been asked about. Nothing reads the field here: [`parse_cxf`] takes
+/// a file whatever it names as its exporter, or if it names none — so an
+/// export made by an earlier build imports as it always did (a fixture
+/// holds one).
+const EXPORTER_RP_ID: &str = "authenticator.ferrumsec.com";
+
 /// Builds a plaintext (unencrypted) CXF 1.0 JSON export of `entries`
 /// (FR-EX-3) — a vault's live entries; a deleted account has no entry to
 /// pass here, only a `vault::Tombstone`. HOTP entries are excluded (counted
@@ -300,7 +311,7 @@ pub fn write_cxf(entries: &[vault::Entry], exporter_display_name: &str, timestam
 
     let header = serde_json::json!({
         "version": { "major": 1, "minor": 0 },
-        "exporterRpId": "ferrum-authenticator.app",
+        "exporterRpId": EXPORTER_RP_ID,
         "exporterDisplayName": exporter_display_name,
         "timestamp": timestamp,
         "accounts": [{
@@ -520,6 +531,69 @@ mod tests {
         assert!(!credentials.is_empty());
         // The header derives `Debug`; a credential in it prints as nothing.
         assert!(!format!("{header:?}").contains("secret"));
+    }
+
+    #[test]
+    fn the_export_names_the_exporter_the_owner_decided_on() {
+        // `exporterRpId` is a domain the exporting app answers for. Since
+        // 2026-12-13 it is this one, written out here and not read from
+        // the constant: changing it is a decision, not an edit.
+        for entries in [Vec::new(), vec![sample_entry(vault::EntryType::Totp, "alice@example.com")]] {
+            let export = write_cxf(&entries, "Ferrum Authenticator", 1_700_000_000);
+            let header: JsonValue = serde_json::from_str(export.json.expose()).unwrap();
+            assert_eq!(header["exporterRpId"], "authenticator.ferrumsec.com");
+            assert_eq!(header["exporterDisplayName"], "Ferrum Authenticator");
+            assert_eq!(header["version"], serde_json::json!({ "major": 1, "minor": 0 }));
+            // And nowhere the domain it named before.
+            assert!(!export.json.expose().contains("ferrum-authenticator.app"));
+        }
+    }
+
+    #[test]
+    fn an_export_written_before_the_exporter_was_renamed_still_imports() {
+        // The fixture is what `write_cxf` produced for three accounts on
+        // the commit before the change (64fc79f), byte for byte: it names
+        // `ferrum-authenticator.app` as its exporter. Somebody's CXF
+        // export from an earlier build is such a file, and it has to go
+        // on importing — the reader does not look at who wrote a file.
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/cxf_ferrum_export_old_exporter_rp_id.json");
+        let text = fs::read_to_string(path).unwrap();
+        let header: JsonValue = serde_json::from_str(&text).unwrap();
+        assert_eq!(header["exporterRpId"], "ferrum-authenticator.app", "the fixture is an old export");
+
+        let batch = parse_cxf(&text, 1_800_000_000).unwrap();
+        assert_eq!((batch.total, batch.skipped.len()), (3, 0));
+        let read: Vec<_> = batch
+            .entries
+            .iter()
+            .map(|e| (e.issuer.as_deref(), e.account.as_str(), e.secret.expose().as_str(), e.algorithm, e.digits, e.period))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (Some("Example"), "alice@example.com", "JBSWY3DPEHPK3PXP", vault::Algorithm::Sha1, 6, Some(30)),
+                (Some("Example Bank"), "bob@example.com", "KRSXG5CTMVRXEZLU", vault::Algorithm::Sha256, 8, Some(60)),
+                (None, "carol", "MZXW6YTBOI", vault::Algorithm::Sha512, 7, Some(30)),
+            ]
+        );
+
+        // The same accounts exported now are the same file but for that
+        // one field (and the two things every export draws afresh: its
+        // account id and its timestamp): nothing else about the writer
+        // changed.
+        let again = write_cxf(&batch.entries, "Ferrum Authenticator", 1_765_584_000);
+        let mut now: JsonValue = serde_json::from_str(again.json.expose()).unwrap();
+        let mut then = header;
+        assert_eq!(now["exporterRpId"], "authenticator.ferrumsec.com");
+        for file in [&mut now, &mut then] {
+            file["exporterRpId"] = JsonValue::Null;
+            file["accounts"][0]["id"] = JsonValue::Null;
+            // (An import gives every entry a new id, which is the item's.)
+            for item in file["accounts"][0]["items"].as_array_mut().unwrap() {
+                item["id"] = JsonValue::Null;
+            }
+        }
+        assert_eq!(now, then);
     }
 
     #[test]

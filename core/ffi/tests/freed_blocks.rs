@@ -18,7 +18,9 @@
 //! displaced by a change to the vault, displaced by another import, locked
 //! away, dropped with its handle — and through a backup that asks about
 //! one entry by its `id` and another by its account, and requires that
-//! count to stay at nought.
+//! count to stay at nought. On the way it makes every kind of change to
+//! the vault: each is made to a copy of the whole vault, one of which —
+//! the old or the new — is dropped by every call.
 //!
 //! This is the check the review of 2026-12-11 made by hand on the vault's
 //! own secrets ("no block was freed still holding a key or a seed across
@@ -307,6 +309,40 @@ fn no_block_is_freed_holding_a_seed_or_the_key_however_an_import_that_asks_is_en
     });
     assert_eq!(handle.resolve_import(import_id, use_the_files()), Err(FfiVaultError::NoImportWaiting));
     nothing_freed_holding_a_secret("deleting an account", || handle.delete_entry(erin.id).unwrap());
+
+    // ---- Every kind of change, each made to a copy of the vault ------------
+    //
+    // Since 2026-12-13 no call changes the vault where it is: a change is
+    // made to a copy of the whole vault — every seed in it — which is
+    // saved and then takes the vault's place, so that a call broken off
+    // half-way leaves the vault in memory as it was. One of the two is
+    // dropped by every such call: the vault as it was, once the save has
+    // gone through; or the changed copy, if it has not. An HOTP account
+    // is added, starred, moved, renamed, asked for a code and deleted; and
+    // a change whose save fails is refused.
+    let counting = FfiEntryDraft {
+        otp_type: FfiOtpType::Hotp,
+        period_secs: None,
+        counter: Some(0),
+        ..draft("erin", ADDED_WHILE_WAITING, 6)
+    };
+    nothing_freed_holding_a_secret("a favourite mark, a new order, an edit, an HOTP code and a delete", || {
+        let erin = handle.add_entry(counting).unwrap();
+        handle.set_favorite(erin.id.clone(), true).unwrap();
+        handle.reorder(vec![erin.id.clone()]).unwrap();
+        handle.update_entry(erin.id.clone(), erin.issuer.clone(), "erin@example.com".to_string(), None).unwrap();
+        assert_eq!(handle.generate_hotp_code(erin.id.clone()).unwrap().code.len(), 6);
+        handle.delete_entry(erin.id).unwrap();
+    });
+    let file_before = std::fs::read(&path).unwrap();
+    let in_the_way = PathBuf::from(format!("{}.tmp", path.to_string_lossy()));
+    std::fs::create_dir(&in_the_way).unwrap();
+    let again = draft("erin", ADDED_WHILE_WAITING, 6);
+    let failed = nothing_freed_holding_a_secret("a change whose save fails", || handle.add_entry(again));
+    assert!(matches!(failed, Err(FfiVaultError::Io(_))), "{failed:?}");
+    std::fs::remove_dir(&in_the_way).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), file_before, "a failed save changed the file");
+    assert_eq!(handle.list_entries().unwrap().len(), 1, "a failed save changed the vault in memory");
 
     // ---- Ended by another import: one that fails, and one that asks too -----
     let list = a_list_that_asks();

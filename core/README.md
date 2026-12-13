@@ -152,14 +152,32 @@ then of an entry under the same `id` as well (a fourth, the same day). **What "d
 the import asks only when the file's entry *offers something the vault's has not got* — what
 "use the file's" then changes, and how an entry found by its `id` is dealt with (another secret
 under a live `id` is another entry; what comes in beside an entry that has its `id` comes in
-under a new one) were chosen while those decisions were being implemented, and are the owner's
-to revise.
+under a new one) were chosen while those decisions were being implemented, and were accepted by
+the owner on 2026-12-13.
+
+**A file that holds one `id` more than once loses no secret by it** (the owner's decision of
+2026-12-13; no file this app writes, and no importer, produces one). Entries under one `id` with
+the *same secret* are one entry held twice: the newest is considered and the others are counted
+as skipped — also where an older copy has other names or settings, which is the one thing such a
+file can still hold that an import passes over with nothing but a count. Entries under one `id` with *different secrets* are different accounts, and every one
+of them is considered; one keeps the `id` — the vault's own, where the `id` is live there;
+otherwise the one with the secret of the file's first entry under that `id` — and the others go
+by their account like any other entry and come in, if they do, under new `id`s. (Chosen while
+implementing it, and the owner's to revise: which one keeps the `id`, that nothing but the
+secret is looked at, and that of copies dated alike the earliest in the file stands.) Until then
+only the newest entry under an `id` was considered at all.
+
+New `id`s are counted on from the first entry that needs one, not drawn at random. *Whether* an
+entry gets a new `id` never depends on an answer; *which* one it gets can (`KeepBoth` on an entry
+found by its `id` takes one, and moves every later one on). Two phones that import one file and
+answer differently can end up with one account under two `id`s. Nothing goes by an `id` across
+devices today; a sync that does will have to deal with it (`FORMAT.md` §10, 2026-12-13).
 
 Every `import_*` method of `VaultHandle` ends in one of two ways:
 
 | The result's `outcome` | What has happened | What the shell does |
 | --- | --- | --- |
-| `Imported { report }` | The import is merged, read back and saved. | Shows `report` (added / updated / skipped). |
+| `Imported { report }` | The import is merged and — if it changed anything in the vault — read back and saved. | Shows `report` (added / updated / skipped). |
 | `NeedsChoices { import_id, conflicts, rest }` | **Nothing.** The vault in memory and the file are as they were; the import waits in the handle. | Shows `conflicts` — one row each, with `on_phone`, `in_file`, `differs`, `file_note` — then calls `resolve_import(import_id, choices)` with one choice for each, or `cancel_import(import_id)`. |
 
 `rest` is a forecast for the entries that are not asked about, in a type of its own
@@ -181,13 +199,19 @@ Nothing in the core or in a shell may compare the two sides a second way.
 
 `resolve_import` does everything in one save, all or nothing, and uses the import up whether that
 save succeeds, fails, or is broken off by a panic (a guard ends the import when the work is left,
-however it is left). Of the three choices, `UseFile` **edits** the phone's entry: it takes what
+however it is left). **An import that leaves the vault exactly as it was writes nothing** (since
+2026-12-13) — a backup imported straight back, a question answered `KeepPhone` with nothing else
+in the file: the merged vault is compared with the vault, field for field, and the file is
+replaced only if they differ. It is reported, and ended, as any other. (So such an import no
+longer carries to the file what opening the vault changed in memory only — expired tombstones
+dropped, a repeated `id` settled; those wait for the next change, as they do when nothing is
+imported — and it cannot fail for the disk.) Of the three choices, `UseFile` **edits** the phone's entry: it takes what
 `differs` names and is otherwise itself — its `id`, its secret, favourite mark, place in the
 list, `created_at` and unknown fields stay, and so do its names and its note where the file has
 none and its counter where the file's is not ahead. (Chosen for a second entry of the file
 against the same phone entry, it adds that one instead, as `KeepBoth` does.) `KeepBoth` adds the
 file's entry whole — under a new `id` where its own is live on the phone, as it always is
-between two copies of one entry. No answer, and no import, takes a secret out of the vault: an
+between two copies of one entry, or is another entry's in the file. No answer, and no import, takes a secret out of the vault: an
 entry of the file with a live `id` and *another* secret is another entry, and never touches the
 one that has that `id`.
 
@@ -218,10 +242,44 @@ run**, and sends it back only with the answers to the conflicts it came with.
 
 A `.ferrumvault` import returns the entries it left out (`FORMAT.md` §6, rules 6 and 7) as rows —
 `skipped`, with `total` — like the third-party imports; they are not in the report's `skipped`,
-which counts entries the import read and did not bring in: ones the vault already has, and the
-older of two entries a file holds under one `id` (which, in a file from elsewhere, can be another
-account — it is then left out with no row and no question; no file this app writes has an `id`
-twice).
+which counts entries the import read and did not bring in: ones the vault already has, and an
+older copy of an entry a file holds twice — the same `id` and the same secret (never another
+secret: those are other accounts, and come in; no file this app writes has an `id` twice).
+
+## How a change reaches the vault, and what a call that is broken off leaves
+
+The vault file is the only copy, so **the vault in memory must never hold more than the file
+does** — an account that is listed, and shows codes, and is not in the file is gone at the next
+unlock. That has to survive a call ending by a panic: UniFFI catches a panic at the boundary, the
+shell says one fixed sentence and stays open with the vault unlocked, the handle's mutex is
+recovered, and the next call uses what is in memory.
+
+So no call changes the vault where it is. Every method that changes it (`add_entry`,
+`update_entry`, `set_favorite`, `reorder`, `delete_entry`, `generate_hotp_code`, and the two ends
+of an import) makes the change to a **copy** of the vault; the copy is sealed, read back and
+written to a temporary file that is renamed over the vault file; and only then does it take the
+vault's place in memory (`committed::Committed::save`, the one place that happens). A refusal, a
+save that fails, or a panic at any point up to the rename leaves the vault in memory exactly as
+it was before the call — it was never touched, so there is nothing to undo — and the file byte
+for byte as it was, with no temporary file beside it. The types hold this: the handle's contents
+are private to that module, which gives out a shared reference and has that one function to
+replace them. (Until 2026-12-13 the six changing methods changed the vault in place and undid it
+only if the save returned an error; a panic inside the save left the change in memory.)
+
+- **Cost.** One more copy of the whole vault — every seed — per change, for as long as the save
+  takes. A save already held two for part of that time (the serialized payload, and the vault as
+  read back); reordering held a third as its undo. All are in the wiping types, exist only while
+  the handle's mutex is held (a `lock()` never finds one), and are overwritten as they are
+  dropped, by a return or by an unwind.
+- **What remains.** The other direction: a call broken off *after* the rename and *before* the
+  swap in memory would leave the file ahead — the change in the file, not in memory, the shell
+  told it failed. Nothing is done in between that can fail or unwind (the rename returns, the
+  lock that serializes file replacements is let go, the temporary file's name is freed); the old
+  vault is dropped, the sealed bytes freed and the directory flushed only after the swap. A test makes a break there, which only a test build can, and
+  pins what it would mean: memory as before the call, the file complete with the change, and the
+  next save in that session writing what memory holds.
+- **Not undone by a broken-off call:** an import that was waiting is ended by any call that
+  changes the vault, before that call does anything (`unlocked_to_change`), and stays ended.
 
 ## Secrets in memory: what is wiped, when, and what cannot be
 
@@ -235,6 +293,15 @@ for it and its result stands) or ends in `Locked` with nothing written or return
 deriving a key or parsing an import). Dropping the last reference to a handle wipes the same
 things, but only `lock` works while a call is still in flight. The details are in
 `ffi/src/vault_handle.rs`'s module documentation.
+
+**However `lock` is left, the handle is empty** (since 2026-12-13). The wipe comes first and the
+emptying second; had the wipe been broken off by a panic in between, the handle used to be left
+holding a vault whose key was zero, and — the mutex being recovered from its poisoning — the next
+call found it: the first save replaced the vault file with one sealed under the all-zero key,
+which the real key cannot open. (No panic is known in a wipe; found by review.) A guard now
+empties the handle when `lock` is left, by its end or by an unwind. On the unwind, what the wipe
+had not reached is overwritten as the state is dropped, and every later call answers `Locked`.
+The wipe itself is still made where the vault is, before anything is moved.
 
 Everything below is held in a type that overwrites itself when dropped — `crypto::VaultKey`,
 `crypto::DerivedKey`, `crypto::Secret` (`SecretString`, `SecretBytes`), `vault::SecretJson` — so
@@ -256,7 +323,7 @@ array, integer or struct field that can be moved.
 | What | Wiped when |
 | --- | --- |
 | The vault key a handle holds | `lock()`; the handle is dropped |
-| Every entry's seed in an open vault | `lock()`; the handle is dropped; the entry is deleted (once the save has succeeded); any copy made for a save, a merge or a roll-back, when that copy is dropped. (No import replaces an entry or its seed.) |
+| Every entry's seed in an open vault | `lock()`; the handle is dropped; the entry is deleted (once the save has succeeded); any copy made for a save or a merge, when that copy is dropped. **Every change is made to a copy of the whole vault** (below): the vault as it was is dropped once the changed one has been saved and has taken its place, and the changed one is dropped if its save fails or is broken off. (No import replaces an entry or its seed.) |
 | The key bytes passed to `VaultHandle::new` (the core's copy) | before `new` returns |
 | A passphrase (the core's copy) and its NFC-normalized form | before `export_to_passphrase` / `import_ferrumvault` / `passphrase_strength` returns |
 | The key derived from a passphrase, and the Argon2id working memory (64 MiB) it was derived in | before the derivation returns, on success and on error |
@@ -345,9 +412,11 @@ One test looks from the other side: `ffi/tests/freed_blocks.rs` runs on an alloc
 import that asks through every way it can end — resolved with each of the three choices, resolved
 with a save that fails, answered wrongly and left waiting, cancelled, displaced by a change or by
 another import, locked, dropped — and through a backup that asks about one entry by its `id` and
-another by its account, requiring that no block is freed still holding one. (A panic cannot be
-made from outside the crate; that an import is wiped in place when its answer panics is seen by
-a test inside it.) That catches a copy nobody meant to make (an outgrown buffer, a clone
+another by its account, and through every kind of change to the vault (each made to a copy of
+the whole vault, one of the two dropped by every call) and one whose save fails, requiring that
+no block is freed still holding one. (A panic cannot be
+made from outside the crate; that an import is wiped in place when its answer panics, and that a
+change broken off leaves the vault's seeds where they were, are seen by tests inside it.) That catches a copy nobody meant to make (an outgrown buffer, a clone
 dropped as it was), which a test of the intended wipe cannot. It sees the heap only, a seed only
 when it is whole, and only what the core itself frees. No test reads memory after it has been
 freed, so none shows what the allocator hands out afterwards, and none can show that a copy never

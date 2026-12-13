@@ -27,7 +27,7 @@
 //!
 //! The vault file is the only copy of the user's seeds (there are no OS
 //! backups, by design), so a write must never be able to destroy it. Every
-//! mutation goes through [`seal_and_write`], which:
+//! mutation goes through [`committed::Committed::save`], which:
 //!
 //! 1. seals the new vault contents in memory;
 //! 2. **reads the sealed bytes back** with the same key
@@ -45,8 +45,56 @@
 //!    cannot be reached without the flush having succeeded: see
 //!    [`durable`].)
 //!
-//! If any step fails, nothing on disk has changed and the caller rolls its
-//! in-memory state back, so memory is never ahead of the file.
+//! If any step fails, nothing on disk has changed — and nothing in memory
+//! has either, because no call changes the vault where it is.
+//!
+//! # How a change reaches memory
+//!
+//! **The vault in memory is never ahead of the file.** The file is the only
+//! copy, so an account that is listed here, and shows codes, and is not in
+//! the file is gone at the next unlock: the screen must never show more
+//! than the file holds. That has to hold however a call that changes the
+//! vault ends — and a call can end by a panic. A panic in an exported call
+//! does not end the app: UniFFI catches it at the boundary, the shell says
+//! one fixed sentence, the handle's mutex is recovered from its poisoning
+//! ([`VaultHandle::guard`]), and the next call uses whatever is in memory.
+//!
+//! Until 2026-12-13 each method that changes the vault changed it where it
+//! was, saved, and put the change back if the save returned an error. A
+//! panic inside the save skipped the putting back: the app then listed an
+//! account, and made codes from it, that was not in the file.
+//!
+//! Now a change is never made to the vault itself. It is made to a copy
+//! ([`change_and_save`]); the copy is sealed, read back and written as
+//! above; and only when the file has been replaced does the copy take the
+//! vault's place ([`committed::Committed::save`]) — the way an import has
+//! always been carried out. However the call is left before that — a
+//! refusal, a failed save, a panic at any point — the vault in memory was
+//! never touched, and there is nothing to undo. The types hold this: the
+//! vault's contents are private to [`committed`], which hands out a shared
+//! reference to them and has that one function to replace them.
+//!
+//! What it costs: one more copy of the vault — every entry, and so every
+//! seed — for as long as a save takes, on every change. (A save has always
+//! held two such copies for part of that time: the payload as it is
+//! serialized, and the vault as it is read back. Reordering held a third,
+//! as its undo; editing one entry held a copy of that entry.) All of them
+//! are in the types that overwrite themselves when dropped, are made and
+//! dropped with the handle's mutex held — so a `lock` never finds one —
+//! and are dropped by a panic's unwinding like any local.
+//!
+//! What remains: the other direction. Between the rename that replaces the
+//! file and the statement that replaces the vault in memory, a call broken
+//! off would leave the *file* ahead: the change would be in the file, not
+//! in memory, and the shell would have been told the call failed. (For a
+//! delete that is an account still listed here which the file no longer
+//! holds — gone at the next unlock, as was asked, or written back by the
+//! next save of this session.) Nothing
+//! is done between those two but returning from the rename, letting go of
+//! the lock that serializes file replacements and freeing the temporary
+//! file's name — none of which can fail or unwind; the old vault is
+//! dropped, the sealed bytes freed and the directory flushed only
+//! afterwards.
 //!
 //! # Locking
 //!
@@ -79,6 +127,21 @@
 //! shell that never calls `lock` (the types still wipe themselves when
 //! dropped); but only `lock` works while another thread is still inside a
 //! call.
+//!
+//! **However `lock` is left, the handle is empty.** The wipe comes first
+//! and the emptying second, so between the two the handle holds a vault
+//! whose key is zero and whose seeds are empty. Nobody else can see it
+//! then — the mutex is held — but if the wipe were broken off by a panic,
+//! `lock` used to be left there, with that vault still in the handle; the
+//! mutex is recovered from its poisoning, so the next call would have
+//! found it, and the first save would have replaced the vault file with
+//! one sealed under the all-zero key: the one way a save could have
+//! destroyed the vault. (No panic is known in a wipe. Found by review,
+//! 2026-12-13.) Now the emptying does not depend on the wipe returning: it
+//! is done by a guard when `lock` is left, by its end or by an unwind. On
+//! the unwind what the wipe had not reached is overwritten as the state is
+//! dropped — by the types, each in its own allocation, which is the second
+//! of the two things above — and every later call answers `Locked`.
 //!
 //! The handle's mutex is what makes a lock a single point in time. What the
 //! handle holds is `Option<VaultState>` behind that mutex — `None` is
@@ -121,8 +184,12 @@
 //! entries "differ"** — only when the file's entry offers something the
 //! vault's has not got — **what "use the file's" then changes, and how an
 //! entry found by its `id` is dealt with** were chosen while those
-//! decisions were being implemented, and are the owner's to revise
-//! (`FORMAT.md` §6 rules 1 and 2, and §10 where each choice is listed).
+//! decisions were being implemented, and were accepted by the owner on
+//! 2026-12-13 (`FORMAT.md` §6 rules 1 and 2, and §10 where each choice is
+//! listed). **That a file holding one `id` twice loses no secret by it**
+//! — with different secrets both entries come in, the second under a new
+//! `id`; with the same secret the newer one stands — is the owner's
+//! decision of 2026-12-13.
 //!
 //! An import that asks takes two calls:
 //!
@@ -136,6 +203,13 @@
 //!
 //! An import with no question is carried out by the first call, as every
 //! import was before.
+//!
+//! Either way, **an import that leaves the vault exactly as it was writes
+//! nothing** (since 2026-12-13; [`apply_and_save`]): the file is replaced
+//! when the merged vault differs from the vault, in any field of any
+//! entry, in its tombstones or in what it carries — not when a count says
+//! so. It is still carried out, reported and, if it was waiting, ended
+//! and wiped, exactly as an import that wrote.
 //!
 //! **A waiting import holds the file's seeds**, so it is kept where the
 //! vault's own are: in the [`VaultState`], behind the handle's mutex, where
@@ -575,7 +649,9 @@ fn first_import_id() -> u64 {
 /// changed since: the live entries, the markers of deleted ones, and —
 /// untouched from open to save — whatever a later version left in the file
 /// that this one does not understand (`vault::Carried`). Every save writes
-/// all of it back; nothing is re-created from the entries alone.
+/// all of it back; nothing is re-created from the entries alone. It can be
+/// read from here, and replaced only by a save that has replaced the file
+/// first ([`committed::Committed`]): no call changes it where it is.
 ///
 /// `waiting_import` is an import that has been read and not carried out,
 /// because it has questions for the user ([`WaitingImport`]). It is here —
@@ -584,7 +660,7 @@ fn first_import_id() -> u64 {
 struct VaultState {
     path: PathBuf,
     vault_key: crypto::VaultKey,
-    contents: vault::VaultContents,
+    contents: committed::Committed,
     waiting_import: Option<WaitingImport>,
     /// Test builds only: lets a test see that this state has been dropped
     /// (and with it, wiped) without looking at freed memory — the test
@@ -606,6 +682,10 @@ impl VaultState {
     fn wipe(&mut self) {
         use crypto::Zeroize as _;
         self.vault_key.zeroize();
+        // (Test builds only: where a test breaks a wipe off — the key is
+        // zero and no seed has been touched.)
+        #[cfg(test)]
+        tests::key_wiped_and_no_seed_yet();
         self.contents.wipe_secrets();
         if let Some(waiting) = self.waiting_import.as_mut() {
             waiting.wipe();
@@ -677,6 +757,36 @@ fn checkpoint(_: Checkpoint) {}
 #[cfg(test)]
 fn checkpoint(point: Checkpoint) {
     tests::checkpoint_reached(point);
+}
+
+/// Points inside a save at which a test can break the call off — make it
+/// panic — so that "the vault in memory is as it was, whatever point the
+/// save had reached" is a line in a test for each of them. The handle's
+/// mutex is held at all of them. Outside test builds [`save_point`]
+/// compiles to nothing: no code runs at any of these points in the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SavePoint {
+    /// The changed vault is about to be sealed. Nothing has been written.
+    Sealing,
+    /// The sealed bytes have been read back and are what was meant. The
+    /// temporary file has not been created.
+    ReadBack,
+    /// The temporary file is written and flushed, and is about to be
+    /// renamed over the vault file.
+    Renaming,
+    /// The vault file has been replaced, and the vault in memory has not
+    /// been yet: the one window in which a call broken off would leave the
+    /// file ahead of memory. In the app nothing runs here that can fail.
+    Renamed,
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn save_point(_: SavePoint) {}
+
+#[cfg(test)]
+fn save_point(point: SavePoint) {
+    tests::save_point_reached(point);
 }
 
 fn now_unix() -> i64 {
@@ -837,27 +947,52 @@ fn sync_parent_dir(path: &Path) {
 ///
 /// The bytes are written to [`temp_path_for`]`(path)` in the same
 /// directory and synced; only then is that file renamed over `path` (an
-/// atomic replacement on every file system the app runs on), and the
-/// directory is synced on a best-effort basis. On any failure the
-/// temporary file is removed and `path` has not been touched.
+/// atomic replacement on every file system the app runs on). On any
+/// failure — and if this is left by a panic — the temporary file is
+/// removed and `path` has not been touched.
+///
+/// **Nothing is done here after the rename.** Flushing the directory
+/// ([`sync_parent_dir`], best effort) is the caller's, once it has taken
+/// what was written as the vault in memory
+/// ([`committed::Committed::save`]): between the rename and that, a call
+/// that was broken off would leave the file ahead of memory, so nothing
+/// that is not needed is done in between.
 ///
 /// The error carries only the OS's own description of the failure (never
 /// a path or any file contents).
 fn write_file_atomically(path: &Path, bytes: &[u8]) -> Result<(), FfiVaultError> {
+    /// Removes the temporary file when it goes out of scope unless that
+    /// file has become the vault file — however the scope is left.
+    struct RemovedUnlessPublished<'path> {
+        temp_path: &'path Path,
+        published: bool,
+    }
+
+    impl Drop for RemovedUnlessPublished<'_> {
+        fn drop(&mut self) {
+            if !self.published {
+                // Best effort: there may be nothing to remove (the create
+                // itself failed), and nothing more useful to do if the
+                // removal fails.
+                let _ = std::fs::remove_file(self.temp_path);
+            }
+        }
+    }
+
     checkpoint(Checkpoint::ReplacingFile);
     let _guard = FILE_REPLACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
     let temp_path = temp_path_for(path);
-    let replaced = durable::create_write_and_sync(&temp_path, bytes)
-        .and_then(|synced| durable::publish(synced, &temp_path, path));
+    let mut temp_file = RemovedUnlessPublished { temp_path: &temp_path, published: false };
+    let replaced = durable::create_write_and_sync(&temp_path, bytes).and_then(|synced| {
+        save_point(SavePoint::Renaming);
+        durable::publish(synced, &temp_path, path)
+    });
     if let Err(e) = replaced {
-        // Best effort: there may be nothing to remove (the create itself
-        // failed), and nothing more useful to do if the removal fails.
-        let _ = std::fs::remove_file(&temp_path);
         return Err(FfiVaultError::Io(e.to_string()));
     }
-
-    sync_parent_dir(path);
+    temp_file.published = true;
+    save_point(SavePoint::Renamed);
     Ok(())
 }
 
@@ -872,26 +1007,117 @@ fn verify_then_replace(
     expected: &vault::VaultContents,
 ) -> Result<(), FfiVaultError> {
     verify_sealed(sealed, vault_key, expected)?;
+    save_point(SavePoint::ReadBack);
     write_file_atomically(path, sealed)
 }
 
-/// Seals `contents` under `state`'s vault key, checks that the sealed
-/// bytes read back ([`verify_sealed`]), and only then replaces the file at
-/// `state`'s path with them, atomically ([`write_file_atomically`]). On any
-/// error nothing on disk has changed.
+/// The vault a handle holds in memory, and the one way it is ever replaced.
+/// See "How a change reaches memory" in this module's documentation.
 ///
-/// Shared by [`persist`] (which reseals whatever is currently in
-/// `state.contents`) and every import method below (which seal a
-/// freshly-merged vault *before* committing it to `state.contents`, so a
-/// failed write never leaves the in-memory vault ahead of what's on disk,
-/// and a merge is never partially applied).
-fn seal_and_write(state: &VaultState, contents: &vault::VaultContents) -> Result<(), FfiVaultError> {
-    let sealed = vault::seal_vault(contents, &state.vault_key)?;
-    verify_then_replace(&state.path, &sealed, &state.vault_key, contents)
+/// A module of its own so that the rule is held by the types and not by
+/// every method remembering it: the contents are private here. Code
+/// outside can read them (a shared reference), wipe their seeds where they
+/// are, and replace them through [`Committed::save`] — which replaces the
+/// file first. There is no way to change an entry of the vault in memory,
+/// or to add or remove one, that does not go through the file.
+mod committed {
+    use super::{save_point, sync_parent_dir, verify_then_replace, FfiVaultError, Path, SavePoint};
+
+    /// The contents of an open vault: what was read from the file when it
+    /// was opened (less what opening drops, and nothing more than the file
+    /// holds), or what was last written to it.
+    #[derive(Debug)]
+    pub(super) struct Committed(vault::VaultContents);
+
+    impl Committed {
+        /// The vault as it was opened: read from its file, or new and
+        /// empty for a vault that has no file yet.
+        pub(super) fn opened(contents: vault::VaultContents) -> Self {
+            Committed(contents)
+        }
+
+        /// A copy of the vault for a change to be made to — the only thing
+        /// a change is ever made to. **Every seed is copied**, each into
+        /// the type that overwrites itself when dropped: the copy either
+        /// becomes the vault ([`Self::save`]), or is dropped — by an
+        /// error's return or a panic's unwinding alike — and overwritten.
+        pub(super) fn a_copy_to_change(&self) -> vault::VaultContents {
+            self.0.clone()
+        }
+
+        /// Overwrites every entry's seed where it is (`lock`).
+        pub(super) fn wipe_secrets(&mut self) {
+            self.0.wipe_secrets();
+        }
+
+        /// Saves `changed` as the vault file at `path` — sealed under
+        /// `vault_key`, read back ([`super::verify_sealed`]) and written
+        /// atomically ([`super::write_file_atomically`]) — and **then, and
+        /// only then, takes it as the vault in memory.** This is the one
+        /// place the vault in memory is replaced.
+        ///
+        /// If the save fails, or this is broken off by a panic at any
+        /// point up to the rename, nothing has changed: not the file, and
+        /// not the vault in memory, which has not been touched. `changed`
+        /// is dropped, and its seeds overwritten.
+        ///
+        /// After the rename nothing is done that can fail or unwind until
+        /// the vault in memory has been replaced: `verify_then_replace`
+        /// returns (letting go of the lock on the file and of the
+        /// temporary file's name), and the replacement itself is a swap of
+        /// two values where they are. Only then is the vault as it was
+        /// dropped — and its seeds, a deleted entry's among them,
+        /// overwritten — the sealed bytes freed, and the directory flushed.
+        pub(super) fn save(
+            &mut self,
+            path: &Path,
+            vault_key: &crypto::VaultKey,
+            changed: vault::VaultContents,
+        ) -> Result<(), FfiVaultError> {
+            save_point(SavePoint::Sealing);
+            let sealed = vault::seal_vault(&changed, vault_key)?;
+            verify_then_replace(path, &sealed, vault_key, &changed)?;
+
+            // The file holds `changed`. So does memory, from here:
+            let as_it_was = std::mem::replace(&mut self.0, changed);
+
+            drop(as_it_was);
+            drop(sealed);
+            sync_parent_dir(path);
+            Ok(())
+        }
+    }
+
+    impl std::ops::Deref for Committed {
+        type Target = vault::VaultContents;
+
+        fn deref(&self) -> &vault::VaultContents {
+            &self.0
+        }
+    }
 }
 
-fn persist(state: &VaultState) -> Result<(), FfiVaultError> {
-    seal_and_write(state, &state.contents)
+/// How every call that changes the vault changes it: `change` is made to a
+/// copy of the vault, the copy is saved, and — only once the file has been
+/// replaced — the copy becomes the vault
+/// ([`committed::Committed::save`]). If `change` refuses, if the save
+/// fails, or if either is broken off by a panic, the vault in memory is
+/// exactly as it was before the call: it was never touched, and there is
+/// nothing to undo. The copy, and every seed in it, is overwritten as it
+/// is dropped.
+///
+/// What `change` returns is returned, if the change was saved. (So what a
+/// call hands back to the shell about an entry it changed is made from the
+/// copy before the save, not from the vault afterwards: once the file has
+/// been replaced, nothing is left to do that could fail.)
+fn change_and_save<R>(
+    state: &mut VaultState,
+    change: impl FnOnce(&mut vault::VaultContents) -> Result<R, FfiVaultError>,
+) -> Result<R, FfiVaultError> {
+    let mut changed = state.contents.a_copy_to_change();
+    let done = change(&mut changed)?;
+    state.contents.save(&state.path, &state.vault_key, changed)?;
+    Ok(done)
 }
 
 /// Builds the `uri::EntryDraft` a live `vault::Entry` serializes to for an
@@ -920,14 +1146,19 @@ fn entry_to_uri_draft(e: &vault::Entry) -> uri::EntryDraft {
     }
 }
 
-/// Carries a prepared import out against `state`'s vault with `choices`,
-/// and seals and writes the result — **without committing it**: the merged
-/// vault is returned for the caller to put in `state.contents`, which it
-/// does only once this has succeeded. So a write failure (disk full,
-/// permissions) never leaves memory ahead of disk, matching [`persist`]'s
-/// own failure handling in [`VaultHandle::add_entry`], and an import is
-/// never partially applied: all of it is in the one file that replaces the
-/// old one, or none of it is anywhere.
+/// Carries a prepared import out against the vault in `contents` with
+/// `choices`: merges it into a new vault beside the old one, and — if that
+/// is not the vault as it was — saves it and, once the file has been
+/// replaced, puts it in the vault's place
+/// ([`committed::Committed::save`]). So a save that fails (disk full,
+/// permissions), or is broken off by a panic, leaves the vault in memory
+/// exactly as it was, and an import is never partially applied: all of it
+/// is in the one file that replaces the old one, and then in memory, or
+/// none of it is anywhere. Every other change to the vault is made the
+/// same way ([`change_and_save`]).
+///
+/// (Taken as its parts, not as the state, because the import that
+/// [`VaultHandle::resolve_import`] carries out is itself in the state.)
 ///
 /// Entries are all an import ever brings in (`FORMAT.md` §6 and §10): an
 /// imported file's tombstones delete nothing here and are not kept, and
@@ -937,15 +1168,41 @@ fn entry_to_uri_draft(e: &vault::Entry) -> uri::EntryDraft {
 /// The time of the import is now — or `read_at`, the time the file was
 /// read, should the clock have been set back since: no entry the import
 /// brought in is then dated later than the import itself.
-fn apply_and_write(
-    state: &VaultState,
+///
+/// **An import that leaves the vault exactly as it found it writes
+/// nothing** (since 2026-12-13; until then every import that was carried
+/// out replaced the file, also one that reported "0 added, 0 updated, N
+/// skipped" — a backup imported straight back into the vault it was made
+/// from). The vault file is the only copy there is, and replacing it is
+/// the one moment it is at stake; there is no reason to do that for
+/// nothing. Whether anything changed is asked of the *contents* — the
+/// merged vault compared with the vault, every field of every entry, the
+/// tombstones and everything carried — and not of the report's three
+/// numbers, which are about the file's entries and are not a list of what
+/// an import can change (a restored entry takes its tombstone with it; an
+/// edit re-dates an entry). The merged vault, being the same, is then
+/// simply dropped.
+///
+/// What the write also did, and no longer does for such an import: carry
+/// to the file what opening the vault changed in memory only — tombstones
+/// over 90 days old dropped, a repeated `id` settled, an old-shape
+/// tombstone reduced to its `id` and date (`VaultHandle::new`, `FORMAT.md`
+/// §3a and §3b). Those have always waited for "the next save"; an import
+/// that changes nothing is no longer one. Nor is a vault file made for a
+/// vault that has none yet, by an import that brings nothing.
+fn apply_and_save(
+    contents: &mut committed::Committed,
+    path: &Path,
+    vault_key: &crypto::VaultKey,
     prepared: &vault::PreparedImport,
     choices: &[vault::ConflictChoice],
     read_at: i64,
-) -> Result<(vault::VaultContents, vault::MergeReport), FfiVaultError> {
-    let (merged, report) = prepared.apply(&state.contents, choices, now_unix().max(read_at))?;
-    seal_and_write(state, &merged)?;
-    Ok((merged, report))
+) -> Result<vault::MergeReport, FfiVaultError> {
+    let (merged, report) = prepared.apply(contents, choices, now_unix().max(read_at))?;
+    if merged != **contents {
+        contents.save(path, vault_key, merged)?;
+    }
+    Ok(report)
 }
 
 /// What an import shows of one of its questions: the account by its names,
@@ -983,10 +1240,11 @@ fn describe(prepared: &vault::PreparedImport, conflict: &vault::ImportConflict) 
 /// the import does with each of `incoming` — the file's live entries —
 /// and then either does it or asks.
 ///
-/// - **Nothing to ask:** the entries are merged into the vault, the merged
-///   vault is sealed, read back and written, and only then committed to
-///   `state.contents`. The vault as it was before is dropped, and so
-///   wiped, by that assignment.
+/// - **Nothing to ask:** the entries are merged into a new vault beside
+///   the old one, which is sealed, read back and written — unless it is
+///   the vault as it was, entry for entry — and only then takes the
+///   vault's place ([`apply_and_save`]). The vault as it was before is
+///   dropped, and so wiped, as that happens.
 /// - **Something to ask:** nothing is merged and nothing is written. The
 ///   prepared import, which owns `incoming`, is left in `state` for
 ///   [`VaultHandle::resolve_import`] or [`VaultHandle::cancel_import`].
@@ -1005,13 +1263,11 @@ fn import_or_ask(
     let mut prepared = vault::prepare_import(&state.contents, incoming);
 
     if prepared.conflicts().is_empty() {
-        let applied = apply_and_write(state, &prepared, &[], read_at);
+        let applied = apply_and_save(&mut state.contents, &state.path, &state.vault_key, &prepared, &[], read_at);
         // The vault has its own copies of what was merged; the file's are
         // done with, whether or not the save went through.
         prepared.wipe_secrets();
-        let (merged, report) = applied?;
-        state.contents = merged;
-        return Ok(FfiImportOutcome::Imported { report: report.into() });
+        return Ok(FfiImportOutcome::Imported { report: applied?.into() });
     }
 
     let conflicts = prepared.conflicts().iter().map(|conflict| describe(&prepared, conflict)).collect();
@@ -1030,6 +1286,21 @@ fn import_or_ask(
 ///
 /// What is behind the mutex is the open vault, or — once the handle has
 /// been locked — `None`. See "Locking" in this module's documentation.
+///
+/// **A call that is broken off.** A call on this handle can end by a
+/// panic, which reaches the shell as UniFFI's internal error and not as an
+/// [`FfiVaultError`]. The handle stays open and every later call works.
+/// No call changes the vault in memory where it is: a change is made to a
+/// copy, which takes the vault's place only once the file has been
+/// replaced. So if the call was broken off before its save had gone
+/// through, the vault in memory and the file are exactly as they were
+/// before it; if after, the change is in both and only the call's result
+/// was lost. (Between the two there is an instant — the file replaced,
+/// memory not yet — in which nothing is done that can fail; were a call
+/// ever broken off there, the file would hold the change and memory would
+/// not.) The shell cannot tell which: after such an error, read the list
+/// again and assume neither. An import that was waiting for choices is
+/// ended by any call that changes the vault, broken off or not.
 #[derive(uniffi::Object)]
 pub struct VaultHandle {
     inner: Mutex<Option<VaultState>>,
@@ -1129,7 +1400,7 @@ impl VaultHandle {
     /// Opens the vault file at `path` using `vault_key` (exactly 32 raw
     /// bytes), or — if no file exists there yet — starts a fresh, empty
     /// in-memory vault with a freshly generated `vault_id` (first run).
-    /// Nothing is written to disk until the first [`Self::add_entry`].
+    /// Nothing is written to disk until something is saved.
     ///
     /// "No file exists there yet" means exactly that: reading the path
     /// failed with "not found". Any other failure to read it — the
@@ -1183,7 +1454,7 @@ impl VaultHandle {
             inner: Mutex::new(Some(VaultState {
                 path: path_buf,
                 vault_key,
-                contents,
+                contents: committed::Committed::opened(contents),
                 waiting_import: None,
                 #[cfg(test)]
                 alive: std::sync::Arc::new(()),
@@ -1223,16 +1494,40 @@ impl VaultHandle {
     /// until that call lets go — normally the time of one save; at the very
     /// most, the merge and save of a large import. Calling it again, on
     /// this thread or another, does nothing.
+    /// If this call is itself broken off — no way is known — the handle
+    /// is locked all the same: it holds nothing, every later call fails
+    /// with [`FfiVaultError::Locked`], and what it held was overwritten as
+    /// it was dropped.
     ///
     /// What this cannot reach is anything the shell was given: a code, an
     /// `otpauth://` link, an export — including the result of a call that
     /// was finishing as the lock arrived. Those are the shell's to clear,
     /// and to discard if they arrive after it has locked.
     pub fn lock(&self) {
+        /// Empties the handle when it goes out of scope — **however** the
+        /// scope is left: by its end, or by a panic unwinding through it.
+        /// A handle that was left holding a vault whose wipe had been
+        /// broken off — its key zero, its seeds wiped as far as the wipe
+        /// got — would be found by the next call, and saved.
+        ///
+        /// The emptying itself cannot fail: the state is taken out of the
+        /// handle (a move) before anything of it is dropped. Dropping it
+        /// overwrites whatever is still in it, each secret in its own
+        /// allocation.
+        struct Emptied<'handle>(&'handle mut Option<VaultState>);
+
+        impl Drop for Emptied<'_> {
+            fn drop(&mut self) {
+                let state = self.0.take();
+                drop(state);
+            }
+        }
+
         // Under the mutex — from this instant no other thread can reach the
         // vault — and all of it before the mutex is let go: a second `lock`
         // racing this one does not return until the wipe is done either.
         let mut guard = self.guard();
+        let emptied = Emptied(&mut guard);
 
         // First: overwrite the key and every seed WHERE THEY ARE, through
         // the guard — the vault's, and those of an import that is waiting
@@ -1241,15 +1536,16 @@ impl VaultHandle {
         // handle, the drop wipes what was moved, and whatever the state
         // held inline stays behind in the handle — then, the vault key. See
         // "Locking" in this module's documentation.
-        if let Some(state) = guard.as_mut() {
+        if let Some(state) = emptied.0.as_mut() {
             state.wipe();
             #[cfg(test)]
             tests::wiped_and_still_in_the_handle(state);
         }
 
-        // Then: the handle is empty, for good. (This drops the state, which
+        // Then: the handle is empty, for good — here, or already on the
+        // way out if the wipe was broken off. (This drops the state, which
         // wipes it once more — of nothing, by now.)
-        *guard = None;
+        drop(emptied);
     }
 
     /// Assigns `id`/`created_at`/`updated_at`, appends `draft` as a new
@@ -1270,6 +1566,10 @@ impl VaultHandle {
     ///
     /// Adding is not refused for an account the vault already has — that
     /// is what [`Self::find_duplicate`] is for, and the user may keep both.
+    ///
+    /// If the save fails, nothing was added. If the call is broken off
+    /// before its save has gone through, the vault in memory is as it was
+    /// before the call (see "A call that is broken off" on [`VaultHandle`]).
     pub fn add_entry(&self, draft: FfiEntryDraft) -> Result<FfiEntry, FfiVaultError> {
         // The draft's secret goes into the wiping type before anything can
         // fail: from here it is either in the vault or overwritten.
@@ -1303,14 +1603,14 @@ impl VaultHandle {
         let mut guard = self.guard();
         let state = unlocked_to_change(&mut guard)?;
 
-        // Moved in, not copied: the vault's is the only copy of the secret.
-        state.contents.entries.push(entry);
-        if let Err(e) = persist(state) {
-            // Don't leave the in-memory list ahead of what's on disk. (The
-            // entry that comes off is dropped, and its secret wiped.)
-            state.contents.entries.pop();
-            return Err(e);
-        }
+        // Moved in, not copied — into the copy of the vault that is saved
+        // and then becomes the vault. If the save fails or is broken off,
+        // that copy is dropped, the new entry with it, and its secret
+        // wiped: the vault in memory never had it.
+        change_and_save(state, |vault| {
+            vault.entries.push(entry);
+            Ok(())
+        })?;
         Ok(added)
     }
 
@@ -1365,6 +1665,10 @@ impl VaultHandle {
     /// measured, so an entry that already holds a longer text — from
     /// before the limits, or from a later version — can still have its
     /// other fields edited, and that text shortened.
+    ///
+    /// If the save fails, nothing was edited. If the call is broken off
+    /// before its save has gone through, the vault in memory is as it was
+    /// before the call (see "A call that is broken off" on [`VaultHandle`]).
     pub fn update_entry(
         &self,
         id: String,
@@ -1395,23 +1699,25 @@ impl VaultHandle {
             return Err(FfiVaultError::Malformed(field.too_long().to_string()));
         }
 
-        let previous = state.contents.entries[idx].clone();
-        state.contents.entries[idx].issuer = issuer;
-        state.contents.entries[idx].account = account;
-        state.contents.entries[idx].note = note;
-        state.contents.entries[idx].updated_at = now_unix();
-
-        if let Err(e) = persist(state) {
-            // Don't leave the in-memory entry ahead of what's on disk.
-            state.contents.entries[idx] = previous;
-            return Err(e);
-        }
-        Ok(FfiEntry::from(&state.contents.entries[idx]))
+        // Edited in a copy of the vault, which is saved before it becomes
+        // the vault: the entry in memory is never ahead of what is on disk.
+        change_and_save(state, |vault| {
+            let entry = &mut vault.entries[idx];
+            entry.issuer = issuer;
+            entry.account = account;
+            entry.note = note;
+            entry.updated_at = now_unix();
+            Ok(FfiEntry::from(&*entry))
+        })
     }
 
     /// Toggles `favorite` on an existing entry and bumps `updated_at`
     /// (FR-OR-2). See [`Self::list_entries`] for how `favorite` affects
     /// display order.
+    ///
+    /// If the save fails, nothing was changed. If the call is broken off
+    /// before its save has gone through, the vault in memory is as it was
+    /// before the call (see "A call that is broken off" on [`VaultHandle`]).
     pub fn set_favorite(&self, id: String, favorite: bool) -> Result<FfiEntry, FfiVaultError> {
         let mut guard = self.guard();
         let state = unlocked_to_change(&mut guard)?;
@@ -1423,15 +1729,12 @@ impl VaultHandle {
             .position(|e| e.id == uuid)
             .ok_or(FfiVaultError::EntryNotFound)?;
 
-        let previous = state.contents.entries[idx].clone();
-        state.contents.entries[idx].favorite = favorite;
-        state.contents.entries[idx].updated_at = now_unix();
-
-        if let Err(e) = persist(state) {
-            state.contents.entries[idx] = previous;
-            return Err(e);
-        }
-        Ok(FfiEntry::from(&state.contents.entries[idx]))
+        change_and_save(state, |vault| {
+            let entry = &mut vault.entries[idx];
+            entry.favorite = favorite;
+            entry.updated_at = now_unix();
+            Ok(FfiEntry::from(&*entry))
+        })
     }
 
     /// Persists a new display order for the live entries named in
@@ -1447,6 +1750,10 @@ impl VaultHandle {
     /// malformed UUID or doesn't name a live entry — the same fail-closed,
     /// validate-before-mutate discipline every other mutating method here
     /// follows.
+    ///
+    /// If the save fails, no entry was moved. If the call is broken off
+    /// before its save has gone through, the vault in memory is as it was
+    /// before the call (see "A call that is broken off" on [`VaultHandle`]).
     pub fn reorder(&self, ordered_ids: Vec<String>) -> Result<(), FfiVaultError> {
         let mut guard = self.guard();
         let state = unlocked_to_change(&mut guard)?;
@@ -1460,20 +1767,16 @@ impl VaultHandle {
             uuids.push(uuid);
         }
 
-        let previous = state.contents.entries.clone();
         let now = now_unix();
-        for (index, uuid) in uuids.iter().enumerate() {
-            if let Some(e) = state.contents.entries.iter_mut().find(|e| e.id == *uuid) {
-                e.sort = index as i64;
-                e.updated_at = now;
+        change_and_save(state, |vault| {
+            for (index, uuid) in uuids.iter().enumerate() {
+                if let Some(e) = vault.entries.iter_mut().find(|e| e.id == *uuid) {
+                    e.sort = index as i64;
+                    e.updated_at = now;
+                }
             }
-        }
-
-        if let Err(e) = persist(state) {
-            state.contents.entries = previous;
-            return Err(e);
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Deletes an entry (FR-OR-4). The entry is removed, and what takes its
@@ -1491,6 +1794,8 @@ impl VaultHandle {
     ///
     /// If the save fails, nothing was deleted: the entry is still in the
     /// file and still in the list.
+    /// If the call is broken off before its save has gone through, the
+    /// same: the vault in memory is as it was before the call.
     pub fn delete_entry(&self, id: String) -> Result<(), FfiVaultError> {
         let mut guard = self.guard();
         let state = unlocked_to_change(&mut guard)?;
@@ -1502,22 +1807,22 @@ impl VaultHandle {
             .position(|e| e.id == uuid)
             .ok_or(FfiVaultError::EntryNotFound)?;
 
-        let removed = state.contents.entries.remove(idx);
-        state.contents.tombstones.push(vault::Tombstone { id: uuid, deleted_at: now_unix() });
-
-        if let Err(e) = persist(state) {
-            // Nothing was written: the entry is still in the file, so it
-            // goes back where it was here too.
-            state.contents.tombstones.pop();
-            state.contents.entries.insert(idx, removed);
-            return Err(e);
-        }
-        // Saved. `removed` — the whole entry — is dropped here, and its
-        // secret overwritten with it (`vault::Entry::secret` is a
-        // `SecretString`). The file system is not asked to scrub the old
-        // file's blocks; that is outside what this crate can do.
-        drop(removed);
-        Ok(())
+        // Removed from a copy of the vault, which is saved before it
+        // becomes the vault. If nothing was written — the save failed, or
+        // was broken off — the entry is still in the file, and it is still
+        // here too: the vault in memory was not touched.
+        change_and_save(state, |vault| {
+            // The copy's copy of the entry, dropped here and its secret
+            // overwritten with it (`vault::Entry::secret` is a
+            // `SecretString`).
+            drop(vault.entries.remove(idx));
+            vault.tombstones.push(vault::Tombstone { id: uuid, deleted_at: now_unix() });
+            Ok(())
+        })
+        // Saved: the vault as it was — the whole entry in it — was dropped
+        // as the saved one took its place, and its secret overwritten. The
+        // file system is not asked to scrub the old file's blocks; that is
+        // outside what this crate can do.
     }
 
     /// Returns the one `otpauth://` URI for a single live entry (FR-OR-5,
@@ -1670,10 +1975,11 @@ impl VaultHandle {
     /// time-derived and has no "generate and advance" concept the way
     /// HOTP does.
     ///
-    /// Follows the same lock-mutate-persist-rollback-on-failure pattern as
-    /// [`Self::update_entry`]/[`Self::set_favorite`]: if persisting fails,
-    /// the in-memory counter is rolled back to its previous value so it is
-    /// never left ahead of what's actually on disk.
+    /// The counter is advanced in a copy of the vault that is saved before
+    /// it takes the vault's place, and before the code is handed out: if
+    /// the save fails, or the call is broken off before its save has gone
+    /// through, no code is returned and the counter in memory is what it
+    /// was before the call — never ahead of what is on disk.
     pub fn generate_hotp_code(&self, entry_id: String) -> Result<FfiCode, FfiVaultError> {
         let mut guard = self.guard();
         let state = unlocked_to_change(&mut guard)?;
@@ -1689,7 +1995,6 @@ impl VaultHandle {
             return Err(FfiVaultError::NotApplicableForTotp);
         }
 
-        let previous = state.contents.entries[idx].clone();
         // The seed as bytes, for this one code: wiped when this returns.
         let secret_bytes = uri::decode_base32_secret(state.contents.entries[idx].secret.expose())
             .map_err(FfiOtpError::from)?;
@@ -1698,14 +2003,15 @@ impl VaultHandle {
         let result = otp::next_hotp(secret_bytes.expose(), counter, state.contents.entries[idx].digits, algo)
             .map_err(FfiOtpError::from)?;
 
-        state.contents.entries[idx].counter = Some(result.next_counter);
-        state.contents.entries[idx].updated_at = now_unix();
-
-        if let Err(e) = persist(state) {
-            // Don't leave the in-memory counter ahead of what's on disk.
-            state.contents.entries[idx] = previous;
-            return Err(e);
-        }
+        // The counter moves on in a copy of the vault, which is saved
+        // before it becomes the vault — and before the code is handed out.
+        // If the save fails or is broken off, the counter in memory is the
+        // one on disk, and no code has been shown for it.
+        change_and_save(state, |vault| {
+            vault.entries[idx].counter = Some(result.next_counter);
+            vault.entries[idx].updated_at = now_unix();
+            Ok(())
+        })?;
 
         Ok(FfiCode {
             code: result.code,
@@ -1880,8 +2186,9 @@ impl VaultHandle {
     /// **What the result says** — and the same holds for every `import_*`
     /// method. Its `outcome` is one of two things:
     ///
-    /// - [`FfiImportOutcome::Imported`]: the import has been merged, read
-    ///   back and saved, and `report` is what it did;
+    /// - [`FfiImportOutcome::Imported`]: the import has been merged and —
+    ///   if it changed anything in the vault — read back and saved, and
+    ///   `report` is what it did;
     /// - [`FfiImportOutcome::NeedsChoices`]: the file holds entries this
     ///   vault already has — under the same `id`, or as the same account
     ///   (secret, issuer and account name) under another — and offers
@@ -1933,7 +2240,9 @@ impl VaultHandle {
     /// Slow (one Argon2id derivation): call it off the main thread. The
     /// vault is not held while the file is opened; if the handle is locked
     /// meanwhile, the import fails with [`FfiVaultError::Locked`] and
-    /// nothing is merged, written or left waiting. The same holds for every
+    /// nothing is merged, written or left waiting. If the call is broken
+    /// off before its save has gone through, the vault in memory is as it
+    /// was before it, and no import is left waiting. Both hold for every
     /// `import_*` method. The core's copy of `passphrase` is overwritten
     /// before this returns.
     pub fn import_ferrumvault(
@@ -2160,8 +2469,13 @@ impl VaultHandle {
     /// `rest` said, each account that was asked about is dealt with as
     /// chosen ([`FfiConflictChoice`] — `UseFile` changes on the phone's
     /// entry exactly what that conflict's `differs` named), the result is
-    /// read back, and the vault file is replaced. All of it, or — if the save fails — none of
+    /// read back, and the vault file is replaced — unless nothing in the
+    /// vault changed (every answer `KeepPhone`, and nothing else to add):
+    /// then nothing is written. All of it, or — if the save fails — none of
     /// it: the file and the vault in memory are then exactly as they were.
+    /// If the call is broken off before its save has gone through, the
+    /// vault in memory is likewise as it was, and the import is used up
+    /// (below).
     /// The report returned is for the whole import.
     ///
     /// **The import is used up by this call, whether or not the save
@@ -2232,19 +2546,21 @@ impl VaultHandle {
         let using_up = UsingUpTheWaitingImport(&mut *state);
 
         // The merge, the read-back and the write — with the import still
-        // where it is, in the state.
-        let outcome = match using_up.0.waiting_import.as_ref() {
-            Some(waiting) => apply_and_write(using_up.0, &waiting.prepared, &choices, waiting.read_at),
-            None => Err(FfiVaultError::NoImportWaiting),
+        // where it is, in the state — and then, if and only if the file
+        // was replaced, the merged vault in the place of the vault in
+        // memory (`apply_and_save`; an import that changed nothing
+        // replaces neither). The vault as it was — entries an answer
+        // edited included — is dropped, and so wiped, as that happens.
+        let outcome = {
+            let VaultState { path, vault_key, contents, waiting_import, .. } = &mut *using_up.0;
+            match waiting_import.as_ref() {
+                Some(waiting) => apply_and_save(contents, path, vault_key, &waiting.prepared, &choices, waiting.read_at),
+                None => Err(FfiVaultError::NoImportWaiting),
+            }
         };
         drop(using_up);
 
-        // Only now, and only if the file was replaced, is the vault in
-        // memory replaced too. (The vault as it was — entries an answer
-        // edited included — is dropped, and so wiped, by the assignment.)
-        let (merged, report) = outcome?;
-        state.contents = merged;
-        Ok(report.into())
+        Ok(outcome?.into())
     }
 
     /// Drops the import that is waiting in this handle under `import_id`,
@@ -2346,8 +2662,10 @@ impl VaultHandle {
     /// dates, also when it comes in under a new `id`. (An account from
     /// another app's file is dated at its import, and one restored over
     /// its deletion, or edited by an answer, is dated then: those count.)
-    /// Whether the reminder should speak after such an import is open
-    /// (`docs/FIXPLAN.md`, 2026-12-12).
+    /// The reminder is to speak after such an import all the same, and
+    /// that is the shell's to see to, not this method's (owner's decision
+    /// of 2026-12-13): each app records "an import changed the vault at T"
+    /// beside its last-export time.
     ///
     /// Fails with [`FfiVaultError::Locked`] — and only with that — once the
     /// handle has been locked: a locked handle cannot say.
@@ -3038,6 +3356,38 @@ mod tests {
 
         let listed = handle.list_entries().unwrap();
         assert_eq!(listed.len(), 2);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_cxf_export_names_authenticator_ferrumsec_com_and_an_export_from_before_that_still_imports() {
+        // The owner's decision of 2026-12-13: a CXF export names
+        // `authenticator.ferrumsec.com` as its exporter, not
+        // `ferrum-authenticator.app`.
+        let path = unique_temp_path("cxf-exporter");
+        let handle = VaultHandle::new(path.to_string_lossy().to_string(), vec![0x10u8; 32]).unwrap();
+        handle.add_entry(sample_draft()).unwrap();
+        let exported = String::from_utf8(handle.export_cxf().unwrap().data).unwrap();
+        let header: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        assert_eq!(header["exporterRpId"], "authenticator.ferrumsec.com");
+        assert_eq!(header["exporterDisplayName"], "Ferrum Authenticator");
+        assert!(!exported.contains("ferrum-authenticator.app"));
+
+        // A file an earlier build wrote, with the old name in it, imports
+        // as it did: three accounts, of which this vault has the first.
+        let old_export = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../import/tests/fixtures/cxf_ferrum_export_old_exporter_rp_id.json"
+        ))
+        .unwrap();
+        assert!(old_export.contains("\"exporterRpId\":\"ferrum-authenticator.app\""));
+        let result = handle.import_cxf(old_export).unwrap();
+        assert_eq!((result.total, result.skipped.len()), (3, 0));
+        assert_eq!(result.report(), FfiMergeReport { added: 2, updated: 0, skipped: 1 });
+        let mut accounts: Vec<String> = handle.list_entries().unwrap().into_iter().map(|e| e.account).collect();
+        accounts.sort();
+        assert_eq!(accounts, ["alice@example.com", "bob@example.com", "carol"]);
 
         let _ = std::fs::remove_file(&path);
     }
@@ -5608,7 +5958,7 @@ mod tests {
     // `lock` that dropped a moved-out copy and left the key in the handle
     // passed all of them.)
 
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::sync::{Arc, TryLockError, Weak};
 
@@ -5618,6 +5968,57 @@ mod tests {
         /// What to do when code running on this thread reaches a
         /// [`Checkpoint`].
         static AT_CHECKPOINT: RefCell<Option<CheckpointHook>> = const { RefCell::new(None) };
+    }
+
+    thread_local! {
+        /// The point at which the next save on this thread is to be
+        /// broken off, if any — once.
+        static BREAK_THE_SAVE_OFF_AT: Cell<Option<SavePoint>> = const { Cell::new(None) };
+        /// The save points reached on this thread since a test last asked.
+        static SAVE_POINTS_REACHED: RefCell<Vec<SavePoint>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// What a save that a test breaks off panics with.
+    const BROKEN_OFF: &str = "a save broken off by a test";
+
+    pub(super) fn save_point_reached(point: SavePoint) {
+        SAVE_POINTS_REACHED.with(|reached| reached.borrow_mut().push(point));
+        if BREAK_THE_SAVE_OFF_AT.with(Cell::get) == Some(point) {
+            BREAK_THE_SAVE_OFF_AT.with(|at| at.set(None));
+            // (`resume_unwind` is a panic without its message on stderr: it
+            // unwinds through the same destructors and poisons the same
+            // mutex.)
+            std::panic::resume_unwind(Box::new(BROKEN_OFF));
+        }
+    }
+
+    /// Runs `call` with its first save broken off — by a panic — at
+    /// `point`, and returns the save points that were reached, that one
+    /// last. Fails unless the call ended by that panic.
+    fn broken_off_at<R>(point: SavePoint, call: impl FnOnce() -> R) -> Vec<SavePoint> {
+        SAVE_POINTS_REACHED.with(|reached| reached.borrow_mut().clear());
+        BREAK_THE_SAVE_OFF_AT.with(|at| at.set(Some(point)));
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call));
+        let never_reached = BREAK_THE_SAVE_OFF_AT.with(|at| at.replace(None));
+        assert_eq!(never_reached, None, "the call did not get as far as {point:?}");
+        match outcome {
+            Ok(_) => panic!("the call was to be broken off at {point:?}, and returned"),
+            Err(payload) => assert_eq!(payload.downcast_ref::<&str>(), Some(&BROKEN_OFF), "another panic than the injected one"),
+        }
+        SAVE_POINTS_REACHED.with(|reached| std::mem::take(&mut *reached.borrow_mut()))
+    }
+
+    /// Everything the vault in `handle` holds in memory, copied out: what
+    /// `==` compares is every field of every entry, their order, the
+    /// markers of deleted entries and everything carried.
+    fn vault_in_memory(handle: &VaultHandle) -> vault::VaultContents {
+        unlocked(&handle.guard()).unwrap().contents.a_copy_to_change()
+    }
+
+    /// Everything the vault file at `path` holds, as a new session opens
+    /// it.
+    fn vault_in_the_file(path: &Path, key: &[u8; 32]) -> vault::VaultContents {
+        vault::open_vault(&std::fs::read(path).unwrap(), &crypto::VaultKey::from_bytes(*key)).unwrap()
     }
 
     pub(super) fn checkpoint_reached(point: Checkpoint) {
@@ -5788,11 +6189,16 @@ mod tests {
             // The two ends of an import that has to ask. Each first leaves
             // one waiting — a list holding the vault's first account with
             // eight digits — and then ends it. (Before the edit below
-            // renames that account.)
+            // renames that account.) The list that is resolved also holds
+            // an account the vault has not got: with "keep the phone's"
+            // for the question, that account is what there is to save —
+            // an import that leaves the vault as it was writes nothing.
             (
                 "resolve_import",
                 Box::new(|h| {
-                    let asked = h.import_plain_otpauth_list(asking_about(&sample_draft(), "&digits=8"))?;
+                    let new_here = draft_for("new-with-the-question@example.com", "MFRGGZDFMZTWQ2LK");
+                    let list = format!("{}\n{}", asking_about(&sample_draft(), "&digits=8"), asking_about(&new_here, ""));
+                    let asked = h.import_plain_otpauth_list(list)?;
                     let (import_id, conflicts, _) = waiting(asked.outcome);
                     h.resolve_import(import_id, vec![FfiConflictChoice::KeepPhone; conflicts.len()]).map(drop)
                 }),
@@ -6724,6 +7130,18 @@ mod tests {
         static AFTER_LOCK_WIPED: RefCell<Option<LockHook>> = const { RefCell::new(None) };
     }
 
+    thread_local! {
+        /// Whether the next wipe on this thread is to be broken off, with
+        /// the key overwritten and no seed touched yet — once.
+        static BREAK_THE_WIPE_OFF: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(super) fn key_wiped_and_no_seed_yet() {
+        if BREAK_THE_WIPE_OFF.with(|armed| armed.replace(false)) {
+            std::panic::resume_unwind(Box::new(BROKEN_OFF));
+        }
+    }
+
     pub(super) fn wiped_and_still_in_the_handle(state: &VaultState) {
         let hook = AFTER_LOCK_WIPED.with(|slot| slot.borrow_mut().take());
         if let Some(mut hook) = hook {
@@ -6910,6 +7328,61 @@ mod tests {
     }
 
     #[test]
+    fn a_lock_whose_wipe_is_broken_off_still_leaves_the_handle_locked_and_nothing_that_could_be_saved() {
+        // `lock` wipes the vault where it is and then empties the handle.
+        // Had the wipe been broken off in between, the handle used to be
+        // left holding that vault — its key zero, its seeds wiped as far
+        // as the wipe had got — and the next call found it there: the
+        // first save replaced the vault file with one sealed under the
+        // all-zero key, which the real key cannot open. No panic is known
+        // in a wipe. One is made here — at the worst point, with the key
+        // overwritten and no seed touched; and once more after the wipe,
+        // before the handle is emptied.
+        let backup = a_backup();
+        for in_the_middle_of_the_wipe in [true, false] {
+            let what = if in_the_middle_of_the_wipe { "broken off in the wipe" } else { "broken off after the wipe" };
+            let vault = LockTestVault::new("lock-wipe-broken-off");
+            // (With an import waiting, to be gone with the rest.)
+            waiting_import_of(&vault.handle, &asking_about(&sample_draft(), "&digits=8"));
+
+            if in_the_middle_of_the_wipe {
+                BREAK_THE_WIPE_OFF.with(|armed| armed.set(true));
+            } else {
+                AFTER_LOCK_WIPED.with(|slot| {
+                    *slot.borrow_mut() = Some(Box::new(|_: &VaultState| std::panic::resume_unwind(Box::new(BROKEN_OFF))));
+                });
+            }
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vault.handle.lock()));
+            AFTER_LOCK_WIPED.with(|slot| slot.borrow_mut().take());
+            assert!(!BREAK_THE_WIPE_OFF.with(Cell::get), "{what}: the wipe was reached");
+            let payload = outcome.expect_err("the lock was broken off");
+            assert_eq!(payload.downcast_ref::<&str>(), Some(&BROKEN_OFF), "{what}");
+
+            // The handle is locked all the same: it holds nothing, and the
+            // state it held has been dropped — which overwrites whatever
+            // the wipe had not reached.
+            assert!(vault.handle.inner.is_poisoned(), "{what}");
+            vault.assert_locked_and_wiped(what);
+
+            // So no call finds a vault to read, change or save: every one
+            // of them answers `Locked`, having read nothing, derived
+            // nothing and written nothing.
+            for (name, call) in one_call_of_every_method(&vault, &backup) {
+                let (result, reached) = checkpoints_reached_by(|| call(&vault.handle));
+                assert_eq!(result, Err(FfiVaultError::Locked), "{what}: {name}");
+                assert_eq!(reached, [], "{what}: {name}");
+            }
+            vault.assert_file_untouched(what);
+
+            // Locking again is nothing, as ever; and the file is the vault
+            // it was, under the key it was sealed with.
+            vault.handle.lock();
+            vault.assert_locked_and_wiped(what);
+            assert_eq!(vault.ids_in_file().len(), 2, "{what}");
+        }
+    }
+
+    #[test]
     fn lock_overwrites_the_key_and_every_seed_where_they_are_before_it_empties_the_handle() {
         // A vault opened from its file, with three accounts in it.
         let dir = unique_temp_dir("lock-wipes-in-place");
@@ -6942,7 +7415,9 @@ mod tests {
         {
             let guard = handle.guard();
             let VaultState { path: _, vault_key: _, contents, waiting_import, alive: _ } = unlocked(&guard).unwrap();
-            let vault::VaultContents { vault_id: _, entries: _, tombstones: _, carried: _ } = contents;
+            // (`contents` is the vault itself in the one type that lets it
+            // be read and not changed: a wrapper of exactly its size.)
+            let vault::VaultContents { vault_id: _, entries: _, tombstones: _, carried: _ } = &**contents;
             // A waiting import is a number, a time, and the prepared
             // import — whose seeds are its entries' secrets, each a
             // `SecretString` in an allocation of its own (`vault`'s tests
@@ -7103,7 +7578,7 @@ mod tests {
 
         let guard = handle.guard();
         let state = guard.as_ref().unwrap();
-        let mut differing = state.contents.clone();
+        let mut differing = state.contents.a_copy_to_change();
         differing.entries[0].secret = "KRSXG5CTMVRXEZLU".into();
         let sealed = vault::seal_vault(&differing, &state.vault_key).unwrap();
         assert_eq!(
@@ -9148,6 +9623,163 @@ mod tests {
         );
     }
 
+    // ---- A change that is broken off (2026-12-13) --------------------------------
+    //
+    // A panic in an exported call does not end the app: the shell says one
+    // fixed sentence and stays open, with the vault unlocked, and the next
+    // call uses whatever the handle has in memory. So what it has there
+    // must be what the file holds. Until now a changing method changed the
+    // vault where it was and undid that only if the save returned an error;
+    // a panic in the save left the change in memory — an account listed,
+    // and showing codes, that was gone at the next unlock.
+
+    /// The names of the calls in the table that change the vault and save
+    /// it — every one but the readers and `cancel_import` — each with its
+    /// place in the table.
+    fn the_calls_that_save(backup: &[u8]) -> Vec<(usize, &'static str)> {
+        let vault = LockTestVault::new("broken-off-names");
+        one_call_of_every_method(&vault, backup)
+            .iter()
+            .map(|(name, _)| *name)
+            .enumerate()
+            .filter(|(_, name)| !only_reads(name) && *name != "cancel_import")
+            .collect()
+    }
+
+    #[test]
+    fn a_change_broken_off_at_any_point_of_its_save_leaves_the_vault_in_memory_exactly_as_it_was() {
+        // Every exported method that changes the vault — the six changes,
+        // the eight imports, and the import that is resolved — broken off
+        // by a panic at each point of its save up to the rename: before
+        // anything is sealed, once the sealed bytes have been read back,
+        // and with the temporary file written and about to take the vault
+        // file's place.
+        let backup = a_backup();
+        let calls = the_calls_that_save(&backup);
+        let points = [SavePoint::Sealing, SavePoint::ReadBack, SavePoint::Renaming];
+        let where_its_secrets_are = |handle: &VaultHandle| where_the_secrets_are(unlocked(&handle.guard()).unwrap());
+
+        for (index, name) in &calls {
+            for (reached_before_it, point) in points.iter().enumerate() {
+                let what = format!("{name}, broken off at {point:?}");
+                let vault = LockTestVault::new("broken-off");
+                let (_, call) = one_call_of_every_method(&vault, &backup).swap_remove(*index);
+                let before = vault_in_memory(&vault.handle);
+                let listed_before = vault.handle.list_entries().unwrap();
+                let where_before = where_its_secrets_are(&vault.handle);
+
+                let reached = broken_off_at(*point, || call(&vault.handle));
+                assert_eq!(reached, points[..=reached_before_it], "{what}: the save got that far, and no further");
+
+                // The vault in memory is exactly what it was before the
+                // call: every entry and every field of it, the order, the
+                // markers of deleted entries, the counters, what is
+                // carried. And it is not a copy that was put back — the
+                // key and every seed are where they were: nothing touched
+                // it.
+                assert_eq!(vault_in_memory(&vault.handle), before, "{what}");
+                assert_eq!(where_its_secrets_are(&vault.handle), where_before, "{what}");
+                // The file is byte for byte what it was, and alone in its
+                // directory: the temporary file, if one was written, is
+                // gone again.
+                vault.assert_file_untouched(&what);
+                // Nothing is left waiting: an import that was being
+                // resolved is used up, and wiped, by the call that was
+                // broken off.
+                assert!(!has_a_waiting_import(&vault.handle), "{what}");
+
+                // It was a panic with the handle's mutex held, and no later
+                // call notices: the vault is open, lists what it listed and
+                // shows its codes…
+                assert!(vault.handle.inner.is_poisoned(), "{what}");
+                assert!(vault.state.upgrade().is_some(), "{what}: the vault itself was dropped");
+                assert_eq!(vault.handle.list_entries().unwrap(), listed_before, "{what}");
+                assert_eq!(vault.handle.current_code(vault.totp.id.clone()).unwrap().code.len(), 6, "{what}");
+                // …and the same call, made again, does its work and saves
+                // it: the file is replaced, and holds what memory holds.
+                let (result, checkpoints) = checkpoints_reached_by(|| call(&vault.handle));
+                assert_eq!(result, Ok(()), "{what}: the same call again");
+                assert!(checkpoints.contains(&Checkpoint::ReplacingFile), "{what}: the same call again saves");
+                assert_ne!(std::fs::read(&vault.path).unwrap(), vault.file_before, "{what}: the same call again saves");
+                assert_ne!(vault_in_memory(&vault.handle), before, "{what}: the same call again changes the vault");
+                assert_eq!(vault_in_the_file(&vault.path, &LOCK_TEST_KEY), vault_in_memory(&vault.handle), "{what}");
+                assert_eq!(file_names_in(&vault.dir), vec![VAULT_FILE_NAME.to_string()], "{what}");
+
+                // A lock still overwrites the key and every seed where
+                // they are, and empties the handle.
+                let before_the_lock = where_its_secrets_are(&vault.handle);
+                assert_eq!(lock_and_look(&vault.handle, &before_the_lock), 1, "{what}");
+                vault.assert_locked_and_wiped(&what);
+            }
+        }
+        // Six changes, eight imports and the import that is resolved.
+        assert_eq!(calls.len(), 15);
+    }
+
+    #[test]
+    fn a_lock_straight_after_a_change_was_broken_off_wipes_the_vault_where_it_always_was() {
+        // The shell may lock the moment it is told a call was broken off.
+        // The vault it wipes is the one the call found — at the addresses
+        // it had before the call, not a copy that an undo put in its
+        // place — and nothing of the change is anywhere.
+        let backup = a_backup();
+        for (index, name) in the_calls_that_save(&backup) {
+            let vault = LockTestVault::new("broken-off-then-locked");
+            let (_, call) = one_call_of_every_method(&vault, &backup).swap_remove(index);
+            let where_before = where_the_secrets_are(unlocked(&vault.handle.guard()).unwrap());
+
+            broken_off_at(SavePoint::Renaming, || call(&vault.handle));
+            assert_eq!(lock_and_look(&vault.handle, &where_before), 1, "{name}");
+            vault.assert_locked_and_wiped(name);
+            vault.assert_file_untouched(name);
+            assert_eq!(vault.ids_in_file().len(), 2, "{name}: the file opens, with what it had");
+        }
+    }
+
+    #[test]
+    fn a_change_broken_off_after_the_file_was_replaced_is_in_the_file_and_not_yet_in_memory() {
+        // The other direction, and all that remains of it. Between the
+        // rename that replaces the file and the swap that replaces the
+        // vault in memory, the app does nothing that can fail or unwind
+        // (`Committed::save`). This test makes something fail exactly
+        // there — which only a test build can — to say what a break in
+        // that window would mean: the *file* is ahead. The change is in
+        // the file, whole; the vault in memory is still as it was before
+        // the call; and the shell has been told the call was broken off.
+        let backup = a_backup();
+        let every_point = [SavePoint::Sealing, SavePoint::ReadBack, SavePoint::Renaming, SavePoint::Renamed];
+        for (index, name) in the_calls_that_save(&backup) {
+            let vault = LockTestVault::new("broken-off-after-the-rename");
+            let (_, call) = one_call_of_every_method(&vault, &backup).swap_remove(index);
+            let before = vault_in_memory(&vault.handle);
+
+            assert_eq!(broken_off_at(SavePoint::Renamed, || call(&vault.handle)), every_point, "{name}");
+
+            // Memory: as it was before the call. (After a delete broken
+            // off here, that is an entry the file no longer holds.)
+            assert_eq!(vault_in_memory(&vault.handle), before, "{name}");
+            // The file: replaced, complete, alone in its directory — and
+            // holding the change. A session that starts now opens that.
+            assert_eq!(file_names_in(&vault.dir), vec![VAULT_FILE_NAME.to_string()], "{name}");
+            let in_the_file = vault_in_the_file(&vault.path, &LOCK_TEST_KEY);
+            assert_ne!(in_the_file, before, "{name}: the change is in the file");
+
+            // In this session the next change is made to the vault in
+            // memory and saved: from then on the file holds what memory
+            // holds again, and the change that was broken off is in
+            // neither. (The handle works, and nothing is left waiting.)
+            assert!(!has_a_waiting_import(&vault.handle), "{name}");
+            let mut one_more = sample_draft();
+            one_more.account = "added after the break".to_string();
+            let added = vault.handle.add_entry(one_more).unwrap();
+            let after = vault_in_memory(&vault.handle);
+            assert_eq!(after.entries.len(), before.entries.len() + 1, "{name}");
+            assert_eq!(after.entries.last().map(|e| e.id.to_string()), Some(added.id), "{name}");
+            assert_eq!(after.entries[..before.entries.len()], before.entries[..], "{name}");
+            assert_eq!(vault_in_the_file(&vault.path, &LOCK_TEST_KEY), after, "{name}");
+        }
+    }
+
     #[test]
     fn a_save_that_fails_while_resolving_leaves_the_file_and_the_vault_as_they_were_and_the_import_is_gone() {
         let vault = AskingVault::new("asking-save-fails");
@@ -10104,14 +10736,18 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_from_elsewhere_with_two_accounts_under_one_id_brings_in_the_newer_and_says_of_the_other_only_that_one_was_skipped() {
+    fn a_backup_from_elsewhere_with_two_accounts_under_one_id_brings_in_both_the_second_under_a_new_id() {
         // No file this app writes holds an `id` twice. One from elsewhere
         // may, and the entries under that `id` need not be the same
-        // account. The import reads such a file as holding the newest
-        // entry of each `id` (`FORMAT.md` §6): the other account is not
-        // imported, is not asked about, and — being an entry a code could
-        // come from — is not among the rows of entries left out either.
-        // The report's `skipped` is the only trace of it.
+        // account. Until 2026-12-13 such a file was read as holding the
+        // newest entry of each `id`: this one said "1 added, 1 skipped",
+        // and alice — another account, with another secret — was not in
+        // the vault, with nothing but that count to say so. By the
+        // owner's decision of that day (`FORMAT.md` §6 and §10), entries
+        // under one `id` with different secrets are different accounts
+        // and every one comes in: the first in the file under that `id`,
+        // the others under new ones. With the same secret they are one
+        // entry held twice, and the newer stands.
         let dir = unique_temp_dir("asking-one-id-twice");
         let path = dir.join(VAULT_FILE_NAME);
         let handle = open_handle(&path, &ASKING_KEY);
@@ -10121,13 +10757,248 @@ mod tests {
         let mut bob = live_entry_json(id, "bob", "KRSXG5CTMVRXEZLU");
         bob["updated_at"] = json!(6);
 
-        let result = handle.import_ferrumvault(export_holding(vec![alice, bob]), IMPORT_PASSPHRASE.to_string()).unwrap();
+        let two_accounts = || export_holding(vec![alice.clone(), bob.clone()]);
+        let result = handle.import_ferrumvault(two_accounts(), IMPORT_PASSPHRASE.to_string()).unwrap();
         assert_eq!(result.total, 2);
         assert_eq!(result.skipped, [], "no row: neither entry was left out by rule 6 or 7");
-        assert_eq!(result.outcome, FfiImportOutcome::Imported { report: FfiMergeReport { added: 1, updated: 0, skipped: 1 } });
-        let accounts: Vec<String> = handle.list_entries().unwrap().into_iter().map(|e| e.account).collect();
-        assert_eq!(accounts, ["bob"], "alice — another account, with another secret — is not in the vault");
-        assert_eq!(entries_on_disk(&path, &ASKING_KEY).len(), 1);
+        assert_eq!(result.outcome, FfiImportOutcome::Imported { report: FfiMergeReport { added: 2, updated: 0, skipped: 0 } });
+        let listed = handle.list_entries().unwrap();
+        let mut accounts: Vec<(&str, bool)> = listed.iter().map(|e| (e.account.as_str(), e.id == id.to_string())).collect();
+        accounts.sort();
+        assert_eq!(accounts, [("alice", true), ("bob", false)], "the first in the file has the id; the other a new one");
+        // Both seeds are in the file on disk, each on an id of its own.
+        let stored = entries_on_disk(&path, &ASKING_KEY);
+        let mut seeds: Vec<&str> = stored.iter().map(|e| e.secret.expose().as_str()).collect();
+        seeds.sort();
+        assert_eq!(seeds, ["JBSWY3DPEHPK3PXP", "KRSXG5CTMVRXEZLU"]);
+        assert_ne!(stored[0].id, stored[1].id);
+
+        // The same file again: both are there, and nothing is added or
+        // asked.
+        let again = handle.import_ferrumvault(two_accounts(), IMPORT_PASSPHRASE.to_string()).unwrap();
+        assert_eq!(again.outcome, FfiImportOutcome::Imported { report: FfiMergeReport { added: 0, updated: 0, skipped: 2 } });
+        assert_eq!(handle.list_entries().unwrap(), listed);
+
+        // Into another vault, with a third entry under that id: alice's
+        // secret again, renamed and changed later. That is her entry held
+        // twice — the newer stands, the older is the one entry skipped —
+        // and bob still comes in.
+        let other_path = dir.join("other.ferrumvault");
+        let other = open_handle(&other_path, &ASKING_KEY);
+        let mut alice_later = alice.clone();
+        alice_later["account"] = json!("alice@work");
+        alice_later["updated_at"] = json!(9);
+        let result = other.import_ferrumvault(export_holding(vec![alice, bob, alice_later]), IMPORT_PASSPHRASE.to_string()).unwrap();
+        assert_eq!((result.total, result.skipped.len()), (3, 0));
+        assert_eq!(result.outcome, FfiImportOutcome::Imported { report: FfiMergeReport { added: 2, updated: 0, skipped: 1 } });
+        let listed = other.list_entries().unwrap();
+        let mut accounts: Vec<(&str, bool)> = listed.iter().map(|e| (e.account.as_str(), e.id == id.to_string())).collect();
+        accounts.sort();
+        assert_eq!(accounts, [("alice@work", true), ("bob", false)]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- An import that changes nothing writes nothing (2026-12-13) --------
+
+    #[test]
+    fn an_import_that_leaves_the_vault_as_it_was_does_not_replace_the_vault_file() {
+        // Seen in an upgrade rehearsal: a backup exported and imported
+        // straight back said "0 added, 0 updated, N skipped" — and the
+        // vault file had been replaced all the same. It is the only copy;
+        // there is no reason to replace it for nothing.
+        let dir = unique_temp_dir("no-change-no-write");
+        let path = dir.join(VAULT_FILE_NAME);
+        let handle = open_handle(&path, &ASKING_KEY);
+        handle.add_entry(draft_for("alice", "JBSWY3DPEHPK3PXP")).unwrap();
+        let bob = handle.add_entry(draft_for("bob", "KRSXG5CTMVRXEZLU")).unwrap();
+        handle.add_entry(draft_for("carol", "MZXW6YTBOI")).unwrap();
+        // (One deleted, so that the vault has a tombstone to keep.)
+        handle.delete_entry(bob.id.clone()).unwrap();
+        let backup = handle.export_to_passphrase(IMPORT_PASSPHRASE.to_string()).unwrap();
+
+        let as_it_is = |handle: &VaultHandle| {
+            (
+                handle.list_entries().unwrap(),
+                tombstones_of(handle),
+                handle.has_changed_since(0).unwrap(),
+                handle.has_changed_since(now_unix() + 60).unwrap(),
+            )
+        };
+        let file_before = std::fs::read(&path).unwrap();
+        let vault_before = as_it_is(&handle);
+        assert_eq!((vault_before.0.len(), vault_before.1.len(), vault_before.2, vault_before.3), (2, 1, true, false));
+
+        // Imported straight back. It is read, decided and reported as it
+        // always was — and nothing is written: every save draws a new
+        // nonce, so a file that is byte for byte the same was not replaced.
+        let (result, reached) =
+            checkpoints_reached_by(|| handle.import_ferrumvault(backup.clone(), IMPORT_PASSPHRASE.to_string()).unwrap());
+        assert_eq!((result.total, result.skipped.len()), (2, 0));
+        assert_eq!(result.outcome, FfiImportOutcome::Imported { report: FfiMergeReport { added: 0, updated: 0, skipped: 2 } });
+        assert_eq!(reached, [Checkpoint::ImportRead], "no file was replaced");
+        assert_eq!(std::fs::read(&path).unwrap(), file_before);
+        assert_eq!(file_names_in(&dir), vec![VAULT_FILE_NAME.to_string()]);
+        assert_eq!(as_it_is(&handle), vault_before);
+        assert!(!has_a_waiting_import(&handle));
+
+        // The same through a question. Alice's account with eight digits
+        // is asked about; "keep the phone's" — with nothing else in the
+        // file — leaves the vault as it was. The import is ended, and its
+        // seeds overwritten where they are, exactly as when it wrote; the
+        // report is the same; and it is used up.
+        let alices_with_eight_digits = asking_about(&draft_for("alice", "JBSWY3DPEHPK3PXP"), "&digits=8");
+        let (import_id, conflicts) = waiting_import_of(&handle, &alices_with_eight_digits);
+        assert_eq!(conflicts.len(), 1);
+        let (report, reached) = checkpoints_reached_by(|| {
+            while_watching_the_waiting_import_go("keeping the phone's, with nothing to write", &handle, || {
+                handle.resolve_import(import_id, vec![FfiConflictChoice::KeepPhone])
+            })
+        });
+        assert_eq!(report, Ok(FfiMergeReport { added: 0, updated: 0, skipped: 1 }));
+        assert_eq!(reached, [], "no file was replaced");
+        assert_eq!(std::fs::read(&path).unwrap(), file_before);
+        assert_eq!(as_it_is(&handle), vault_before);
+        assert!(!has_a_waiting_import(&handle));
+        assert_eq!(handle.resolve_import(import_id, vec![FfiConflictChoice::KeepPhone]), Err(FfiVaultError::NoImportWaiting));
+
+        // Whatever does change the vault is written, as before — by the
+        // call that changes it, and all of it. An answer that edits:
+        let (import_id, _) = waiting_import_of(&handle, &alices_with_eight_digits);
+        let (report, reached) = checkpoints_reached_by(|| handle.resolve_import(import_id, vec![FfiConflictChoice::UseFile]));
+        assert_eq!(report, Ok(FfiMergeReport { added: 0, updated: 1, skipped: 0 }));
+        assert_eq!(reached, [Checkpoint::ReplacingFile]);
+        let after_the_edit = std::fs::read(&path).unwrap();
+        assert_ne!(after_the_edit, file_before);
+        assert!(entries_on_disk(&path, &ASKING_KEY).iter().any(|e| e.account == "alice" && e.digits == 8));
+
+        // An entry that comes back over its tombstone — which the backup
+        // made after the delete does not hold, and a file from before it
+        // does:
+        let bobs = live_entry_json(Uuid::parse_str(&bob.id).unwrap(), "bob", "KRSXG5CTMVRXEZLU");
+        let (result, reached) = checkpoints_reached_by(|| {
+            handle.import_ferrumvault(export_holding(vec![bobs.clone()]), IMPORT_PASSPHRASE.to_string()).unwrap()
+        });
+        assert_eq!(result.outcome, FfiImportOutcome::Imported { report: FfiMergeReport { added: 1, updated: 0, skipped: 0 } });
+        assert_eq!(reached, [Checkpoint::ImportRead, Checkpoint::ReplacingFile]);
+        let saved = vault::open_vault(&std::fs::read(&path).unwrap(), &crypto::VaultKey::from_bytes(ASKING_KEY)).unwrap();
+        assert_eq!((saved.entries.len(), saved.tombstones.len()), (3, 0));
+
+        // And that file again, now that bob is back, changes nothing and
+        // writes nothing.
+        let file_before = std::fs::read(&path).unwrap();
+        let (result, reached) = checkpoints_reached_by(|| {
+            handle.import_ferrumvault(export_holding(vec![bobs.clone()]), IMPORT_PASSPHRASE.to_string()).unwrap()
+        });
+        assert_eq!(result.outcome, FfiImportOutcome::Imported { report: FfiMergeReport { added: 0, updated: 0, skipped: 1 } });
+        assert_eq!(reached, [Checkpoint::ImportRead]);
+        assert_eq!(std::fs::read(&path).unwrap(), file_before);
+
+        // The handle that was told nothing changed holds what the file
+        // holds: reopened, the vault is the same.
+        let listed = handle.list_entries().unwrap();
+        drop(handle);
+        assert_eq!(open_handle(&path, &ASKING_KEY).list_entries().unwrap(), listed);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_import_that_brings_nothing_makes_no_vault_file_and_leaves_what_opening_changed_for_the_next_save() {
+        // Two things the write of an import that changed nothing also did,
+        // and no longer does. Neither was what it was for.
+        //
+        // A vault that has no file yet — a first run, before the first
+        // account — gets none from an import that brings nothing. (It used
+        // to get a file holding an empty vault.)
+        let dir = unique_temp_dir("no-change-no-file");
+        let path = dir.join(VAULT_FILE_NAME);
+        let handle = open_handle(&path, &ASKING_KEY);
+        let nothing_usable = handle.import_plain_otpauth_list("not a link\n".to_string()).unwrap();
+        assert_eq!(nothing_usable.outcome, FfiImportOutcome::Imported { report: FfiMergeReport::default() });
+        assert_eq!(nothing_usable.bad_lines.len(), 1);
+        assert_eq!(file_names_in(&dir), Vec::<String>::new());
+        // The first account is what makes it, as before.
+        let alice = handle.add_entry(draft_for("alice", "JBSWY3DPEHPK3PXP")).unwrap();
+        assert_eq!(file_names_in(&dir), vec![VAULT_FILE_NAME.to_string()]);
+        drop(handle);
+
+        // What opening a vault changes in memory only — here, a tombstone
+        // over ninety days old, dropped — has always waited for the next
+        // save to reach the file. An import that changes nothing is not
+        // one; the next change is.
+        let key = crypto::VaultKey::from_bytes(ASKING_KEY);
+        let mut contents = vault::open_vault(&std::fs::read(&path).unwrap(), &key).unwrap();
+        let expired = vault::Tombstone { id: Uuid::new_v4(), deleted_at: now_unix() - 91 * 24 * 60 * 60 };
+        contents.tombstones.push(expired);
+        std::fs::write(&path, vault::seal_vault(&contents, &key).unwrap()).unwrap();
+        let file_before = std::fs::read(&path).unwrap();
+
+        let handle = open_handle(&path, &ASKING_KEY);
+        assert_eq!(tombstones_of(&handle), Vec::new(), "dropped on open");
+        let as_the_vault_has_it = asking_about(&draft_for("alice", "JBSWY3DPEHPK3PXP"), "");
+        let (again, reached) = checkpoints_reached_by(|| handle.import_plain_otpauth_list(as_the_vault_has_it).unwrap());
+        assert_eq!(again.outcome, FfiImportOutcome::Imported { report: FfiMergeReport { added: 0, updated: 0, skipped: 1 } });
+        assert_eq!(reached, [Checkpoint::ImportRead]);
+        assert_eq!(std::fs::read(&path).unwrap(), file_before, "the file is as it was, the old marker still in it");
+
+        handle.set_favorite(alice.id, true).unwrap();
+        assert_eq!(vault::open_vault(&std::fs::read(&path).unwrap(), &key).unwrap().tombstones, Vec::new());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_import_that_changes_nothing_does_not_need_the_vault_file_to_be_writable_and_one_that_does_still_fails_whole() {
+        use std::os::unix::fs::PermissionsExt;
+
+        /// Puts the directory's permissions back even if an assertion
+        /// below fails, so the test never leaves an undeletable directory.
+        struct ReadOnlyDir<'a>(&'a Path);
+        impl Drop for ReadOnlyDir<'_> {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+
+        let dir = unique_temp_dir("no-change-read-only-dir");
+        let path = dir.join(VAULT_FILE_NAME);
+        let handle = open_handle(&path, &ASKING_KEY);
+        handle.add_entry(draft_for("alice", "JBSWY3DPEHPK3PXP")).unwrap();
+        let file_before = std::fs::read(&path).unwrap();
+        let entries_before = handle.list_entries().unwrap();
+        let as_the_vault_has_it = asking_about(&draft_for("alice", "JBSWY3DPEHPK3PXP"), "");
+        let something_new = asking_about(&draft_for("bob", "KRSXG5CTMVRXEZLU"), "");
+
+        {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let _restore = ReadOnlyDir(&dir);
+            // (Permission bits do not bind a privileged user: then this
+            // test cannot make a write fail, and has nothing to show.)
+            let probe = dir.join("probe");
+            if std::fs::File::create(&probe).is_ok() {
+                let _ = std::fs::remove_file(&probe);
+            } else {
+                // Nothing to write: nothing fails. (Until 2026-12-13 this
+                // was an I/O error — for an import that had nothing to
+                // save.)
+                let unchanged = handle.import_plain_otpauth_list(as_the_vault_has_it).unwrap();
+                assert_eq!(
+                    unchanged.outcome,
+                    FfiImportOutcome::Imported { report: FfiMergeReport { added: 0, updated: 0, skipped: 1 } }
+                );
+
+                // Something to write: it fails as every save does, and
+                // none of the import is anywhere — not in the file and not
+                // in memory.
+                let failed = handle.import_plain_otpauth_list(something_new).unwrap_err();
+                assert!(matches!(failed, FfiVaultError::Io(_)), "expected an I/O error, got {failed:?}");
+                assert_eq!(std::fs::read(&path).unwrap(), file_before);
+                assert_eq!(handle.list_entries().unwrap(), entries_before);
+                assert!(!has_a_waiting_import(&handle));
+            }
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -82,8 +82,8 @@
 //! keeps its dates, and one dated in the future — by a clock that was
 //! wrong, or on purpose — would be stored, shown and exported as a change
 //! that has not happened yet, and would mislead whatever goes by dates:
-//! of two entries a file holds under one `id`, the newer is the one an
-//! import considers (`FORMAT.md` §6).
+//! of two entries a file holds under one `id` with one secret, the newer
+//! is the one an import considers (`FORMAT.md` §6).
 //!
 //! (When this was written the stakes were higher: until 2026-12-12 an
 //! imported entry whose `id` was live in the vault replaced it if its
@@ -406,7 +406,8 @@ mod tests {
         let (unchecked, _) = vault::prepare_import(&empty, in_the_future()).apply(&empty, &[], 1_000).unwrap();
         assert_eq!(unchecked.entries[0].updated_at, i64::MAX);
 
-        // Of two entries a file holds under one id, the newer is the one
+        // Of two entries a file holds under one id with one secret, the
+        // newer is the one
         // considered. Dated in the future, neither is newer than the
         // other — both were changed, at the latest, now — and it is the
         // first. Unchecked, the later date wins.

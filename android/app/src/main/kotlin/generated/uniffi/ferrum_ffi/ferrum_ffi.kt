@@ -1024,7 +1024,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ferrum_ffi_checksum_func_passphrase_strength() and 0xFFFF) != 34830) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_add_entry() and 0xFFFF) != 33701) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_add_entry() and 0xFFFF) != 16934) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_cancel_import() and 0xFFFF) != 32101) {
@@ -1033,7 +1033,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_current_code() and 0xFFFF) != 25139) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_delete_entry() and 0xFFFF) != 16444) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_delete_entry() and 0xFFFF) != 51980) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_entries_blocking_export() and 0xFFFF) != 52693) {
@@ -1054,10 +1054,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_find_duplicate() and 0xFFFF) != 36098) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_generate_hotp_code() and 0xFFFF) != 1547) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_generate_hotp_code() and 0xFFFF) != 21393) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_has_changed_since() and 0xFFFF) != 25918) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_has_changed_since() and 0xFFFF) != 39746) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_aegis() and 0xFFFF) != 28750) {
@@ -1069,7 +1069,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_ente() and 0xFFFF) != 33136) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_ferrumvault() and 0xFFFF) != 55946) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_ferrumvault() and 0xFFFF) != 52055) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_import_google_migration() and 0xFFFF) != 49185) {
@@ -1087,25 +1087,25 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_list_entries() and 0xFFFF) != 39432) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_lock() and 0xFFFF) != 6616) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_lock() and 0xFFFF) != 7558) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_next_code() and 0xFFFF) != 63187) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_reorder() and 0xFFFF) != 60383) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_reorder() and 0xFFFF) != 33094) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_resolve_import() and 0xFFFF) != 5159) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_resolve_import() and 0xFFFF) != 10687) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_set_favorite() and 0xFFFF) != 32257) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_set_favorite() and 0xFFFF) != 32295) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_update_entry() and 0xFFFF) != 60256) {
+    if ((lib.uniffi_ferrum_ffi_checksum_method_vaulthandle_update_entry() and 0xFFFF) != 21026) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ferrum_ffi_checksum_constructor_vaulthandle_new() and 0xFFFF) != 21520) {
+    if ((lib.uniffi_ferrum_ffi_checksum_constructor_vaulthandle_new() and 0xFFFF) != 18034) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -1537,6 +1537,21 @@ public object FfiConverterByteArray: FfiConverterRustBuffer<ByteArray> {
  *
  * What is behind the mutex is the open vault, or — once the handle has
  * been locked — `None`. See "Locking" in this module's documentation.
+ *
+ * **A call that is broken off.** A call on this handle can end by a
+ * panic, which reaches the shell as UniFFI's internal error and not as an
+ * [`FfiVaultError`]. The handle stays open and every later call works.
+ * No call changes the vault in memory where it is: a change is made to a
+ * copy, which takes the vault's place only once the file has been
+ * replaced. So if the call was broken off before its save had gone
+ * through, the vault in memory and the file are exactly as they were
+ * before it; if after, the change is in both and only the call's result
+ * was lost. (Between the two there is an instant — the file replaced,
+ * memory not yet — in which nothing is done that can fail; were a call
+ * ever broken off there, the file would hold the change and memory would
+ * not.) The shell cannot tell which: after such an error, read the list
+ * again and assume neither. An import that was waiting for choices is
+ * ended by any call that changes the vault, broken off or not.
  */
 public interface VaultHandleInterface {
     
@@ -1559,6 +1574,10 @@ public interface VaultHandleInterface {
      *
      * Adding is not refused for an account the vault already has — that
      * is what [`Self::find_duplicate`] is for, and the user may keep both.
+     *
+     * If the save fails, nothing was added. If the call is broken off
+     * before its save has gone through, the vault in memory is as it was
+     * before the call (see "A call that is broken off" on [`VaultHandle`]).
      */
     fun `addEntry`(`draft`: FfiEntryDraft): FfiEntry
     
@@ -1601,6 +1620,8 @@ public interface VaultHandleInterface {
      *
      * If the save fails, nothing was deleted: the entry is still in the
      * file and still in the list.
+     * If the call is broken off before its save has gone through, the
+     * same: the vault in memory is as it was before the call.
      */
     fun `deleteEntry`(`id`: kotlin.String)
     
@@ -1778,10 +1799,11 @@ public interface VaultHandleInterface {
      * time-derived and has no "generate and advance" concept the way
      * HOTP does.
      *
-     * Follows the same lock-mutate-persist-rollback-on-failure pattern as
-     * [`Self::update_entry`]/[`Self::set_favorite`]: if persisting fails,
-     * the in-memory counter is rolled back to its previous value so it is
-     * never left ahead of what's actually on disk.
+     * The counter is advanced in a copy of the vault that is saved before
+     * it takes the vault's place, and before the code is handed out: if
+     * the save fails, or the call is broken off before its save has gone
+     * through, no code is returned and the counter in memory is what it
+     * was before the call — never ahead of what is on disk.
      */
     fun `generateHotpCode`(`entryId`: kotlin.String): FfiCode
     
@@ -1799,8 +1821,10 @@ public interface VaultHandleInterface {
      * dates, also when it comes in under a new `id`. (An account from
      * another app's file is dated at its import, and one restored over
      * its deletion, or edited by an answer, is dated then: those count.)
-     * Whether the reminder should speak after such an import is open
-     * (`docs/FIXPLAN.md`, 2026-12-12).
+     * The reminder is to speak after such an import all the same, and
+     * that is the shell's to see to, not this method's (owner's decision
+     * of 2026-12-13): each app records "an import changed the vault at T"
+     * beside its last-export time.
      *
      * Fails with [`FfiVaultError::Locked`] — and only with that — once the
      * handle has been locked: a locked handle cannot say.
@@ -1877,8 +1901,9 @@ public interface VaultHandleInterface {
      * **What the result says** — and the same holds for every `import_*`
      * method. Its `outcome` is one of two things:
      *
-     * - [`FfiImportOutcome::Imported`]: the import has been merged, read
-     * back and saved, and `report` is what it did;
+     * - [`FfiImportOutcome::Imported`]: the import has been merged and —
+     * if it changed anything in the vault — read back and saved, and
+     * `report` is what it did;
      * - [`FfiImportOutcome::NeedsChoices`]: the file holds entries this
      * vault already has — under the same `id`, or as the same account
      * (secret, issuer and account name) under another — and offers
@@ -1930,7 +1955,9 @@ public interface VaultHandleInterface {
      * Slow (one Argon2id derivation): call it off the main thread. The
      * vault is not held while the file is opened; if the handle is locked
      * meanwhile, the import fails with [`FfiVaultError::Locked`] and
-     * nothing is merged, written or left waiting. The same holds for every
+     * nothing is merged, written or left waiting. If the call is broken
+     * off before its save has gone through, the vault in memory is as it
+     * was before it, and no import is left waiting. Both hold for every
      * `import_*` method. The core's copy of `passphrase` is overwritten
      * before this returns.
      */
@@ -2049,6 +2076,10 @@ public interface VaultHandleInterface {
      * until that call lets go — normally the time of one save; at the very
      * most, the merge and save of a large import. Calling it again, on
      * this thread or another, does nothing.
+     * If this call is itself broken off — no way is known — the handle
+     * is locked all the same: it holds nothing, every later call fails
+     * with [`FfiVaultError::Locked`], and what it held was overwritten as
+     * it was dropped.
      *
      * What this cannot reach is anything the shell was given: a code, an
      * `otpauth://` link, an export — including the result of a call that
@@ -2086,6 +2117,10 @@ public interface VaultHandleInterface {
      * malformed UUID or doesn't name a live entry — the same fail-closed,
      * validate-before-mutate discipline every other mutating method here
      * follows.
+     *
+     * If the save fails, no entry was moved. If the call is broken off
+     * before its save has gone through, the vault in memory is as it was
+     * before the call (see "A call that is broken off" on [`VaultHandle`]).
      */
     fun `reorder`(`orderedIds`: List<kotlin.String>)
     
@@ -2100,8 +2135,13 @@ public interface VaultHandleInterface {
      * `rest` said, each account that was asked about is dealt with as
      * chosen ([`FfiConflictChoice`] — `UseFile` changes on the phone's
      * entry exactly what that conflict's `differs` named), the result is
-     * read back, and the vault file is replaced. All of it, or — if the save fails — none of
+     * read back, and the vault file is replaced — unless nothing in the
+     * vault changed (every answer `KeepPhone`, and nothing else to add):
+     * then nothing is written. All of it, or — if the save fails — none of
      * it: the file and the vault in memory are then exactly as they were.
+     * If the call is broken off before its save has gone through, the
+     * vault in memory is likewise as it was, and the import is used up
+     * (below).
      * The report returned is for the whole import.
      *
      * **The import is used up by this call, whether or not the save
@@ -2149,6 +2189,10 @@ public interface VaultHandleInterface {
      * Toggles `favorite` on an existing entry and bumps `updated_at`
      * (FR-OR-2). See [`Self::list_entries`] for how `favorite` affects
      * display order.
+     *
+     * If the save fails, nothing was changed. If the call is broken off
+     * before its save has gone through, the vault in memory is as it was
+     * before the call (see "A call that is broken off" on [`VaultHandle`]).
      */
     fun `setFavorite`(`id`: kotlin.String, `favorite`: kotlin.Boolean): FfiEntry
     
@@ -2171,6 +2215,10 @@ public interface VaultHandleInterface {
      * measured, so an entry that already holds a longer text — from
      * before the limits, or from a later version — can still have its
      * other fields edited, and that text shortened.
+     *
+     * If the save fails, nothing was edited. If the call is broken off
+     * before its save has gone through, the vault in memory is as it was
+     * before the call (see "A call that is broken off" on [`VaultHandle`]).
      */
     fun `updateEntry`(`id`: kotlin.String, `issuer`: kotlin.String?, `account`: kotlin.String, `note`: kotlin.String?): FfiEntry
     
@@ -2185,6 +2233,21 @@ public interface VaultHandleInterface {
  *
  * What is behind the mutex is the open vault, or — once the handle has
  * been locked — `None`. See "Locking" in this module's documentation.
+ *
+ * **A call that is broken off.** A call on this handle can end by a
+ * panic, which reaches the shell as UniFFI's internal error and not as an
+ * [`FfiVaultError`]. The handle stays open and every later call works.
+ * No call changes the vault in memory where it is: a change is made to a
+ * copy, which takes the vault's place only once the file has been
+ * replaced. So if the call was broken off before its save had gone
+ * through, the vault in memory and the file are exactly as they were
+ * before it; if after, the change is in both and only the call's result
+ * was lost. (Between the two there is an instant — the file replaced,
+ * memory not yet — in which nothing is done that can fail; were a call
+ * ever broken off there, the file would hold the change and memory would
+ * not.) The shell cannot tell which: after such an error, read the list
+ * again and assume neither. An import that was waiting for choices is
+ * ended by any call that changes the vault, broken off or not.
  */
 open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
 {
@@ -2214,7 +2277,7 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * Opens the vault file at `path` using `vault_key` (exactly 32 raw
      * bytes), or — if no file exists there yet — starts a fresh, empty
      * in-memory vault with a freshly generated `vault_id` (first run).
-     * Nothing is written to disk until the first [`Self::add_entry`].
+     * Nothing is written to disk until something is saved.
      *
      * "No file exists there yet" means exactly that: reading the path
      * failed with "not found". Any other failure to read it — the
@@ -2343,6 +2406,10 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      *
      * Adding is not refused for an account the vault already has — that
      * is what [`Self::find_duplicate`] is for, and the user may keep both.
+     *
+     * If the save fails, nothing was added. If the call is broken off
+     * before its save has gone through, the vault in memory is as it was
+     * before the call (see "A call that is broken off" on [`VaultHandle`]).
      */
     @Throws(FfiVaultException::class)override fun `addEntry`(`draft`: FfiEntryDraft): FfiEntry {
             return FfiConverterTypeFfiEntry.lift(
@@ -2423,6 +2490,8 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      *
      * If the save fails, nothing was deleted: the entry is still in the
      * file and still in the list.
+     * If the call is broken off before its save has gone through, the
+     * same: the vault in memory is as it was before the call.
      */
     @Throws(FfiVaultException::class)override fun `deleteEntry`(`id`: kotlin.String)
         = 
@@ -2687,10 +2756,11 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * time-derived and has no "generate and advance" concept the way
      * HOTP does.
      *
-     * Follows the same lock-mutate-persist-rollback-on-failure pattern as
-     * [`Self::update_entry`]/[`Self::set_favorite`]: if persisting fails,
-     * the in-memory counter is rolled back to its previous value so it is
-     * never left ahead of what's actually on disk.
+     * The counter is advanced in a copy of the vault that is saved before
+     * it takes the vault's place, and before the code is handed out: if
+     * the save fails, or the call is broken off before its save has gone
+     * through, no code is returned and the counter in memory is what it
+     * was before the call — never ahead of what is on disk.
      */
     @Throws(FfiVaultException::class)override fun `generateHotpCode`(`entryId`: kotlin.String): FfiCode {
             return FfiConverterTypeFfiCode.lift(
@@ -2721,8 +2791,10 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * dates, also when it comes in under a new `id`. (An account from
      * another app's file is dated at its import, and one restored over
      * its deletion, or edited by an answer, is dated then: those count.)
-     * Whether the reminder should speak after such an import is open
-     * (`docs/FIXPLAN.md`, 2026-12-12).
+     * The reminder is to speak after such an import all the same, and
+     * that is the shell's to see to, not this method's (owner's decision
+     * of 2026-12-13): each app records "an import changed the vault at T"
+     * beside its last-export time.
      *
      * Fails with [`FfiVaultError::Locked`] — and only with that — once the
      * handle has been locked: a locked handle cannot say.
@@ -2851,8 +2923,9 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * **What the result says** — and the same holds for every `import_*`
      * method. Its `outcome` is one of two things:
      *
-     * - [`FfiImportOutcome::Imported`]: the import has been merged, read
-     * back and saved, and `report` is what it did;
+     * - [`FfiImportOutcome::Imported`]: the import has been merged and —
+     * if it changed anything in the vault — read back and saved, and
+     * `report` is what it did;
      * - [`FfiImportOutcome::NeedsChoices`]: the file holds entries this
      * vault already has — under the same `id`, or as the same account
      * (secret, issuer and account name) under another — and offers
@@ -2904,7 +2977,9 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * Slow (one Argon2id derivation): call it off the main thread. The
      * vault is not held while the file is opened; if the handle is locked
      * meanwhile, the import fails with [`FfiVaultError::Locked`] and
-     * nothing is merged, written or left waiting. The same holds for every
+     * nothing is merged, written or left waiting. If the call is broken
+     * off before its save has gone through, the vault in memory is as it
+     * was before it, and no import is left waiting. Both hold for every
      * `import_*` method. The core's copy of `passphrase` is overwritten
      * before this returns.
      */
@@ -3101,6 +3176,10 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * until that call lets go — normally the time of one save; at the very
      * most, the merge and save of a large import. Calling it again, on
      * this thread or another, does nothing.
+     * If this call is itself broken off — no way is known — the handle
+     * is locked all the same: it holds nothing, every later call fails
+     * with [`FfiVaultError::Locked`], and what it held was overwritten as
+     * it was dropped.
      *
      * What this cannot reach is anything the shell was given: a code, an
      * `otpauth://` link, an export — including the result of a call that
@@ -3161,6 +3240,10 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * malformed UUID or doesn't name a live entry — the same fail-closed,
      * validate-before-mutate discipline every other mutating method here
      * follows.
+     *
+     * If the save fails, no entry was moved. If the call is broken off
+     * before its save has gone through, the vault in memory is as it was
+     * before the call (see "A call that is broken off" on [`VaultHandle`]).
      */
     @Throws(FfiVaultException::class)override fun `reorder`(`orderedIds`: List<kotlin.String>)
         = 
@@ -3187,8 +3270,13 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * `rest` said, each account that was asked about is dealt with as
      * chosen ([`FfiConflictChoice`] — `UseFile` changes on the phone's
      * entry exactly what that conflict's `differs` named), the result is
-     * read back, and the vault file is replaced. All of it, or — if the save fails — none of
+     * read back, and the vault file is replaced — unless nothing in the
+     * vault changed (every answer `KeepPhone`, and nothing else to add):
+     * then nothing is written. All of it, or — if the save fails — none of
      * it: the file and the vault in memory are then exactly as they were.
+     * If the call is broken off before its save has gone through, the
+     * vault in memory is likewise as it was, and the import is used up
+     * (below).
      * The report returned is for the whole import.
      *
      * **The import is used up by this call, whether or not the save
@@ -3250,6 +3338,10 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * Toggles `favorite` on an existing entry and bumps `updated_at`
      * (FR-OR-2). See [`Self::list_entries`] for how `favorite` affects
      * display order.
+     *
+     * If the save fails, nothing was changed. If the call is broken off
+     * before its save has gone through, the vault in memory is as it was
+     * before the call (see "A call that is broken off" on [`VaultHandle`]).
      */
     @Throws(FfiVaultException::class)override fun `setFavorite`(`id`: kotlin.String, `favorite`: kotlin.Boolean): FfiEntry {
             return FfiConverterTypeFfiEntry.lift(
@@ -3286,6 +3378,10 @@ open class VaultHandle: Disposable, AutoCloseable, VaultHandleInterface
      * measured, so an entry that already holds a longer text — from
      * before the limits, or from a later version — can still have its
      * other fields edited, and that text shortened.
+     *
+     * If the save fails, nothing was edited. If the call is broken off
+     * before its save has gone through, the vault in memory is as it was
+     * before the call (see "A call that is broken off" on [`VaultHandle`]).
      */
     @Throws(FfiVaultException::class)override fun `updateEntry`(`id`: kotlin.String, `issuer`: kotlin.String?, `account`: kotlin.String, `note`: kotlin.String?): FfiEntry {
             return FfiConverterTypeFfiEntry.lift(
@@ -4242,7 +4338,8 @@ public object FfiConverterTypeFfiImportWarning: FfiConverterRustBuffer<FfiImport
 /**
  * What an import did (`FORMAT.md` §6 rule 5): the counts an import's
  * result screen shows. It exists only for an import that has been carried
- * out and saved — inside [`FfiImportOutcome::Imported`], or returned by
+ * out — and saved, if it changed anything in the vault — inside
+ * [`FfiImportOutcome::Imported`], or returned by
  * `VaultHandle::resolve_import`.
  *
  * It counts the entries the import could use. The lines and records it
@@ -4273,14 +4370,16 @@ data class FfiMergeReport (
      * nothing the phone's entry has not got; or the phone's kept by the
      * user's choice.
      *
-     * The fourth is about the file alone: **an entry whose `id` the file
-     * holds more than once, and which is not the newest of them.** A file
-     * is read as holding one entry of each `id`; the others are counted
-     * here, with no question and no row — also when they are *different
-     * accounts* that a file from elsewhere has put under one `id`, in
-     * which case an account of the file has been left out and this
-     * number is all that says so. No file this app writes holds an `id`
-     * twice, and no importer of another app's format produces one.
+     * The fourth is about the file alone: **an older copy of an entry the
+     * file holds more than once — under one `id`, with one secret.** The
+     * newest of them is the one read; the others are counted here, with
+     * no question and no row, whatever else differs between them. Entries
+     * under one `id` with *different* secrets are different accounts and
+     * are never counted here for that: every one of them is read, and of
+     * those that come in at most one keeps the `id` — the others get a
+     * new one (`FORMAT.md` §6; until 2026-12-13 only the newest entry
+     * under an `id` was read at all). No file this app writes holds an
+     * `id` twice, and no importer of another app's format produces one.
      */
     var `skipped`: kotlin.UInt
     
@@ -4499,9 +4598,10 @@ enum class FfiConflictChoice {
      * comes in **under a new `id`**: from then on they are two separate
      * accounts, and the one that came in has nothing to do with the
      * entry it shared an `id` with. Importing the same file again asks
-     * nothing about it. (So does a file's entry whose `id` is that of
-     * *another* entry of the phone, with another secret: it was asked
-     * about by its account, and its own `id` is taken.)
+     * nothing about it. (So does a file's entry whose `id` is not its own
+     * to come in under — it is that of *another* entry of the phone, with
+     * another secret, or the file itself holds that `id` for another
+     * account before it: it was asked about by its account.)
      */
     KEEP_BOTH;
 
@@ -4690,8 +4790,9 @@ public object FfiConverterTypeFfiExportBlockReason: FfiConverterRustBuffer<FfiEx
 sealed class FfiImportOutcome {
     
     /**
-     * The import has been merged into the vault and saved. `report` is
-     * what it did.
+     * The import has been carried out: merged into the vault, and saved
+     * if that changed anything (an import that leaves the vault exactly
+     * as it was writes nothing). `report` is what it did.
      */
     data class Imported(
         val `report`: uniffi.ferrum_ffi.FfiMergeReport) : FfiImportOutcome()
