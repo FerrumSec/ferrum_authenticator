@@ -695,9 +695,9 @@ with a clean tree, each over the app already there, so the vault is kept:
 - **Samsung:** release APK (arm64 only, signed with the Android debug key), `adb install -r` at
   12:50:31. First-install time unchanged (2026-12-11 09:44:32); the installed file's sha256 is
   the built one's (`dea9e477…`); started once, process alive, no fatal exception in the log.
-  **Not yet confirmed by the owner** that the vault opens with its accounts. The core library
-  had not been loaded when the log was read (it loads at the first core call), so the first
-  unlock is the real check.
+  **The owner confirmed it works as expected** after unlocking (the core library loaded at
+  that first unlock, 13:11, in the process started at the install; no fatal exception and no
+  library error in the log since). As on the iPhone, that is not the device checklist below.
 
 What was checked before installing over the owner's vaults:
 
@@ -749,8 +749,8 @@ and the sheet lock) was read by the orchestrating session but not by an independ
       Settings sheet refusing a swipe while a backup's spinner shows; "Done" on each of the six
       result screens; a few hundred cards; VoiceOver on a card; a 255-character name in the
       code list, the Entry detail title and a row.
-- [ ] **(device)** Samsung (the build is on it since 2026-12-13; first, that the vault opens
-      with its accounts): the same list in Android's terms, plus TalkBack on a card; a link
+- [ ] **(device)** Samsung (the build is on it since 2026-12-13, and the vault opens): the
+      same list in Android's terms, plus TalkBack on a card; a link
       tapped in another app while the questions are up (it waits) and while a file is being
       read (it opens, nothing is imported); a file picked from a cloud provider with no
       connection (Back must work); and the malformed-link crash fix (a link with a broken

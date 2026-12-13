@@ -18,8 +18,8 @@ things were built: length limits on an entry's four text fields at every way in,
 owner's decisions of 2026-12-12 — **an import that asks which to keep** when an account in the
 file is already on the phone and the two differ (`FORMAT.md` §6 and two §10 entries; one new
 screen, design `s10`, on both platforms; the core, each shell and the fixes were each reviewed).
-**Both phones carry that code since 2026-12-13** (`39f0360`; the owner confirmed the iPhone
-works, the device checklists in the fix plan are not done), and the fuzz gate must run on this
+**Both phones carry that code since 2026-12-13** (`39f0360`; the owner confirmed both work,
+the device checklists in the fix plan are not done), and the fuzz gate must run on this
 code. The iPhone's round-1 checks are confirmed; the Samsung's are not all, the later changes
 have device checks of their own, and **Android 11, the minimum supported version, has never
 been run** (emulator testing is on Android 16 only, by the owner's decision). A long list of
