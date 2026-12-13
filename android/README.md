@@ -126,10 +126,14 @@ there until JNA is raised.)
   shows a failure; the screen stays, the vault stays unlocked, the next call is made as usual
   (the core recovers its own lock). What has no place for a sentence has a state instead: a
   row's code is its existing "no code" (`VaultRepository.codeToShow`); a list a screen draws
-  keeps what it last read (`DrawnRead`) — and until a read of the session that is open has
-  answered, an empty list is not drawn as an empty vault: the code list shows the same
-  sentence where "No accounts yet" would be, and nothing at all while locked (`NothingToList`;
-  nothing is kept from the session before), and Entry detail, opened onto an entry it has not
+  keeps the rows it last read (`DrawnRead`) — but an empty list is drawn as an empty vault only
+  when the *latest* read of the session that is open answered empty: when the latest read broke
+  off over an empty list (never read in this session, or read empty by an earlier read), the
+  code list shows the same sentence where "No accounts yet" would be, and nothing at all while
+  locked (`NothingToList`; nothing is kept from the session before; both apps' rule,
+  2026-12-13 — on iOS a list could keep an empty answer across the first add or import; here
+  the code list is composed anew after each, so that earlier read is never from before one),
+  and Entry detail, opened onto an entry it has not
   been able to read once, shows the sentence with its own Back control instead of a blank
   screen (`DrawnRead.couldNotBeRead`); the passphrase meter and Confirm entry's preview show
   nothing; an export hands nothing to the picker; Show QR draws nothing. In an import the same

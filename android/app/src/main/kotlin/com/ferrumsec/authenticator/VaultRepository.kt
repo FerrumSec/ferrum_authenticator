@@ -156,9 +156,25 @@ class VaultSession internal constructor(
  * answered, what [read] returns is only the stand-in — and a stand-in such as an empty list
  * must not be drawn as a fact: "No accounts yet" over a vault whose list could not be read
  * tells someone with no other copy that the only copy is gone. [hasAnswered] says whether a
- * read *in the session that is open now* has answered; a screen draws its empty state only
- * then, and until then, if a read has broken off ([isStale]), says so instead
- * (`NothingToList`).
+ * read *in the session that is open now* has answered, and [isStale] whether the latest one
+ * broke off.
+ *
+ * **An empty list is drawn as "nothing there" only while the latest read says so.** A screen
+ * draws its empty state only when the *latest* read of this session answered empty, and says
+ * the sentence when the latest read broke off over an empty list (`NothingToList`; both apps'
+ * rule, 2026-12-13). Something that is not nothing — rows, an entry — read earlier stays on
+ * screen as it was.
+ *
+ * The rule is the iOS review's (2026-12-13): there, a list that had read "none" on a new or
+ * restored phone could keep that answer across the first add or import and draw "No accounts
+ * yet" over the accounts just saved, when the read after the save broke off. On Android that
+ * cannot happen as things are: the code list is left for every add and import (Confirm entry
+ * and the import screens are destinations over it), so it is composed anew — with a new
+ * `DrawnRead`, which reads as it is composed — each time it is returned to. Here the rule's
+ * only effect is that a read breaking off after an empty answer, with nothing changed in
+ * between, shows the sentence instead of the empty state until the next read answers. It is
+ * kept so that both apps follow one rule, and so that a screen that did outlive a change
+ * would still be right.
  *
  * It keeps nothing from one session into the next. A locked vault reads as [whenLocked], and
  * that is then what was read last; and a value read in a session that is no longer the open one
@@ -192,7 +208,10 @@ class DrawnRead<T>(private val whenLocked: T) {
      * No read of this session has answered, and the last one was broken off: what this is for
      * is not known, and a screen says so — the app's one sentence for a call the core broke
      * off — where what it could not read would have been drawn. (Not the same as a read that
-     * broke off after one had answered: then the screen simply stays as it was.)
+     * broke off after one had answered: then Entry detail, which this is for, simply stays as
+     * it was — showing the entry it read, or already on its way back from an entry it was told
+     * is gone. A *list* that broke off over an earlier empty answer is not this, and is not
+     * "empty" either: see [NothingToList].)
      */
     val couldNotBeRead: Boolean get() = !hasAnswered && isStale
 
@@ -231,29 +250,42 @@ class DrawnRead<T>(private val whenLocked: T) {
 /**
  * What a screen draws where its list would be, when it has no rows to draw. Three different
  * things can be behind an empty list, and only one of them is an empty vault.
+ *
+ * Only the *latest* read decides: an empty answer from earlier in the session is not taken
+ * for "empty now" once a read after it has broken off. With no backups, "No accounts yet" over
+ * accounts that are there could make someone believe the only copy is gone (both apps' rule,
+ * 2026-12-13; why Android's code list never holds an empty answer across a change, and what
+ * the rule does here, is in [DrawnRead]).
  */
 enum class NothingToList {
-    /** A read of this session answered, and the list is empty: the screen's empty state. */
+    /** The latest read of this session answered, and the list is empty: the screen's empty state. */
     THE_VAULT_IS_EMPTY,
 
     /**
-     * No read of this session has answered yet and the last one was broken off: the list is not
-     * known. `Core.BROKE_OFF_MESSAGE` stands where the empty state would, and the screen's own
-     * tick goes on asking.
+     * The latest read was broken off, and the list held is empty — never read in this session,
+     * or read empty before that read: either way it is not known to be empty now.
+     * `Core.BROKE_OFF_MESSAGE` stands where the empty state would, and the screen's own tick
+     * goes on asking; the first read that answers replaces it, with rows or the empty state.
      */
     THE_LIST_COULD_NOT_BE_READ,
 
     /**
      * No read has answered and none was broken off: the vault is locked (the Lock screen is
-     * about to take this screen's place). Nothing is drawn — in particular not "no accounts".
+     * about to take this screen's place), or the screen has not read yet. Nothing is drawn —
+     * in particular not "no accounts".
      */
     NOTHING_IS_KNOWN,
     ;
 
     companion object {
+        /**
+         * For a screen whose list, as [read] last returned it, is empty. (A list that is not
+         * empty is drawn as rows whatever this says: rows read earlier stay as they were.)
+         */
         fun of(read: DrawnRead<*>): NothingToList = when {
+            // First: an earlier empty answer does not outlast a read that broke off after it.
+            read.isStale -> THE_LIST_COULD_NOT_BE_READ
             read.hasAnswered -> THE_VAULT_IS_EMPTY
-            read.couldNotBeRead -> THE_LIST_COULD_NOT_BE_READ
             else -> NOTHING_IS_KNOWN
         }
     }

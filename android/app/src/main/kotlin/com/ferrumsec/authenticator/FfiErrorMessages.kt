@@ -271,7 +271,10 @@ object FfiErrorMessages {
      * not a refusal with a reason of its own. Every import screen says this for it (it comes to
      * them in `ImportCall.Failed`); nothing of the core's own error is read to say it. It is
      * [Core.BROKE_OFF_MESSAGE]'s place in an import, said the way an import's other failures
-     * are: with what became of the import.
+     * are. Its second half states an outcome the core did not report: it is true unless the
+     * call broke off after its save had gone through, and the shell cannot tell which. Whether
+     * it stays is the owner's open decision (`docs/FIXPLAN.md`); the screens show the vault as
+     * it next reads it either way.
      */
     const val IMPORT_NOT_FINISHED = "Ferrum couldn't finish this import. Nothing was imported."
 

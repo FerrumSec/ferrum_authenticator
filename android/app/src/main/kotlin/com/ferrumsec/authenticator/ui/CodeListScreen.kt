@@ -133,8 +133,9 @@ fun CodeListScreen(
     // show" here ([VaultRepository.read]): safe (I2/I3: no crypto/parsing happens in this
     // branch either), and it self-corrects the moment the Lock screen takes over.
     //
-    // And a read the core broke off (`CoreBoundary.kt`) leaves the list as it was last read,
-    // not empty: see [DrawnRead].
+    // And a read the core broke off (`CoreBoundary.kt`) leaves the rows as they were last read,
+    // not empty — and an empty list it leaves behind is not drawn as an empty vault: see
+    // [DrawnRead] and [NothingToList].
     val entriesRead = remember { DrawnRead<List<FfiEntry>>(emptyList()) }
     val entries = remember(tick) {
         entriesRead.read(vaultRepository) { it.listEntries() }
@@ -258,9 +259,11 @@ fun CodeListScreen(
             }
 
             if (entries.isEmpty()) {
-                // No rows — which is an empty vault only if a read of this session has said so.
-                // "No accounts yet" over a vault whose list could not be read would tell someone
-                // with no other copy that the only copy is gone (both apps' rule, 2026-12-13).
+                // No rows — which is an empty vault only if the latest read of this session said
+                // so. "No accounts yet" over a vault whose list could not be read would tell
+                // someone with no other copy that the only copy is gone (both apps' rule,
+                // 2026-12-13; see [NothingToList]). This screen is composed anew after every add
+                // or import, so the read that decides here is never from before one.
                 when (NothingToList.of(entriesRead)) {
                     NothingToList.THE_VAULT_IS_EMPTY -> EmptyCodeList(onAddAccount)
                     // The tick above goes on asking; the first read that answers replaces this.

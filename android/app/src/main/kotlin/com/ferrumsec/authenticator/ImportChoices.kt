@@ -332,7 +332,14 @@ sealed class ImportChoicesEnded {
     data class Imported(override val origin: ImportOrigin, val report: FfiMergeReport, val extras: ImportExtras) :
         ImportChoicesEnded()
 
-    /** Not carried out, and why — one of this app's fixed sentences. Nothing was imported. */
+    /**
+     * Not carried out — or not known to have been — and why: one of this app's fixed
+     * sentences. A refusal (the import was no longer waiting, or was handed the wrong number of
+     * answers) and a failed save changed nothing. An answer the core broke off may or may not
+     * have: if it broke off after its save had gone through, the import is in the vault and only
+     * its report was lost. The screen cannot tell which, and assumes neither; it shows the
+     * vault as it next reads it.
+     */
     data class Failed(override val origin: ImportOrigin, val message: String) : ImportChoicesEnded()
 
     /** The user backed out. Nothing was imported, and there is nothing to say. */
@@ -366,9 +373,18 @@ sealed class ImportCall<out R> {
     ) : ImportCall<R>()
 
     /**
-     * The call failed, and nothing was imported. [message] is what the screen says — one of
-     * this app's fixed sentences — or `null` for nothing at all: the vault locked, and the
-     * Lock screen is what the user is looking at.
+     * The call did not answer with a result. [message] is what the screen says — one of this
+     * app's fixed sentences — or `null` for nothing at all: the vault locked, and the Lock
+     * screen is what the user is looking at.
+     *
+     * What became of the vault depends on how it ended. A refusal of the core's, and a save
+     * that failed, changed nothing. A call the core broke off may or may not have: if it broke
+     * off after its save had gone through, the import is in the vault and only its report was
+     * lost. So may a call that was in the core when the vault locked: its save can land before
+     * the lock does, and its report is then shown to nobody. The screen cannot tell which, and
+     * assumes neither; the vault is shown as it next reads it. (For the backup reminder, a call
+     * broken off is recorded as one that may have changed the vault, and one whose report came
+     * back as the vault locked is recorded by that report — see [ImportChoicesController].)
      *
      * The core's refusals each have their sentence (`FfiErrorMessages.forImportError`). A call
      * the core broke off instead of answering — a panic there — reads

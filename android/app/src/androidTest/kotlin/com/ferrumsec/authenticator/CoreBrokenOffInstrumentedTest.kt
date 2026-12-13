@@ -557,9 +557,9 @@ class CoreBrokenOffInstrumentedTest {
 
     // ---- "No accounts yet" is said only of a vault that said so -------------------------------------------
     //
-    // Both apps' rule (2026-12-13): the empty state may be shown only when a read in this
-    // session has answered with an empty list. A list that could not be read is not an empty
-    // vault, and someone with no other copy must not be told it is.
+    // Both apps' rule (2026-12-13): the empty state may be shown only when the latest read of
+    // this session has answered with an empty list. A list that could not be read is not an
+    // empty vault, and someone with no other copy must not be told it is.
 
     private fun <T> DrawnRead<T>.whatStandsInTheListsPlace() = NothingToList.of(this)
 
@@ -593,9 +593,11 @@ class CoreBrokenOffInstrumentedTest {
         assertFalse(list.isStale)
     }
 
-    @Test
-    fun anEmptyVault_isDrawnAsEmpty_onceAReadHasSaidItIs_andNotBefore() {
-        // A vault with nothing in it, opened for the first time.
+    /**
+     * An unlocked app over a real vault with nothing in it — a new phone, or one restored with
+     * no accounts yet — whose calls can be made to break off.
+     */
+    private fun unlockedAndEmpty(): Pair<AppViewModel, BreakableVault> {
         scratch.setOnboardingFlag(true)
         val repository = VaultRepository(
             scratch.vaultFile,
@@ -603,7 +605,15 @@ class CoreBrokenOffInstrumentedTest {
         )
         val viewModel = scratch.newViewModel(repository = repository)
         scratch.onMain { viewModel.openVault(scratch.vaultKey.copyOf()) }
-        val vault = vaults.last()
+        assertEquals(emptyList<FfiEntry>(), viewModel.entries())
+        return viewModel to vaults.last()
+    }
+
+    @Test
+    fun anEmptyVault_isDrawnAsEmpty_onlyWhileTheLatestReadSaysItIs() {
+        // A vault with nothing in it, opened for the first time.
+        val (viewModel, vault) = unlockedAndEmpty()
+        val repository = viewModel.vaultRepository
         val list = DrawnRead<List<FfiEntry>>(emptyList())
 
         // Its list cannot be read: that it happens to be empty is not known, and is not said.
@@ -617,11 +627,149 @@ class CoreBrokenOffInstrumentedTest {
         assertTrue(list.hasAnswered)
         assertEquals(NothingToList.THE_VAULT_IS_EMPTY, list.whatStandsInTheListsPlace())
 
-        // A later read that breaks off keeps what was read — here, that the vault is empty.
+        // A later read that breaks off, with nothing changed in between: the empty answer before
+        // it is not taken for "empty now". The sentence, not "No accounts yet". (Until 2026-12-13
+        // this kept the empty state. This is the one case of the new rule the app's own code
+        // list can meet: it is composed anew after every add or import — see the tests below.)
         vault.broken += "listEntries"
         assertEquals(emptyList<FfiEntry>(), list.read(repository) { it.listEntries() })
         assertTrue(list.isStale)
+        assertTrue("the earlier answer is still of this session", list.hasAnswered)
+        assertEquals(NothingToList.THE_LIST_COULD_NOT_BE_READ, list.whatStandsInTheListsPlace())
+
+        // The next read that answers empty brings the empty state back.
+        vault.broken.clear()
+        assertEquals(emptyList<FfiEntry>(), list.read(repository) { it.listEntries() })
         assertEquals(NothingToList.THE_VAULT_IS_EMPTY, list.whatStandsInTheListsPlace())
+        assertFalse(viewModel.isLocked)
+    }
+
+    // ---- ... and not over the first accounts, saved after an empty answer ----------------------------------
+    //
+    // Found by the iOS review (2026-12-13): a new or restored phone reads "none"; the user adds
+    // or imports the first accounts; the save goes through; the read after it breaks off. A list
+    // that kept the empty answer drew "No accounts yet" — under an import's "N added". With no
+    // backups, that can make someone believe the only copy is gone. The empty state now needs
+    // the *latest* read to have answered empty, in both apps.
+    //
+    // Android's own code list does not meet this as things are: it is left for every add and
+    // import (Confirm entry and the import screens are destinations over it) and composed anew,
+    // with a new `DrawnRead`, when it is returned to. These tests pin the rule itself, through
+    // the real repository: one `DrawnRead` read before and after the change, as a screen that
+    // outlived it would be — and what stands in the list's place is `NothingToList.of`, which is
+    // all the code list consults. (The suite does not drive composables.)
+
+    /** The code list's tick, once: what it holds afterwards, by account name. */
+    private fun DrawnRead<List<FfiEntry>>.tick(repository: VaultRepository): List<String> =
+        read(repository) { it.listEntries() }.map { it.account }.sorted()
+
+    @Test
+    fun theFirstAccountAddedByHand_thenAReadBrokenOff_isTheSentence_notNoAccountsYet_untilAReadAnswersWithIt() {
+        val (viewModel, vault) = unlockedAndEmpty()
+        val repository = viewModel.vaultRepository
+        val list = DrawnRead<List<FfiEntry>>(emptyList())
+        assertEquals(emptyList<String>(), list.tick(repository))
+        assertEquals(NothingToList.THE_VAULT_IS_EMPTY, list.whatStandsInTheListsPlace())
+
+        // Confirm entry's Save (`FerrumApp`): the save goes through.
+        val (added, said) = viewModel.sentenceFor(FfiErrorMessages::forChangeError) { handle ->
+            withContext(Dispatchers.IO) { handle.addEntry(draft("carol")) }
+        }
+        assertNull(said)
+        assertEquals("carol", added!!.account)
+
+        // The read after it breaks off — tick after tick.
+        vault.broken += "listEntries"
+        repeat(3) {
+            assertEquals("what is held is the empty answer from before", emptyList<String>(), list.tick(repository))
+            assertEquals(
+                "the sentence stands where \"No accounts yet\" would",
+                NothingToList.THE_LIST_COULD_NOT_BE_READ,
+                list.whatStandsInTheListsPlace(),
+            )
+        }
+        assertFalse(viewModel.isLocked)
+
+        // The tick goes on asking; the first read that answers draws the row.
+        vault.broken.clear()
+        assertEquals(listOf("carol"), list.tick(repository))
+        assertTrue(list.hasAnswered)
+        assertFalse(list.isStale)
+
+        // Rows held from an answer stay as they are when a later read breaks off.
+        vault.broken += "listEntries"
+        assertEquals(listOf("carol"), list.tick(repository))
+        assertTrue(list.isStale)
+    }
+
+    @Test
+    fun theFirstAccountsImported_nAdded_thenAReadBrokenOff_isTheSentence_notNoAccountsYet_untilAReadAnswersWithThem() {
+        val (viewModel, vault) = unlockedAndEmpty()
+        val repository = viewModel.vaultRepository
+        val list = DrawnRead<List<FfiEntry>>(emptyList())
+        assertEquals(emptyList<String>(), list.tick(repository))
+        assertEquals(NothingToList.THE_VAULT_IS_EMPTY, list.whatStandsInTheListsPlace())
+
+        // A pasted list, imported the way its screen imports it: through the controller, from
+        // the screen on top. It goes straight in: "2 added".
+        val pasted = "otpauth://totp/Example:carol?secret=$key&issuer=Example\n" +
+            "otpauth://totp/Example:dave?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example"
+        scratch.onMain { viewModel.importChoices.onScreenShown(ImportOrigin.PLAIN_LIST) }
+        val came = runBlocking(Dispatchers.Main) {
+            withTimeout(30_000) {
+                viewModel.importChoices.importing(ImportOrigin.PLAIN_LIST, { it.outcome }, { ImportExtras.PlainOtpauthList(it.badLines) }) { handle ->
+                    handle.importPlainOtpauthList(pasted)
+                }
+            }
+        }
+        assertTrue("got $came", came is ImportCall.Answered<*>)
+        assertEquals(2u, (came as ImportCall.Answered<*>).report!!.added)
+
+        // The read after it breaks off: not "No accounts yet" under "2 added".
+        vault.broken += "listEntries"
+        repeat(3) {
+            assertEquals(emptyList<String>(), list.tick(repository))
+            assertEquals(NothingToList.THE_LIST_COULD_NOT_BE_READ, list.whatStandsInTheListsPlace())
+        }
+        assertFalse(viewModel.isLocked)
+
+        // The first read that answers draws the rows.
+        vault.broken.clear()
+        assertEquals(listOf("carol", "dave"), list.tick(repository))
+        assertFalse(list.isStale)
+    }
+
+    @Test
+    fun anImportBrokenOffAfterItsSave_thenAReadBrokenOff_isTheSentence_andTheNextReadShowsWhatTheVaultHolds() {
+        // The import's own sentence says "Nothing was imported." for a call broken off, which is
+        // not true when it broke off after its save had gone through (an open decision of the
+        // owner's). A list read across it does not say the same thing a second time.
+        val (viewModel, vault) = unlockedAndEmpty()
+        val repository = viewModel.vaultRepository
+        val list = DrawnRead<List<FfiEntry>>(emptyList())
+        assertEquals(emptyList<String>(), list.tick(repository))
+        assertEquals(NothingToList.THE_VAULT_IS_EMPTY, list.whatStandsInTheListsPlace())
+
+        vault.brokenAfterwards += "importPlainOtpauthList"
+        scratch.onMain { viewModel.importChoices.onScreenShown(ImportOrigin.PLAIN_LIST) }
+        val came = runBlocking(Dispatchers.Main) {
+            withTimeout(30_000) {
+                viewModel.importChoices.importing(ImportOrigin.PLAIN_LIST, { it.outcome }, { ImportExtras.PlainOtpauthList(it.badLines) }) { handle ->
+                    handle.importPlainOtpauthList("otpauth://totp/Example:carol?secret=$key&issuer=Example")
+                }
+            }
+        }
+        vault.brokenAfterwards.clear()
+        assertTrue("got $came", came is ImportCall.Failed)
+        assertEquals(FfiErrorMessages.IMPORT_NOT_FINISHED, (came as ImportCall.Failed).message)
+
+        vault.broken += "listEntries"
+        assertEquals(emptyList<String>(), list.tick(repository))
+        assertEquals(NothingToList.THE_LIST_COULD_NOT_BE_READ, list.whatStandsInTheListsPlace())
+
+        vault.broken.clear()
+        assertEquals("the vault as it next reads", listOf("carol"), list.tick(repository))
+        assertFalse(viewModel.isLocked)
     }
 
     @Test

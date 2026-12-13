@@ -142,9 +142,10 @@ fun ImportGoogleAuthScreen(
                     null -> ledger.finishFailed(SystemClock.elapsedRealtime())
                     is ImportCall.Failed -> {
                         ledger.finishFailed(SystemClock.elapsedRealtime())
-                        // No message when the vault locked underneath the import: nothing was
-                        // imported, the Lock screen is replacing this one, and there is
-                        // nothing to say here.
+                        // No message when the vault locked underneath the import: the Lock
+                        // screen is replacing this one, and there is nothing to say here.
+                        // (The import may still have been saved before the lock landed; its
+                        // report then reaches nobody, and the list shows it after the unlock.)
                         call.message?.let { message ->
                             isError = true
                             statusText = message
@@ -176,7 +177,11 @@ fun ImportGoogleAuthScreen(
             is ImportChoicesEnded.Imported ->
                 (ended.extras as? ImportExtras.GoogleBatch)?.let { codeImported(ended.report, it) }
             is ImportChoicesEnded.Failed -> {
-                // Nothing was imported; the same code may be scanned again after a moment.
+                // Not carried out, or not known to have been: a refusal or a failed save changed
+                // nothing; an answer the core broke off may have been saved before it broke off
+                // (`ImportChoicesEnded.Failed`), and the running totals above do not count it
+                // either way. The same code may be scanned again after a moment; an account it
+                // did bring in is found there by the next import, not added twice (FORMAT.md §6).
                 ledger.finishFailed(SystemClock.elapsedRealtime())
                 isError = true
                 statusText = ended.message
