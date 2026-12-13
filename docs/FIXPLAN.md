@@ -770,9 +770,18 @@ bold; the options not taken are named so that nobody re-argues them by accident.
 `18a04cc`. Suites on that tree, run by the orchestrating session after the last change: core
 554 (clippy clean); iOS Mac-side 758 (9 skipped, they need the Simulator) and
 `build-for-testing`; Android 602 on the Android 16 emulator with the library rebuilt from
-`3459713`. **The iOS Simulator suite has not been run on it** (the owner runs it). An
-independent review of the core's copy-then-save change and the lock guard was still running at
-the commit. Ticked items name the commit.
+`3459713`. An independent review of the core's copy-then-save change and the lock guard was
+still running at the commit; it found nothing blocking, and with the independent reviews of both
+shells' last changes it led to a follow-up the same evening (a waiting import let go of however
+its wipe is left; a test that the replaced vault is let go of; "No accounts yet" only on the
+latest read; iOS Export while the list is unread), reviewed twice more and **committed for the
+core with the bindings (`91207e8`) and Android (`b6ee7fe`); iOS is built and not committed.**
+Suites on the follow-up's tree: core 560 (clippy clean); iOS Mac-side 764 (9 skipped) and
+`build-for-testing`, run again after the last one-line fix; Android 605 on the emulator with
+the library rebuilt from that core. **The owner's Simulator run of that tree (iPhone 17 Pro,
+iOS 26.5): 870 tests, 7 skipped, 3 failures, all in `PastedListEditorTests`** (from `dd948fb`,
+never run in the Simulator before) — the open item "after a pasted list is wiped" below; iOS is
+committed once it passes. Ticked items name the commit.
 
 1. **A crash inside the core, outside the imports: say so, and stay open.** Every call into the
    vault, in both apps, catches the binding's own error, shows one fixed sentence where it
@@ -842,21 +851,29 @@ the commit. Ticked items name the commit.
 From the independent reviews of the core change and of the Android change (2026-12-13). What
 the reviews found and the round fixed is not listed here; this is what stays open.
 
-- [ ] **Both apps: "No accounts yet" can still show over a vault that has accounts** — after a
+- [x] **Both apps: "No accounts yet" can still show over a vault that has accounts** — after a
       read has answered "none" (a new or restored phone), the user adds or imports the first
       accounts, the save goes through, and the read after it is broken off: the list keeps the
       empty answer and draws the empty state under "N added". The empty state must need the
       *latest* read to have answered empty. (iOS second review, finding 1; Android stated the
-      same behaviour as a consequence of its rule.)
-- [ ] **iOS: while the list is unread, Export is switched off and counts "0 accounts"**
+      same behaviour as a consequence of its rule.) *(Android `b6ee7fe`; iOS built, to be committed
+      once the Simulator suite passes.)* Both apps draw the empty state only
+      when the latest read answered empty; iOS also reads the list again at once after a change
+      the core breaks off (`changing` in `VaultSession.swift`), which closes the second it could
+      still be seen. Android's code list is composed anew after every add or import, so it never
+      held an empty answer across one.
+- [x] **iOS: while the list is unread, Export is switched off and counts "0 accounts"**
       (`Export/ExportView.swift`, `Export/PlainTextExportView.swift` read `session.entries`).
-      With the list failing to read, export is the one way to get the accounts out.
-- [ ] iOS comments and type documentation that still say "nothing was imported / added" for an
+      With the list failing to read, export is the one way to get the accounts out. *(Built; to be committed with iOS.)*
+      Offered while unread, with a line that names no number (Android's words); off only when
+      the latest read said the vault is empty. The count keeps the phone's number format.
+- [x] iOS comments and type documentation that still say "nothing was imported / added" for an
       ending that also covers a broken-off call, or describe the core's old rollback
       (`Import/ImportChoices.swift` `.failed`, `ConfirmEntry/ConfirmEntrySave.swift`
       `.notAdded`, `Import/MigrationScan.swift`, `Vault/VaultSession.swift` near the import
       funnel, `Vault/VaultFailureMessage.swift`); Android's import comments the same
-      (`ImportChoices.kt`, `ui/ImportGoogleAuthScreen.kt`). Not user-facing.
+      (`ImportChoices.kt`, `ui/ImportGoogleAuthScreen.kt`). Not user-facing. *(Android `b6ee7fe`;
+      iOS built, to be committed with iOS.)*
 - [ ] **(device)** iPhone: a link waiting while a file picker is up for a CXF, Aegis/2FAS/Proton
       or Ente import — whether SwiftUI lowers the picker before or in the same turn as it hands
       over the file. In the bad order Confirm entry opens over the import and its result is
@@ -864,13 +881,40 @@ the reviews found and the round fixed is not listed here; this is what stays ope
 - [ ] **(device)** iPhone: a link arriving while "Delete this account?" is up (auto-lock not
       "Immediately"): Confirm entry is pushed above Entry detail, and answering Delete may pop
       Confirm entry instead of Entry detail (`EntryDetailView` pops by count). Older code.
-- [ ] iOS: the source-reading test that keeps every core call behind the one rule misses some
+- [x] iOS: the source-reading test that keeps every core call behind the one rule misses some
       spellings (a rebinding of the handle inside the session, an error interpolated under a
       name bound by `as?`/`as NSError`, a declared error's text payload, writes to standard
-      error). A guard against a mistake, as on Android.
+      error). A guard against a mistake, as on Android. *(Built; to be committed with iOS.)* It now also follows an error's
+      other names, refuses a declared error's text used other than compared, writes to the
+      standard streams, and crash calls with a message that is not a literal. What it still
+      misses is in its header and in the next item.
+- [ ] iOS: the source-reading test, after the follow-up, still passes an error's text used inside
+      an interpolation that does not start with its name (`"\(String(detail))"`), a text bound by
+      `catch let T.Case(x)`, `elementsEqual` with a predicate closure or any receiver, and
+      `Swift.fatalError(x)` (second review of the follow-up). None of these is in the app; the
+      first two are the plausible slips. Fix the patterns or list them in the header.
+- [ ] Core: what each importer other than the plain list lets go of while it parses, and what
+      `import_ferrumvault`'s decryption lets go of, are not counted by a test (the count pins the
+      path every importer shares). No test can break `vault`'s own wipe off partway through;
+      that point was replayed once by hand.
+- [ ] Core: a `cargo test` (or any build with `--all-targets`) in `core/` builds `ffi`'s library
+      with the test-only drop counter, at the path the apps' libraries are taken from. Build an
+      app's library only with the commands in `core/README.md` ("Building and testing"), which
+      never include it; the counter is harmless if shipped (a per-thread count, no secret).
+- [ ] **iOS: after a pasted list is wiped, the field that was typed into is still in the window.**
+      The first Simulator run of `PastedListEditorTests` (from `dd948fb`, owner's run of
+      2026-12-13 evening, iPhone 17 Pro / iOS 26.5) failed: after `wipe()` the old `UITextView`
+      is still on screen, no longer bound, and `.id(pasted.wipes)` on SwiftUI's `TextEditor` did
+      not take it out. Whether an undo (shake, Cmd-Z) can bring the wiped list back is not yet
+      known. Being fixed: the app's own text view with an undo history of its own, cleared on
+      every wipe, and a test that undoes everything reachable and checks nothing comes back.
+      The Mac-side host passes; only the Simulator or the iPhone can show this.
+- [ ] **(device)** iPhone: after a change the core breaks off, the list read again at once is what
+      the code list shows on going back; the Export count in the phone's own number format.
 - [ ] Before any install: the device libraries (`core/target/aarch64-apple-ios/…`, and
-      Android's arm64 library) must be rebuilt from `3459713` or later; the bindings moved
-      eleven checksums.
+      Android's arm64 library) must be rebuilt from `91207e8` or later; the
+      bindings moved eleven checksums in `3459713` and three of them again in the follow-up
+      (`import_ferrumvault`, `lock`, `resolve_import`).
 
 - [ ] **(to tell the owner)** "With the same secret the newer one stands" still passes over
       something a file holds: two entries under one `id` with one secret and *other names*
@@ -884,7 +928,9 @@ the reviews found and the round fixed is not listed here; this is what stays ope
 - [ ] **(decision)** The import's own sentence when the core breaks the call off, "Ferrum
       couldn't finish this import. Nothing was imported.", states an outcome the core did not
       report (it is true unless the crash came after the file was replaced). The general
-      sentence promises nothing. Unchanged in this round.
+      sentence promises nothing. Unchanged in this round. Since the follow-up, iOS reads the
+      list at once after such a crash, so accounts that did come in now show straight away under
+      "Nothing was imported." (before, up to a second later).
 - [ ] **(decision)** Android onboarding: a dismissed set-up prompt still reads "Couldn't set up
       the app lock. Try again." — the same thing the Lock screen no longer says.
 - [ ] **(decision)** A reminder dismissed in the last 30 days stays hidden after an import that
@@ -909,9 +955,11 @@ the reviews found and the round fixed is not listed here; this is what stays ope
 - [ ] **(decision)** Scanning several Google Authenticator codes: when a later code is refused,
       its sentence ends "nothing was imported" directly under the totals of the earlier codes,
       which were imported. True of that code, misleading on that screen.
-- [ ] iOS: a `cancel_import` that the core breaks off is silent and not tried again; the core
+- [x] iOS: a `cancel_import` that the core breaks off is silent and not tried again; the core
       may then hold the file's entries until the next import, the next change, or the lock.
-      Android ends the import the same way. Only a lock would close it for certain.
+      Android ends the import the same way. Only a lock would close it for certain. *(Closed in
+      the core by `91207e8`: every ending lets go of the import however its wipe is left, so
+      a broken-off cancel ends it too.)*
 - [ ] **(to tell the owner)** iOS: a reorder that cannot be saved used to snap back silently;
       it now shows its sentence in a plain system alert, which is not in the design file.
 - [ ] **(device)** Samsung and Android 11: leaving the app with the unlock prompt up. Only the
