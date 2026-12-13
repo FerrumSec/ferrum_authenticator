@@ -511,7 +511,7 @@ unchanged. The reviewer found every way in covered, nothing real refused, and:
       - [x] The list screen in the Quar design file: artboard `s10` "10 Import choices" on
             `pg_app` (2026-12-12; version 59 put the column headers and the footer note in
             the secondary text colour — the first version's were about 3.3:1 in dark).
-      - [ ] **(to tell the owner)** What was decided by the owner is four things: questions
+      - [x] *(told and answered, 2026-12-13: "accept as recorded" — decisions 5 to 8 of that day, below; the one change is a file that holds an `id` twice)* **(to tell the owner)** What was decided by the owner is four things: questions
             arise only against what the phone already has; one screen, nothing changes until
             confirmed; exact twins are skipped; and (the fourth) same-entry pairs are asked
             about too. **Everything below was chosen while building those, is written down in
@@ -596,7 +596,7 @@ unchanged. The reviewer found every way in covered, nothing real refused, and:
               the design (`s10`), not with a decision.
             - **The backup reminder stays quiet after an import from a Ferrum backup adds
               accounts** — see the open item below.
-      - [ ] *(open, 2026-12-12 — second review, finding 3; partly older than this change)*
+      - [ ] *(decided 2026-12-13: the shells remember the import — decision 2 of that day, below; open until both are built)* *(2026-12-12 — second review, finding 3; partly older than this change)*
             `has_changed_since` goes by the entries' own dates, and an account an import adds
             from a `.ferrumvault` file keeps the file's dates (also under a new `id`, "Keep
             both"). The phone's last backup then lacks the account and the reminder says
@@ -618,7 +618,7 @@ unchanged. The reviewer found every way in covered, nothing real refused, and:
             file" in two comments and the skill (not so for entries left out by rules 6 and 7);
             `has_changed_since`'s "added … by an import"; and the "both decided by the owner …
             so" paragraph in `vault/src/lib.rs` and the skill. `FORMAT.md` is corrected.
-- [ ] **(decision)** *(both shells, 2026-12-12 — the two shell reviews of the choices screen)*
+- [ ] *(decided 2026-12-13: a fixed sentence, the vault stays open, the panic's text never read or logged — decision 1 of that day, below; open until both shells are built)* **(decision)** *(both shells, 2026-12-12 — the two shell reviews of the choices screen)*
       **What a crash inside the core looks like.** A Rust panic reaches a shell as the
       binding's own error, not as an `FfiVaultError`. On the import paths both apps now end
       the import and say "This import was interrupted. Import the file again." (a resolve)
@@ -632,14 +632,14 @@ unchanged. The reviewer found every way in covered, nothing real refused, and:
       imports. No such panic is known. One rule for every vault call, in both apps, is
       wanted: a fixed sentence, or lock the vault, or let the app close; and whether the
       panic's text may reach the system log.
-- [ ] **(for the owner to look at)** *(2026-12-12)* Three behaviours of the choices flow
+- [ ] *(looked at, 2026-12-13 — decisions 3, 9 and 10 of that day, below: a link is held on both, a pasted list is emptied at the start on both, the two-second rescan stays; open until iOS holds the link and Android empties the list)* **(for the owner to look at)** *(2026-12-12)* Three behaviours of the choices flow
       were chosen by the engineers and differ or may surprise: a link from another app that
       arrives while the questions are up is **held until they are done on Android** and
       **opens over them on iOS, dropping the import** ("This import was interrupted"); a
       Google code whose questions were backed out of can be scanned again once it has been
       out of view for two seconds; and on iOS a pasted list is wiped from its field as soon
       as the import is started, so backing out of the questions leaves the field empty.
-- [ ] **(for the owner to look at)** *(both shells, 2026-12-13)* On the choices screen a note
+- [x] *(looked at, 2026-12-13: left as built — decision 4 of that day, below)* **(for the owner to look at)** *(both shells, 2026-12-13)* On the choices screen a note
       or a long name is shown to three lines (to a screen reader: 120 characters on iOS), and
       there is no way to read the rest there. "The file" replaces the phone's note with the
       file's, so a long note is chosen between without having been read in full; "Keep
@@ -718,7 +718,9 @@ What was checked before installing over the owner's vaults:
 
 Seen in that rehearsal and not looked into:
 
-- [ ] An import that adds, changes and restores nothing still rewrites the vault file.
+- [x] An import that adds, changes and restores nothing still rewrites the vault file.
+      *(Fixed in `3459713`: it writes nothing now. What opening the vault changed in memory
+      then waits for the next real save — see "Found while building and reviewing" below.)*
 - [ ] Android: cancelling the system unlock prompt left "Unlock failed. Try again." on the Lock
       screen. Not compared with the build before, so it may be old behaviour; a cancel is not a
       failure and should not read as one.
@@ -756,6 +758,169 @@ and the sheet lock) was read by the orchestrating session but not by an independ
       connection (Back must work); and the malformed-link crash fix (a link with a broken
       character from another app shows "Couldn't add this account").
 - [ ] The fuzz gate has to run on this code (`import_roundtrip` changed).
+
+### Decisions taken by the owner on 2026-12-13
+
+The open decisions were put to the owner one at a time, each with its options. The answer is in
+bold; the options not taken are named so that nobody re-argues them by accident. **The core's
+part is committed (`3459713`, 2026-12-13); the shells' parts are built and being verified on the
+final core; nothing of it is pushed or on a phone.** Ticked items name the commit.
+
+1. **A crash inside the core, outside the imports: say so, and stay open.** Every call into the
+   vault, in both apps, catches the binding's own error, shows one fixed sentence where it
+   happened, and leaves the vault unlocked. (Not taken: lock the vault and say so; let the app
+   close.) The core already recovers a poisoned mutex, so the handle answers the next call.
+   Not asked, and kept as on the import paths: a shell never reads, shows or logs the panic's
+   text. One sentence, the same words in both apps.
+   - [ ] Android
+   - [ ] iOS (not surveyed outside the imports before this)
+2. **The backup reminder after an import: the apps remember the import.** Each shell records
+   "an import changed the vault at T" beside "last export at T", and the reminder speaks when
+   either the core's `has_changed_since` or that says so. (Not taken: the core stamps added
+   accounts with the time of the import; leave the reminder quiet.) No change to the core or
+   the format: an added account keeps the file's dates.
+   - [ ] Android
+   - [ ] iOS
+3. **A link that arrives while the questions are up is held until they are done, in both apps.**
+   iOS changes; Android already does. (Not taken: both drop the import; leave the difference.)
+   - [ ] iOS
+4. **A long note on the choices screen: left as built** — three lines, and "Keep both" is the
+   safe answer for a note that cannot be read in full. (Not taken: a row that opens on a tap;
+   always in full.) Closed.
+5. **A card starts with "This phone" chosen: kept**, and now the owner's decision instead of
+   the design's. (Not taken: no default, with Import disabled until every card is answered;
+   "Keep both" as the default.) Closed.
+6. **A file that holds one `id` twice: both come in when their secrets differ**, the second
+   under a new `id`; with the same secret the newer one stands. (Not taken: refuse the file;
+   leave only the newer.) A core change and a dated `FORMAT.md` §10 entry.
+   - [x] core, `FORMAT.md`, the vault-format skill *(`3459713`; no secret of a file can be
+         lost; the choices made while implementing it are listed in the §10 entry)*
+7. **Removals are not carried: kept.** A note or issuer removed on the other phone is not asked
+   about and not taken. (Not taken: ask, for Ferrum backups only.) Closed.
+8. **The other details of the import rule that were chosen while building it** (`FORMAT.md`
+   §10, the two entries of 2026-12-12; the "(to tell the owner)" list above, including that a
+   declined version can come in at a second import of the same file): **accepted as
+   recorded.** (Not taken: walk through each; leave open.)
+   - [x] `FORMAT.md` says so *(`3459713`; the entry states the reading taken — all 22
+         numbered choices and the principle of the two 2026-12-12 entries, except how a file
+         holding an `id` twice is read — so the owner can narrow it)*
+9. **A pasted list is emptied as soon as the import starts, in both apps.** Android changes;
+   iOS already does. (Not taken: keep the text until the import is done; leave the difference.)
+   - [ ] Android
+10. **A backed-out Google code can be scanned again after two seconds out of view: kept.**
+    Closed.
+11. **The PRD's merge rules are brought up to date.**
+    - [x] *(2026-12-13)* `docs/Ferrum Authenticator PRD.md`: the merge-rule list, the
+          `updated_at` row of the Entry table and FR-IM-1 now say what `FORMAT.md` §6 says, with
+          the dates the rule changed.
+12. **The CXF export names `authenticator.ferrumsec.com`** as the exporting app, not
+    `ferrum-authenticator.app`. (Not taken: keep it; `ferrumsec.com`.)
+    - [x] core *(`3459713`; files written with the old name still import)*
+13. **The iOS importers stay on the main actor** for their first core call. Not a fault today;
+    the wide change is not wanted. Closed.
+14. **Build all of it now, with the small fixes that needed no decision:** a truthful sentence
+    when a save fails outside an import (both shells); a truthful sentence for a file with more
+    than 5,000 accounts (Android); the crates' licence metadata set to MIT (the PRD's D5); the
+    dangling `NextCodePreview` entries (iOS); and the two things seen in the upgrade rehearsal
+    (an import that changes nothing rewrites the file; a cancelled unlock prompt on Android
+    reads as a failure). Nothing is committed or installed until the owner says.
+
+#### Found while building and reviewing those decisions, and not closed by them
+
+From the independent reviews of the core change and of the Android change (2026-12-13). What
+the reviews found and the round fixed is not listed here; this is what stays open.
+
+- [ ] **(to tell the owner)** "With the same secret the newer one stands" still passes over
+      something a file holds: two entries under one `id` with one secret and *other names*
+      (GitHub/alice dated 5, AWS/root dated 9) come in as one, the newer, "1 added, 1 skipped",
+      with no row and no question; and an older copy's note is never offered. No secret is lost
+      by it and no file this app writes has an `id` twice. It is the letter of the decision;
+      `FORMAT.md` §10 (2026-12-13) says so.
+- [ ] **(to tell the owner)** "Accept as recorded" is written in `FORMAT.md` as covering all 22
+      numbered choices and the one principle of the two 2026-12-12 entries; the question said
+      "about a dozen smaller details". The entry says that this is the reading taken.
+- [ ] **(decision)** The import's own sentence when the core breaks the call off, "Ferrum
+      couldn't finish this import. Nothing was imported.", states an outcome the core did not
+      report (it is true unless the crash came after the file was replaced). The general
+      sentence promises nothing. Unchanged in this round.
+- [ ] **(decision)** Android onboarding: a dismissed set-up prompt still reads "Couldn't set up
+      the app lock. Try again." — the same thing the Lock screen no longer says.
+- [ ] **(decision)** A reminder dismissed in the last 30 days stays hidden after an import that
+      changed the vault, as it does after adding an account by hand.
+- [ ] **(decision, with consequence C of decision 9)** After a pasted list is imported with bad
+      lines, the result names them by line number and the text is no longer there to correct;
+      it has to be pasted again (both apps). **The two apps still differ in one corner:** when
+      the core refuses a list or its save fails, iOS keeps the text in the field (it wipes when
+      the core has taken the list — imported, or asking) and Android has already emptied it
+      (it empties at the tap, and puts the text back only if the import never started).
+- [ ] **(decision)** iOS cannot catch a crash in two calls, because the binding generates them
+      without an error to throw: `lock()` and the passphrase-strength meter on the Export
+      screen. A crash there ends the app. For `lock()` that is the safe outcome (nothing stays
+      open). Making the meter catchable needs the core to declare an error on it — a change to
+      the interface, for both apps. The binding's own plumbing (cloning and freeing the handle,
+      allocating and releasing a buffer, on every call) is generated the same way and cannot be
+      changed. Where such a crash happens, the operating system's crash report records the
+      panic's text; the shell never sees it.
+- [ ] **(to tell the owner)** Nothing on either app shows that a link is waiting while an
+      import is in progress; it opens when the import's screens are left. A second link takes
+      the first one's place.
+- [ ] **(decision)** Scanning several Google Authenticator codes: when a later code is refused,
+      its sentence ends "nothing was imported" directly under the totals of the earlier codes,
+      which were imported. True of that code, misleading on that screen.
+- [ ] iOS: a `cancel_import` that the core breaks off is silent and not tried again; the core
+      may then hold the file's entries until the next import, the next change, or the lock.
+      Android ends the import the same way. Only a lock would close it for certain.
+- [ ] **(to tell the owner)** iOS: a reorder that cannot be saved used to snap back silently;
+      it now shows its sentence in a plain system alert, which is not in the design file.
+- [ ] **(device)** Samsung and Android 11: leaving the app with the unlock prompt up. Only the
+      system's "user cancelled" and "negative button" count as a dismissal; where a phone
+      reports leaving as a plain cancel, "Unlock failed. Try again." still shows.
+- [ ] New `id`s given by an import are counted on from the file's and the vault's ids, not
+      random, and which one an entry gets can depend on earlier answers. Two phones importing
+      one file with different answers can give one account two ids, or one id to two accounts.
+      Nothing in v1; to be settled before `id` becomes a sync key (phase 3).
+- [ ] A `.ferrumvault` file made elsewhere that spells a seed in lower case is stored as
+      spelled, and "the same secret" compares the stored text: the vault's copy in the
+      canonical spelling and the file's in lower case are two accounts ("1 added", no
+      question), and one seed is then on two entries. Older than this round. Reading such a
+      file into the canonical spelling would be a format decision.
+- [ ] An import that changes nothing no longer writes the file, so what opening the vault
+      changed in memory (expired deletion markers dropped, a repeated `id` settled, an
+      old-shape deletion marker reduced) waits for the next real save. Weighed against I2 by
+      the reviewer and found acceptable: only pre-release builds wrote the old shape, and
+      nothing of it leaves the device.
+- [ ] Android: the native handle is freed by the garbage collector's cleaner, outside the one
+      rule for broken-off calls; on Android 11 and 12 JNA's cleaner would log what a panicking
+      drop throws. Needs a panic in a destructor. Said accurately in the build rule and the
+      README; not fixed.
+- [ ] Rust's default panic hook writes the panic's message and place to standard error before
+      a shell sees anything. Where that goes on each platform in a release build has not been
+      established; a silent hook in release builds would close it at the source.
+- [ ] No test drives a Compose screen (there is no Compose test dependency): that the pasted
+      field is emptied, what the Lock screen says after a dismissal, and the last step of each
+      broken-off sentence reaching the screen are verified by reading and by live checks on
+      the emulator only.
+- [ ] The fuzz corpus is git-ignored (zero tracked files) while the `otp-rfc-conformance`
+      skill expects a committed one.
+- [ ] A failure inside the core's own sealing during an import that asks nothing (three fixed
+      texts of `seal_vault`, such as "failed to serialize payload") reaches the shells as a
+      plain "malformed" error and reads "This isn't a valid Ferrum vault file." The shells
+      tell a failed save from a bad file by comparing fixed texts; a typed "could not save"
+      error from the core would close this for both, and needs a surface change.
+- [ ] Android: an import still in the core when the app locks, followed by "erase" on an
+      unopenable vault, can write the import record after the erase cleared it (a window of
+      microseconds). It has no visible effect: a new vault with an account and no export shows
+      the reminder anyway.
+- [ ] Android: the build rule that keeps app code away from the core's free functions and the
+      test seam is a guard against a mistake, not against someone determined (reflection and
+      compiler-suppression spellings are refused by name, not by construction).
+- [ ] Android, FR-LK-4, older than this round: when a changed fingerprint enrolment is
+      detected, the detector key is deleted and the "change pending" flag is written with an
+      asynchronous `apply()`, on the main thread (`VaultKeyStore.kt`,
+      `markEnrollmentChangePending`). A process killed within about 100 ms loses the flag; the
+      next launch makes a new detector key against the changed enrolment and reports "no
+      change", so the forced passcode is skipped once. Writing it synchronously means a disk
+      write on the main thread or moving the unlock off it.
 
 ### Removing the phone's screen lock destroys the vault key — tell the user (owner, 2026-12-11)
 
@@ -1009,7 +1174,7 @@ Core
       earlier still carries those keys in `ext`, indistinguishable from a future Ferrum field of
       the same name. Since nothing has been released: are pre-release vaults disposable (recreate
       before 1.0), or should the first release strip unknown `ext` keys once?
-- [ ] **Confirm ownership of `ferrum-authenticator.app`**, which the CXF export names as its
+- [x] *(decided 2026-12-13: the export names `authenticator.ferrumsec.com`, and the crates' licence is MIT as the PRD's D5 says — decisions 12 and 14 of that day; done in `3459713`; the iOS About screen's own licence row is in the iOS change)* **Confirm ownership of `ferrum-authenticator.app`**, which the CXF export names as its
       exporter domain (`core/import/src/cxf.rs:286`); otherwise use a FerrumSec domain. Crate
       metadata also says `MIT OR Apache-2.0` while the repo and store listing say MIT.
 

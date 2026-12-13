@@ -187,7 +187,7 @@ v1 has 38 requirements: 25 are P0 and block the release, 10 are P1 and ship if t
 | FR-EX-1 | Export all entries to one encrypted `.ferrumvault` file | P0 | Passphrase entered twice, at least 12 characters, strength shown; the file goes to the system share sheet or file picker and the app uploads nothing |
 | FR-EX-2 | Remind the user to back up | P0 | A dismissible banner appears when entries have changed since the last export and returns after 30 days |
 | FR-EX-3 | Plaintext export as an `otpauth://` list or a CXF file | P1 | Requires re-authentication and an explicit warning that the file is unprotected |
-| FR-IM-1 | Import a `.ferrumvault` file | P0 | A wrong passphrase fails without changing the vault; entries merge by ID and the user sees counts of added, updated and skipped |
+| FR-IM-1 | Import a `.ferrumvault` file | P0 | A wrong passphrase fails without changing the vault; an account the phone already has is changed only by the user's answer — where the file's copy differs, the app asks which to keep before anything is written; the user sees counts of added, updated and skipped |
 | FR-IM-2 | Import Google Authenticator's export QR codes | P0 | Multi-code batches are supported and progress is shown as n of m |
 | FR-IM-3 | Import a plain `otpauth://` list | P0 | One URI per line; bad lines are listed and good lines are imported |
 | FR-IM-4 | Import a CXF 1.0 JSON file | P1 | TOTP credentials are imported; other credential types and unknown algorithms are skipped and counted |
@@ -340,7 +340,7 @@ One format serves three jobs: the vault at rest, the export file and the future 
 | `period` | Seconds | TOTP only; default 30 |
 | `counter` | Integer | HOTP only |
 | `note`, `favorite`, `sort` | Text, flag, number | Organisation only |
-| `created_at`, `updated_at` | Unix seconds | `updated_at` decides merges |
+| `created_at`, `updated_at` | Unix seconds | `updated_at` records the last change; between a vault and an imported file it decides nothing (see Merge rules on import) |
 | `deleted_at` | Unix seconds | Tombstone, kept 90 days for future sync |
 | `ext` | Map | Unknown fields are preserved on a round trip |
 
@@ -373,11 +373,14 @@ This layout is a proposal. The byte-level specification, `FORMAT.md`, is frozen 
 
 ### Merge rules on import
 
-1. Match by `id`. The entry with the newer `updated_at` wins.
-2. With no `id` match but the same secret, issuer and account, keep the existing entry and count a duplicate.
-3. A tombstone newer than its matching entry deletes it. An older one is ignored.
-4. Entries imported from other apps get new IDs.
-5. The result screen reports how many entries were added, updated and skipped.
+`FORMAT.md` §6 is the authoritative statement of these rules; this is its summary. The list was rewritten on 2026-12-13, by the owner's decision, to say what the format and the code do. It used to say that "the entry with the newer `updated_at` wins" and that "a tombstone newer than its matching entry deletes it"; the owner's decisions of 2026-12-11 (an import restores and never deletes), 2026-12-12 (an import asks which to keep) and 2026-12-13 (one `id` twice in a file) replaced both, and each is recorded in `FORMAT.md` §10.
+
+1. An import adds and restores. It never deletes or hides an account the vault has, and it changes one only through the user's answer.
+2. An entry of the file is the vault's own account when it has the same `id` and the same secret, or the same secret, issuer and account. If the file's copy offers nothing the vault's has not got, it is skipped. If it offers something — another name, a note, another setting, a counter that is ahead — the import stops and the app asks which to keep: the phone's, the file's, or both. Nothing is written until every question is answered. Between a vault and a file, `updated_at` decides nothing.
+3. An entry of the file under the `id` of a vault entry but with another secret is another account. It never replaces the vault's entry, and if it comes in, it comes in under a new ID. The same holds inside one file: two entries under one `id` with different secrets are two accounts, and both are considered.
+4. A deletion marker in the file deletes nothing. An account deleted on this phone that the file still holds is brought back.
+5. Entries imported from other apps get new IDs.
+6. The result screen reports how many entries were added, updated and skipped. "Updated" counts only the accounts for which the user chose the file's version.
 
 ### Mapping to other formats
 
@@ -584,7 +587,7 @@ v1 is free, open source and ad-free. It ships through both stores, plus an offli
 | Topic | Plan |
 | --- | --- |
 | Price | Free, with no ads, no in-app purchases and no account |
-| Source | The whole app is public under MIT or Apache-2.0 (D5) |
+| Source | The whole app is public under MIT (D5) |
 | Channels | App Store and Google Play; a signed APK on the release page and an F-Droid listing for the offline build |
 | Beta | TestFlight and a Play closed track for two sprints before v1.0 |
 | Listing | Name, subtitle, screenshots and a privacy policy page; the listing states plainly that lost codes cannot be recovered |
