@@ -13,10 +13,16 @@ review found no new blocker and could not defeat any round-1 fix. That evening t
 decisions were built — an unopenable vault says so and can be erased, the format's last
 pre-release decisions, Android `targetSdk` 36, and an explicit `lock()` in the core that both
 shells call — and a third review (one reviewer per layer, with a second pass over the fixes)
-went through all of it; its findings are in that file too. The iPhone's round-1 checks are
-confirmed; the Samsung's are not all, the evening's changes have device checks of their own, and
-**Android 11, the minimum supported version, has never been run** (emulator testing is on
-Android 16 only, by the owner's decision). A long list of deferred items is still open. Read the
+went through all of it; its findings are in that file too. On 2026-12-12 and -13 two more
+things were built: length limits on an entry's four text fields at every way in, and — by the
+owner's decisions of 2026-12-12 — **an import that asks which to keep** when an account in the
+file is already on the phone and the two differ (`FORMAT.md` §6 and two §10 entries; one new
+screen, design `s10`, on both platforms; the core, each shell and the fixes were each reviewed).
+**None of that has been on a phone yet**, and the fuzz gate must run on this code. The iPhone's
+round-1 checks are confirmed; the Samsung's are not all, the later changes have device checks of
+their own, and **Android 11, the minimum supported version, has never been run** (emulator
+testing is on Android 16 only, by the owner's decision). A long list of deferred items is still
+open, and so are a few decisions that are the owner's (marked "(decision)" there). Read the
 fix plan before starting any fix work, and tick items off there as they land. The repo has:
 
 - `core/` — the Cargo workspace: the `otp`, `uri`, `vault`, `crypto`, `import` crates and the `ffi`
@@ -157,6 +163,12 @@ explicit decision, not a quiet workaround:
   what it sealed before it writes. Don't replace either with something simpler.
 - **Seeds cross the shell/core boundary only** on add, import, export, or show-as-QR — never
   through logs, and the clipboard/share-sheet are touched only by those explicit flows.
+- **An import that is waiting for the user's choices holds the file's seeds in the core.** Every
+  way out of the choices screen — an answer, Back, being covered by another screen, a lock, the
+  screen never having appeared — must end it there (`resolve_import` or `cancel_import`); both
+  shell reviews of 2026-12-12/13 found paths that did not. Never keep an import id or the list
+  of questions across a restart (no saved instance state, no state restoration), never log a
+  question's names or notes, and title a question with the phone's entry, not the file's names.
 
 ## Vault file format
 
@@ -164,12 +176,19 @@ One file shape serves the on-device vault, the export file, and (later) the sync
 is which key encrypts the payload and how that key is protected: the on-device file uses the
 hardware-backed vault key and carries no key slots; an export uses a random key generated for that
 one export, wrapped under the user's passphrase in a `passphrase` slot. See the PRD's "Data model
-and vault format" section for the full JSON layout, the `Entry` field table, and merge rules on
-import (match by `id`, newer `updated_at` wins, tombstones, new IDs for externally-imported
-entries). `FORMAT.md` at the repo root is the frozen, authoritative byte-level spec, published
-alongside the source — read it before changing anything about the format. A change to it needs an
-explicit decision from the user and gets a dated entry in its "recorded decisions" section (§10),
-never a silent edit.
+and vault format" section for the full JSON layout and the `Entry` field table. `FORMAT.md` at the
+repo root is the frozen, authoritative byte-level spec, published alongside the source — read it
+before changing anything about the format. A change to it needs an explicit decision from the user
+and gets a dated entry in its "recorded decisions" section (§10), never a silent edit.
+
+**The merge rules on import are `FORMAT.md` §6, not the PRD's list**, which still says "the newer
+`updated_at` wins" and is out of date on this point (owner's decisions of 2026-12-11 and
+2026-12-12). In short: an import adds and restores and never deletes; it never changes an account
+the vault already has except by the user's answer; and when the file's copy of such an account —
+found by its `id`, or by secret + issuer + account — offers something the vault's has not got, the
+import stops and the app asks which to keep (keep the phone's / use the file's / keep both) before
+anything is written. Timestamps decide nothing between a vault and a file. Entries from another
+app's file always get new `id`s.
 
 ## Scope discipline
 

@@ -5,10 +5,11 @@ description: Ferrum Authenticator's UI is designed in a Quar Animator project, n
 
 # The Quar design file is the UI source of truth
 
-Ferrum Authenticator's nine screens are designed in the Quar Animator project **"Ferrum Suite -
+Ferrum Authenticator's screens are designed in the Quar Animator project **"Ferrum Suite -
 vector logo set"** (id `01M6KDRP11ZY3AA9REDMW6KX99`), page **"App screens"** (id `pg_app`), one
-390×844 artboard per screen (`s1` "Onboarding" through `s9` "Settings"). This is the same file the
-PRD's UX section points to. Page 1 of the same project holds the master logo/icon artboards
+390×844 artboard per screen: the PRD's nine (`s1` "Onboarding" through `s9` "Settings") and `s10`
+"Import choices", the step an import shows when an account in the file is already on the phone
+with different settings (added 2026-12-12). This is the same file the PRD's UX section points to. Page 1 of the same project holds the master logo/icon artboards
 (`ab_auth`, "Ferrum Authenticator mark", 1024×1024 — the app icon).
 
 Building a screen without checking this file first produces UI that drifts from the approved

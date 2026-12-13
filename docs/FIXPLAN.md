@@ -391,7 +391,8 @@ value of the string as stored; enforced at every way in, never on open or save; 
 with no counter imports at 0; `FORMAT.md` §3b and rule 7 agree with the code; 473 tests, bindings
 unchanged. The reviewer found every way in covered, nothing real refused, and:
 
-- [ ] **(decided by the owner, 2026-12-12 — to build)** Accounts kept with "Keep both" are lost
+- [ ] **(decided by the owner, 2026-12-12 — the core is built, the screen in both shells and in
+      the design file is not)** Accounts kept with "Keep both" are lost
       when the vault's own backup is restored: an import matches each incoming entry against the
       ones it has just added, on secret, issuer and account only. A six-account vault with three
       such pairs came back "3 added, 3 skipped" — losing an 8-digit twin, an HOTP twin and a
@@ -410,14 +411,268 @@ unchanged. The reviewer found every way in covered, nothing real refused, and:
       Needs: `FORMAT.md` §6 rule 2 and a dated §10 entry, a two-step import in the core's
       interface (regenerated bindings), the screen in both shells and in the design file. The
       committed batch says truthfully what rule 2 does until then.
-- [ ] An over-limit secret already on a device blocks every encrypted export and nothing names
-      the account (`FfiEntry` carries no secret). Not creatable by this build. The sentence in
-      `FORMAT.md` now says so; a call that returns the ids blocking an export belongs with the
-      next interface change (the import step above is one).
+      - [x] *Core, 2026-12-12 (uncommitted, in the core engineer's worktree; not reviewed yet).*
+            `FORMAT.md` §6 — the opening, rules 2, 3 and 5, the sentence in rule 6 — and a dated
+            §10 entry. `vault::prepare_import` and `PreparedImport::apply` replace
+            `merge_entries`: the first decides and changes nothing, the second carries it out
+            with one answer for each question. Every `import_*` call returns `Imported {
+            report }` or `NeedsChoices { import_id, conflicts, rest }` having changed nothing;
+            `resolve_import(import_id, choices)` carries all of it out in one save or none of
+            it, and `cancel_import(import_id)` drops it. The import that waits is held in the
+            handle's state, wiped in place by `lock()`, by either of those two calls, by the
+            start of another import and by any call that changes the vault. Bindings
+            regenerated (33 checksums, was 30).
+      - [x] *Core, 2026-12-12, second pass — one principle, chosen while implementing and the
+            owner's to revise (`FORMAT.md` §10): **the import asks only when the file offers
+            something the phone has not got, and "Use the file's" changes exactly what the
+            screen shows as different.*** Built to the letter of the three decisions, the rule
+            asked about every annotated account on each re-import of a format without notes,
+            offered to wind HOTP counters back, and "Use the file's" replaced the whole entry
+            — star, place in the list and all. Now one comparison (`vault::offered_by_the_file`)
+            decides what is skipped, what is asked, what the question shows and what an answer
+            changes: (1) a phone entry whose version the file itself holds is nobody's
+            candidate; (2) a file that has no note does not differ in the note; (3) a counter
+            that is behind is not a difference; (4) "Use the file's" is an edit of the phone's
+            entry — it takes the settings shown, keeps its id, star, place, date, unknown
+            fields, its note where the file has none, and never lowers a counter. The question
+            carries the file's note only where it would be taken. 518 tests (was 473), among
+            them the review's six accounts (six come back), a restore onto the phone the backup
+            was made on, every importer asking the same way and asking nothing after its
+            accounts have been annotated and used, an allocator that searches every freed heap
+            block for the seeds, and a rule-by-rule model the import is held to on random
+            cases; clippy clean.
+      - [x] *Core, 2026-12-12, third pass — after the security review of the two passes above
+            (no invariant broken; two hardenings and a list of false sentences).*
+            `resolve_import` now uses the import up **by construction**: a guard ends it —
+            wiped where it is — however the work is left, a panic included (tested with one
+            injected just before the file is replaced). An `import_id` **starts at a random
+            point in every run** (62 bits from the OS, through `crypto`): until then every run
+            counted from 1, so answers kept across the death of the process could have been
+            applied to the first import of the next one. Corrected in `FORMAT.md`, the README,
+            the skill and the doc comments: what `apply` really checks (two counts and the
+            `id` at each position it names — the caller guarantees the rest); rule 4's "the
+            same file again asks nothing" with its conditions (a note rewritten or removed on
+            the phone is asked about every time; a renamed account is added again); that a
+            conflict record is **not** loggable (no seed, but names and a note); that a file
+            holding two different accounts under one `id` loses the older without a row; and
+            which sentences are the owner's decision and which the implementer's choice.
+      - [x] *Core, 2026-12-12 — the owner's fourth decision: **the import asks about
+            same-entry pairs too*** ("Full question as well"; `FORMAT.md` §10, second entry of
+            that day). The old rule 1 — the copy changed later silently replaces the other,
+            whole — is gone. An entry of the file with the `id` of one on the phone and the
+            same secret is compared as any other pair, with the issuer and the account name
+            added: nothing offered → skipped, whatever the dates; something offered → asked
+            (unless the phone has that version elsewhere). "Use the file's" edits; "Keep both"
+            adds the file's copy **under a new `id`**. With *another* secret it is another
+            entry and never touches the one that has the `id`: no import can take a seed away.
+            `updated_at` decides nothing between the phone and a file. **Interface:**
+            `FfiConflictField` gains `Issuer` and `Account` (first in `differs`);
+            `FfiImportForecast` loses `to_update`; `FfiImportConflict.issuer` / `.account` are
+            the *file's* names (the phone's are on the listed entry). How it is built — as
+            opposed to that it asks — was chosen while implementing and is the owner's to
+            revise. 533 tests (was 518), clippy clean; bindings regenerated — 33 checksums, of
+            which two moved, both from doc comments (`import_ferrumvault`, `resolve_import`).
+            **The record and enum changes move no checksum**: a shell built against the older
+            bindings would load this library and misread a forecast and the list of what
+            differs — bindings and library must come from the same core commit.
+      - [x] *(both shells, 2026-12-12/13 — built in three passes each, with a security review
+            of each shell after the second and a confirmation pass after the third)* The
+            "Choose which to keep" screen on design `s10`, and with it: a `.ferrumvault` import
+            lists what it left out; a refused export names the accounts in the way; the Google
+            callout says "could not be imported"; long names are held to one line in lists and
+            titles; a failed save during an import says so; on Android every string that
+            reaches the core goes through one boundary (`CoreBoundary.kt`), so a lone
+            surrogate can no longer crash the app, and the build refuses any other way to the
+            core. What the shell reviews found and what was done about it: an import could be
+            left waiting in the core, seeds held, with nobody to answer it — on Android when
+            Back was pressed while the file was still being read, on iOS when the choices
+            screen was queued and never appeared; both now end the import in the core on every
+            way out, and neither lets the user leave while a file is being read. Mac-side iOS
+            suite 664 tests (was 489 before the round), Android emulator suite 535 (was 449).
+            **Never run on a phone yet.** What the brief asked for, kept for the record: the list screen (one row for each of `conflicts` — titled by the
+            account; under it **the rows `differs` names and no others**, each with the value
+            from the phone and from the file, and `file_note` for the note; three choices and
+            one control that sets them all), `resolve_import` / `cancel_import`, and what each
+            of `Locked`, `NoImportWaiting` and `WrongNumberOfChoices` means on that screen.
+            A shell must not compare `on_phone` with `in_file` itself: a counter in the file
+            that is behind is in `in_file` and is not a difference. `differs` can now name
+            `Issuer` and `Account`: the record's `issuer` / `account` are the **file's**, and
+            the phone's own are on the entry in the list under `entry_id`. `rest` has
+            `to_add` and `to_skip` only. **Never log a conflict record** — its names and its
+            note are the user's data — and **never keep an `import_id`** across a restart or a
+            restored screen. A panic in the core reaches the shell as UniFFI's own internal
+            error, not as an `FfiVaultError`; the import is used up by then.
+            **The shells do not compile
+            against the new bindings until this is done:** every import result has `outcome`
+            where it had `report`, and `import_ferrumvault` returns a record with rows. And the
+            migration screen's "use an unsupported algorithm" is wrong for what `unsupported`
+            counts (also a type or digit count this app does not support, no secret, a field
+            over its limit): "could not be imported".
+      - [x] The list screen in the Quar design file: artboard `s10` "10 Import choices" on
+            `pg_app` (2026-12-12; version 59 put the column headers and the footer note in
+            the secondary text colour — the first version's were about 3.3:1 in dark).
+      - [ ] **(to tell the owner)** What was decided by the owner is four things: questions
+            arise only against what the phone already has; one screen, nothing changes until
+            confirmed; exact twins are skipped; and (the fourth) same-entry pairs are asked
+            about too. **Everything below was chosen while building those, is written down in
+            `FORMAT.md` §10, and is the owner's to change.**
+            *The principle:* the app asks only when the file offers something the phone does
+            not have, and "Use the file's" changes exactly what the screen shows — nothing
+            else. Its four parts:
+            1. If the file holds an account exactly as the phone has it *and* a second version
+               of it, the second comes in without a question (it is the file's other account
+               of that name).
+            2. A file that has no note for an account is not "different in the note".
+            3. A counter in the file that is behind the phone's is not a difference.
+            4. "Use the file's" edits the phone's entry — it keeps its star, its place, its
+               date and its `id` — instead of replacing it.
+
+            *Where that departs from the letter of the decisions, visibly:* an account that
+            differs only by having no note, or by a counter that is behind, is skipped without
+            a question although it is not "identical" (decision 3); and an account that
+            matches and differs is **not listed** when the file also holds the phone's own
+            version — phone has X with 6 digits, file has X with 6 and X with 8: no question,
+            "1 added, 1 skipped", the phone then has X twice (decision 2).
+            *The smaller choices, §10 items 5–13 of the first entry, each in a line:*
+            5. If the backup holds the phone's own entry (same `id`) and a second entry of
+               that account, the second is the backup's other account and comes in without a
+               question — otherwise "Keep both" pairs would restore on a new phone and not on
+               the phone the backup was made on.
+            6. Settings are compared as the app reads them: a missing period is 30 seconds, a
+               missing counter is 0.
+            7. If the phone has an account several times, the question is about the first of
+               them the file does not itself hold; and one of them that already has everything
+               the file's entry has settles it without a question.
+            8. "Use the file's" changes only settings that were shown, down to how they are
+               written in the file.
+            9. "Use the file's" chosen for two entries of one file against the same phone
+               entry edits it once and adds the second beside it.
+            10. "The file holds the phone's version" also counts an entry the file holds under
+                the phone entry's own `id`.
+            11. A file that holds one `id` twice is read as holding only the newer entry of
+                that `id`. **An account can be lost from such a file without a question or a
+                row** if the two were different accounts; no file this app writes has an `id`
+                twice.
+            12. An entry changed by an answer is dated at the moment the answer is carried
+                out, not the moment the file was read.
+            13. An entry of a `.ferrumvault` file that is left out as unusable is never asked
+                about and plays no part in any of the above.
+
+            *For same-entry pairs (the fourth decision), also chosen while building:* a copy
+            with **another secret** under the phone entry's `id` is treated as another
+            account and can never replace or edit the phone's; the **issuer and account name**
+            are compared too (only where the file has one); a copy that offers nothing is
+            skipped **whatever the dates say**; "Keep both" gives the file's copy a **new
+            `id`**; and a pair is not asked about if the phone already has the file's version
+            elsewhere (so that importing the same file again after "Keep both" asks nothing).
+            *What a person will notice* — in `FORMAT.md` §10: an old backup restored onto the
+            phone it was made on now asks about every account renamed, or whose note was
+            rewritten or removed, since; a star, the place in the list and the dates never
+            come across to an account the phone already has; of the review's two-phone
+            example only one direction asks (the other has nothing to offer). And one that
+            may not be wanted: "Keep the phone's" can leave two entries alike when the file
+            holds the phone's entry by `id` with other settings *and* a second entry that is
+            what the phone's is now.
+            **The PRD's merge rule 1 still says "newer `updated_at` wins"** for an entry
+            matched by `id`. The format and the code no longer do; the PRD was not edited.
+            `CLAUDE.md`'s summary of the merge rules said the same and was rewritten on
+            2026-12-12 to point at `FORMAT.md` §6 and say the PRD's list is out of date on
+            this; S2's kickoff prompt in `docs/SPRINTPLAN.md` still says it, and is history.
+            **Rule 4's limit:** the same file from another app asks again, every time, about
+            an account whose note in the file was rewritten or removed on the phone, until
+            "Use the file's" or "Keep both" is chosen; and an account renamed on the phone is
+            added again.
+            *Found by the second security review (2026-12-12), and also the owner's to know:*
+            - **A declined version can come in at the next import of the same file.** The
+              phone has alice with 6 digits; a file holds alice with 8 digits and with 7; the
+              answers are "Use the file's" for the first and "Keep the phone's" for the
+              second. Import the same file again and the 7-digit one is added without a
+              question: the phone's entry is by then a version the file itself holds, so the
+              other is "the file's other account of that name". Nothing is lost; an entry is
+              added. Follows from part 1 of the principle; `FORMAT.md` §6 rule 4 says so now.
+            - **Removals are not carried.** A note or issuer removed on the other phone is
+              not asked about and not taken; the phone keeps the old text.
+            - **The screens start with "This phone" chosen on every card.** That came with
+              the design (`s10`), not with a decision.
+            - **The backup reminder stays quiet after an import from a Ferrum backup adds
+              accounts** — see the open item below.
+      - [ ] *(open, 2026-12-12 — second review, finding 3; partly older than this change)*
+            `has_changed_since` goes by the entries' own dates, and an account an import adds
+            from a `.ferrumvault` file keeps the file's dates (also under a new `id`, "Keep
+            both"). The phone's last backup then lacks the account and the reminder says
+            nothing. The account is in the file that was imported. Options: stamp an added
+            entry with the time of the import, as rule 3 does for a restored one (cheap, but
+            it gives old content a new date, which a later sync by date would trust); or let
+            the shells remember "an import changed the vault at T" beside their "last export
+            at T". Not decided.
+      - [x] *(done 2026-12-12, comments only; bindings regenerated — two checksums moved, `import_ferrumvault` and `has_changed_since`, both from doc comments — second review)* The exported
+            doc comment on `FfiImportConflict.issuer` says that where `differs` names neither
+            name "these are the phone's names too". False: the file's names can be blank for a
+            named phone entry (a blank name in the file is not a difference). Both shells
+            already title a card from the phone's entry by `entry_id`. Same claim in
+            `describe` and twice in `vault/src/lib.rs`. With it: "`updated_at` decides merge
+            precedence" in `vault/src/lib.rs` and the skill; `import_ferrumvault`'s "an entry
+            deleted here and in the file is restored" and "asked about if it does" without
+            their conditions; `KeepBoth`'s "under a new `id`" (also for a file entry whose `id`
+            is live here with another secret); "a new `id` is not the `id` of any entry of the
+            file" in two comments and the skill (not so for entries left out by rules 6 and 7);
+            `has_changed_since`'s "added … by an import"; and the "both decided by the owner …
+            so" paragraph in `vault/src/lib.rs` and the skill. `FORMAT.md` is corrected.
+- [ ] **(decision)** *(both shells, 2026-12-12 — the two shell reviews of the choices screen)*
+      **What a crash inside the core looks like.** A Rust panic reaches a shell as the
+      binding's own error, not as an `FfiVaultError`. On the import paths both apps now end
+      the import and say "This import was interrupted. Import the file again." (a resolve)
+      or the screen's general failure sentence (a first call), never reading the panic's
+      text. Everywhere else it is whatever each call site happens to do. **Android, outside
+      the imports:** add, edit, delete, favourite, show QR, reorder, next HOTP code, both
+      exports, the export-blocker lookup, the codes on the list and on Entry detail, scan,
+      link and manual entry all close the app (only `FfiVaultException` / `FfiParseException`
+      is caught); unlock says "Unlock failed. Try again."; onboarding says "Couldn't set up
+      the app lock. Try again."; lock always completes. iOS was not surveyed outside the
+      imports. No such panic is known. One rule for every vault call, in both apps, is
+      wanted: a fixed sentence, or lock the vault, or let the app close; and whether the
+      panic's text may reach the system log.
+- [ ] **(for the owner to look at)** *(2026-12-12)* Three behaviours of the choices flow
+      were chosen by the engineers and differ or may surprise: a link from another app that
+      arrives while the questions are up is **held until they are done on Android** and
+      **opens over them on iOS, dropping the import** ("This import was interrupted"); a
+      Google code whose questions were backed out of can be scanned again once it has been
+      out of view for two seconds; and on iOS a pasted list is wiped from its field as soon
+      as the import is started, so backing out of the questions leaves the field empty.
+- [ ] **(for the owner to look at)** *(both shells, 2026-12-13)* On the choices screen a note
+      or a long name is shown to three lines (to a screen reader: 120 characters on iOS), and
+      there is no way to read the rest there. "The file" replaces the phone's note with the
+      file's, so a long note is chosen between without having been read in full; "Keep
+      both" is the safe answer. A row that opens to its whole text on a tap would close it.
+- [ ] *(Android, found 2026-12-13)* A file from another app with more than 5,000 accounts is
+      refused by the core, and the shell says "This isn't a valid Aegis export file." — untrue
+      of a valid file that is too big. It wants the sentence the size limit has.
+- [ ] *(iOS, measured 2026-12-13; not a fault today)* Every import but the Ferrum backup
+      makes its first core call on the main actor, by the session's rule that everything but
+      three calls has returned before a lock can begin: about 0.2 s for 5,000 lines in a
+      release build (2.5 s in Debug). And while a resolve saves, the code list's one-second
+      ticker waits for the core's mutex on the main actor: about 0.15 s for 5,000 answers in
+      release (1.9 s in Debug). A dropped frame or two on a phone; moving the five importers
+      off the main actor is a wider change (five async session calls, about sixty test call
+      sites) and has not been asked for.
+- [ ] *(iOS, older than this round)* `project.pbxproj` has dangling `NextCodePreview`
+      entries (six lines). Harmless to the build; remove them.
+- [ ] *(both shells, found 2026-12-12 while building the choices screen; older than it)* When
+      a **save** fails in any flow other than an import — add, edit, delete, favourite,
+      reorder, next HOTP code — the message is the one for a file that could not be *read*
+      (iOS "Ferrum couldn't read that file.", Android "This file couldn't be read."): both
+      mappers have one sentence for `Io`. The import flows now say "Ferrum couldn't save your
+      vault. Nothing was imported."; the others want a sentence of the same kind.
+- [x] *(core, 2026-12-12, with the interface change above; the shells still to use it)* An
+      over-limit secret already on a device blocks every encrypted export and nothing names
+      the account (`FfiEntry` carries no secret). Not creatable by this build.
+      `entries_blocking_export()` now returns the `id` of every account in the way and each
+      reason (issuer, account name, note or secret over its limit; more than 64 KiB of
+      unrecognised data), from the same test of each entry as the refusal itself.
 - [x] Notes, corrected in `FORMAT.md` before the commit: "an absent member and a present one are
       different" is true for `period` and `counter` only; one doubled sentence; `add_entry`
       stores a hand-built draft's secret as passed.
-- [ ] Both shells need field limits that keep the core's refusal unreachable while typing
+- [x] *(both shells, 2026-12-12: `3ca7946` iOS, `c3a6028` Android)* Both shells need field limits that keep the core's refusal unreachable while typing
       (UTF-16 units ≤ the limit is always inside; Swift's `String.count` is not; a secret field
       allows at most 1,024 characters that are neither whitespace nor `=`), and a truthful
       message where the core does refuse (today a too-long name on Android reads "This isn't a
@@ -426,6 +681,44 @@ unchanged. The reviewer found every way in covered, nothing real refused, and:
       old writer exported tombstones whole: the rehearsal's old backup of two accounts was
       1,507 bytes, the new one 1,135). Re-export from each phone and delete the older files —
       on the Mac and the two copies in the Samsung's Downloads.
+
+### State on 2026-12-13 — the import that asks, built and reviewed, not yet on a phone
+
+**On the phones:** unchanged — both still carry core `d90152c` (above). Nothing of 2026-12-12/13
+is installed, and nothing after `c01cb8c` is pushed.
+
+**In the tree:** the field limits (`a258989`, `3ca7946`, `c3a6028`) and the import that asks
+(core, bindings, both shells; see the items above). Suites on the final tree, run by the
+orchestrating session and not only by the engineers: core 533 (`cargo test --workspace`; clippy
+clean), Android 542 on the Android 16 emulator, iOS 683 on the Mac-side route (non-UIKit sources
+and tests against the real core) with `build-for-testing` succeeding for the Simulator. **The
+iOS Simulator suite** — the only run of the UIKit, Keychain and layout tests — was run by the
+owner on 2026-12-13: 789 tests, 7 skipped, **1 failure, in a test and not in the app**
+(`LongNameLayoutTests` took "Demo Cloud Ltd" for a one-line name; in the app's font on iOS it
+takes two lines of the file's column, as a name may). The test was corrected and the owner
+re-ran that class on the Simulator: 10 tests, 0 failures. The whole suite was not run again
+after that one-file change.
+
+**Reviews:** the core twice (after the first build of the rule, and after the same-entry
+rewrite); each shell twice (after its build, and after its fixes). Each pass found something and
+each finding is fixed or recorded above. **The last small round of fixes on each shell (the
+Android abandonable file read and link holding; the iOS scanner's "Done", leaving by identity,
+and the sheet lock) was read by the orchestrating session but not by an independent reviewer.**
+
+- [ ] **(device)** iPhone, after the Simulator suite passes: the choices screen against `s10` in
+      light and dark and at the largest text size; a backup imported after a rename, after a
+      note was rewritten, after only adding a note or using a counter-based account (no
+      question); each of the three answers; the same file again; lock while the questions are
+      up; a link opened over them; Back during a long pasted-list import that then asks; the
+      Settings sheet refusing a swipe while a backup's spinner shows; "Done" on each of the six
+      result screens; a few hundred cards; VoiceOver on a card; a 255-character name in the
+      code list, the Entry detail title and a row.
+- [ ] **(device)** Samsung: the same list in Android's terms, plus TalkBack on a card; a link
+      tapped in another app while the questions are up (it waits) and while a file is being
+      read (it opens, nothing is imported); a file picked from a cloud provider with no
+      connection (Back must work); and the malformed-link crash fix (a link with a broken
+      character from another app shows "Couldn't add this account").
+- [ ] The fuzz gate has to run on this code (`import_roundtrip` changed).
 
 ### Removing the phone's screen lock destroys the vault key — tell the user (owner, 2026-12-11)
 
@@ -453,14 +746,21 @@ three places:
       only. Everything specific to API 30 — the invalidation recognised by an exact exception
       shape and message, the throwaway-key probe that makes "the key is absent" believable, the
       assumption that preferences live at `shared_prefs/<name>.xml` — rests on reading AOSP 11.
-- [ ] A `.ferrumvault` import reports skipped entries only as a count: the core knows each one's
+- [x] *(core, 2026-12-12; the shells still to show the rows)* A `.ferrumvault` import reports
+      skipped entries only as a count: the core knows each one's
       position, name and reason, but `FfiMergeReport` carries three numbers. Showing the rows
       needs an addition to the interface. Four exported doc comments also say less than is now
-      true and wait for that regeneration.
+      true and wait for that regeneration. — `import_ferrumvault` returns
+      `FfiFerrumVaultImportResult { outcome, total, skipped }`: the entries left out are rows
+      (position, name, reason), as for the third-party imports, **and are no longer counted in
+      the report's `skipped`**, which is for entries the vault already has. The notes that had
+      waited beside exported items (ten, in `vault_handle.rs`, `entry.rs` and `codegen.rs`) are
+      in their doc comments.
 - [ ] A blank account name is importable (third-party importers and `update_entry` can already
       produce one), but such an account does not survive the plain `otpauth://` list export.
 - [ ] An entry carrying more than 64 KiB of unknown data on the device (only a later version
-      could write one) is kept on every save and makes `export_to_passphrase` refuse.
+      could write one) is kept on every save and makes `export_to_passphrase` refuse. (Since
+      2026-12-12 `entries_blocking_export()` names it; nothing here can put it right.)
 - [ ] Both shells: the mutex a lock waits on is held for one whole save — linear in the vault's
       size, with no constant bound, because the on-device vault has no size limit by decision.
       Android therefore ends the session at once and lets the wipe finish on its own thread
