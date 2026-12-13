@@ -53,6 +53,29 @@ there until JNA is raised.)
   thread of its own, waiting at most 50 ms for it: `lock()` blocks while a save is in the vault
   (milliseconds normally, seconds for the merge of a very large import), and the Lock screen
   must not wait for that.
+- **A failed save says so, and says what is true**: "Ferrum couldn't save your vault. Nothing
+  was changed." (`FfiErrorMessages.VAULT_NOT_SAVED`) for adding, editing or deleting an account,
+  a favourite, a new order and the next HOTP code — not "This file couldn't be read.", which the
+  core's `Io` used to get everywhere. The core's `Io` is never about a picked file (the shell
+  reads those itself); outside the unlock it is the vault file that could not be written, and
+  the core guarantees that a call which changes the vault and does not succeed leaves the vault
+  in memory as it was before the call, so "nothing was changed" is the core's word, not the
+  shell's. `FailedSaveInstrumentedTest` holds each of
+  the six against a save that really fails. A save that fails its **read-back** instead (the
+  core's one fixed text, `FfiErrorMessages.SAVE_NOT_READ_BACK`, arriving as plain `Malformed`)
+  is the same failed save in those flows — and in an import, from every importer, it reads
+  "Ferrum couldn't save your vault. Nothing was imported." rather than "This isn't a valid
+  Ferrum vault file." No real save can be made to fail that way, so that text is compared
+  with, not tested against the core. Any other `Malformed` from a change — the core can also
+  refuse a draft — is not called a failed save: "Ferrum couldn't make that change. Nothing was
+  changed." (`CHANGE_NOT_MADE`), which is true whatever the reason was.
+- **Putting the unlock prompt away is not a failed unlock.** Back on the system's prompt, or
+  leaving the app with it up, arrives as `ERROR_USER_CANCELED`; it is its own outcome
+  (`UnlockDismissedException`, `UnlockPrompt.wasDismissedByUser`) and the Lock screen goes back
+  to "Locked" instead of "Unlock failed. Try again." (`LockScreenCopy.afterAttemptEndedWith`).
+  Only that and the prompt's own Cancel count; a lockout, "too many attempts", a sensor error
+  and the system withdrawing the prompt keep the failure sentence. It decides one line of text
+  and nothing else: no cipher comes back from a dismissed prompt, so nothing can be opened.
 - **Unlocking waits for that wipe.** A handle reads the vault file once and from then on writes
   back what it holds, so two handles on one file overwrite each other — and a session that
   `lock()` has ended can still be inside its last save. `VaultRepository.open` therefore makes
@@ -92,6 +115,47 @@ there until JNA is raised.)
   `by`, so a method the core gains does not compile until someone has decided what it does
   with such a text; its `lock()` refuses, because the vault is locked through
   `AppViewModel.lockVault()` only.
+- **A panic in the core does not close the app, from any call** (owner's decision of
+  2026-12-13: say so, stay open). It arrives as the binding's own `InternalException`, which is
+  not one of the core's errors and which no screen catches. `CoreBoundary.kt` has one rule for
+  it, `Core.answering`, that every call there goes through — `GuardedVault` can reach the real
+  handle no other way — and it ends the call as the error type that call's callers already
+  catch, carrying the app's own marker (`Core.BROKE_OFF`, recognised by `Core.brokeOff`). So
+  every existing `catch` applies and `FfiErrorMessages` says the one sentence,
+  **"Something went wrong. Try again."** (`Core.BROKE_OFF_MESSAGE`), where that screen already
+  shows a failure; the screen stays, the vault stays unlocked, the next call is made as usual
+  (the core recovers its own lock). What has no place for a sentence has a state instead: a
+  row's code is its existing "no code" (`VaultRepository.codeToShow`); a list a screen draws
+  keeps what it last read (`DrawnRead`) — and until a read of the session that is open has
+  answered, an empty list is not drawn as an empty vault: the code list shows the same
+  sentence where "No accounts yet" would be, and nothing at all while locked (`NothingToList`;
+  nothing is kept from the session before), and Entry detail, opened onto an entry it has not
+  been able to read once, shows the sentence with its own Back control instead of a blank
+  screen (`DrawnRead.couldNotBeRead`); the passphrase meter and Confirm entry's preview show
+  nothing; an export hands nothing to the picker; Show QR draws nothing. In an import the same
+  thing reads as an import's failures do ("Ferrum couldn't finish this import. Nothing was
+  imported." / "This import was interrupted. Import the file again."). Opening the vault goes
+  through the rule too and ends as `CoreBrokeOffException` — deliberately not one of the core's
+  errors, which an unlock reads for proof that a vault can never be opened — and the Lock
+  screen says its own "Unlock failed. Try again."
+  **The panic's text is never read, shown, logged or passed on** by any call the app makes:
+  the caught exception is dropped where it is caught, and what is thrown onward is made of this
+  app's constants and has no cause. The sentence promises nothing about what became of the
+  call, because the core did not say; the screen shows the vault as it next reads it.
+  One path is not a call the app makes and is not under the rule: the native handle is freed
+  by the garbage collector's cleaner, on a thread of the runtime's, some time after the last
+  reference is gone. A panic in the core's destructor would be raised there. Android 13 and
+  later swallow it; on Android 11 and 12 (API 30–32) the binding uses JNA's cleaner, which
+  logs what such a call throws — the one place a panic's text could reach the log.
+  If the core's `lock()` itself breaks off, the wipe closes the native handle instead, and the
+  guard then answers every later call on it as locked (it asks its session, whose private
+  flag only that wipe sets; nothing that holds a guarded handle can make it answer so) —
+  a straggler does not meet the binding's exception for a destroyed handle.
+  The core's free functions are reached through `Core` and nothing else: the binding's four
+  are behind a private object and a private property of `Core`, so no other file can call one
+  past the rule or put something in their place — the compiler holds that. Tests put
+  functions that break off there by reflection (`BrokenCore.kt`), which the app's own code may
+  not use at all (below).
 - **`checkSeedHandling`** (a Gradle task every build runs) fails the build if a file outside its
   short list names `FfiEntryDraft`, `FfiCodeParams`, `FfiCxfExportResult` or `secretBase32` —
   generated records whose `toString()` prints the secret — or if app code calls a logging or
@@ -101,9 +165,33 @@ there until JNA is raised.)
   `uniffi.ferrum_ffi.<name>` — imported or written out, in any spacing, across lines, in
   backticks, with a comment in the middle, or inside a string — may only name one of the
   interface's records, enums and errors (`Ffi…`, but none of the binding's `FfiConverter…`
-  objects), `VaultHandleInterface`, or the binding's `InternalException`; no file may declare
-  itself part of the generated package; and outside `VaultRepository.kt` the name `VaultHandle`
-  does not appear in code at all. The exceptions are made for those files by their one path,
+  objects) or `VaultHandleInterface`; no file may declare itself part of the generated package;
+  and outside `VaultRepository.kt` the name `VaultHandle` does not appear in code at all. Its
+  fourth rule is about a panic's text: no file but `CoreBoundary.kt` names `InternalException`
+  at all; there it appears only in its import and in `catch (unread: InternalException)`, and
+  the word `unread` appears nowhere else, so the exception is caught and nothing is done with
+  it; and that file catches nothing wider, so that one cannot be caught there under another
+  name — held as "every `catch` in the file is one of four, written exactly so" (the panic,
+  `CharacterCodingException`, `FfiOtpException`, `IllegalStateException`), with each of those
+  names imported by its full name, no import under another name, no type alias, no type of its
+  own with one of those names, and no `runCatching`. A fifth rule refuses reflection anywhere
+  in the app's code — `java.lang.reflect`, `kotlin.reflect`, `getDeclared…`, `getField`,
+  `fields`, `members`, `…Accessible`, `forName`, method handles and the like — since a name put
+  together at run time is what a scan of source text cannot follow. They are looked for as
+  words in their own right, in each file's code as one text with its comments and the insides
+  of its strings taken out, so that neither `with(x) { getField("…") }` nor a line break after
+  `Class` gets past, and a sentence of UI text that says "fields" is not mistaken for a call.
+  Three names are refused for the same reason — each is a way round something the compiler
+  holds: `INVISIBLE_MEMBER`, `INVISIBLE_REFERENCE` and their kin anywhere (a `@Suppress` of
+  them lets a file use what is private to another); `BindingFunctions` outside
+  `CoreBoundary.kt`; and `GuardedVault` or `closedInPlaceOfALock` outside `CoreBoundary.kt`
+  and `VaultRepository.kt` (nothing else makes a guard, casts to one, or has a say in whether
+  its handle was closed).
+  **What this check is: a guard against a mistake, not against someone determined.** Whoever
+  can edit the app's sources can edit `build.gradle.kts`, and a scan of text will always have
+  a spelling it did not think of. What it protects is held by the compiler first (`private`)
+  and by tests second; the check is there so that reaching past the one place the core is
+  called from takes more than not knowing better. The exceptions are made for those files by their one path,
   not their name. It scans every source set except the one generated file and the tests,
   after taking the comments out with something that knows a comment from a string, and refuses
   a Java source file outright (Java reads `\u…` escapes before anything else, so a scan of its
@@ -153,16 +241,46 @@ draws it.
   *opening* a document, so such a provider holds the thread until it answers or its process
   ends. `StallingDocumentsProvider`, in the test APK only, is a provider that never answers,
   for checking this by hand on the emulator.
-- **The core breaking off a call** (a panic there arrives as the binding's `InternalException`,
-  which is not an `FfiVaultException`) leaves nothing behind on these paths and does not take
-  the app down: an answer that meets one reads "This import was interrupted. Import the file
-  again.", a first call "Ferrum couldn't finish this import. Nothing was imported." on every
-  import screen (`ImportCall.Failed`), a cancel ends quietly. The exception's text is never
-  read, shown, or carried in another exception. Outside the imports nothing catches it yet.
+- **The core breaking off a call** (a panic there; see "A panic in the core" above for the one
+  rule every call is under) leaves nothing behind on these paths: an answer that meets one
+  reads "This import was interrupted. Import the file again.", a first call "Ferrum couldn't
+  finish this import. Nothing was imported." on every import screen (`ImportCall.Failed`) —
+  also when what broke off was the read the questions are titled from, so that no question is
+  put up that cannot say whose account it is about — and a cancel ends quietly.
+- **An import that changed the vault is recorded** — `SettingsRepository.
+  lastImportChangeTimestamp`, beside "last export at", set by the controller (every import of
+  every kind comes through it) when the report says at least one account was added or updated
+  — or when the core broke the call off, since a call that breaks off after its save has
+  changed the vault without saying so (an unneeded reminder is the safe mistake; a missing one
+  is not). It is set on the thread the core answered on, so that an import whose save landed
+  as the app locked is recorded too, and written **synchronously** (`commit()`, unlike its
+  neighbours' `apply()`, which reaches the disk about 100 ms later): when the import's result
+  is handed back the record is in the file. It is for the backup reminder (FR-EX-2; owner's decision of 2026-12-13): an
+  account an import adds from a Ferrum backup keeps the file's dates, so the core's
+  `hasChangedSince` does not count it. The reminder speaks when the core says the vault changed
+  since the last export **or** that time is later than the last export
+  (`BackupBannerPolicy.changedSinceLastExport`); a later export quiets it by being later. An
+  account added from a link, a scan or by hand is dated by the core and is never recorded
+  here. Like "last export at" it is not a secret, is in no OS backup, and is forgotten when
+  the vault is erased (`clearBackupHistory`).
+- **A file over one of the import limits is told so** (`ImportLimitRefusal`): the core reports
+  "more than 8 MiB", "more than 5,000 accounts" and "more than 5,000 lines or records it could
+  not use" as each importer's "not one of my files" error with one of three fixed texts, which
+  used to read "This isn't a valid Aegis export file." The payload is compared with the three
+  texts — nothing else is done with it — and `ImportLimitRefusalInstrumentedTest` puts a real
+  import over each limit through the real core, importer by importer, so a reworded limit
+  fails the suite.
+- **A pasted list is emptied from its field when its import starts** and is then held only for
+  the one core call (`PastedList`; owner's decision of 2026-12-13). After Back from the
+  questions, or a failed import, it has to be pasted again; a list the import never took (the
+  field refuses it, it is over the size limit, the import could not be started) stays. The
+  field itself is replaced by a new one when it is emptied (`key(…)`): Compose's text field
+  keeps an undo history of what it held, and an undo from a hardware keyboard would otherwise
+  bring the list back.
 - **The screen is not a navigation destination.** The import screen that started the import
   draws it in place of itself while its import is waiting, so Back — the control or the
-  system's — returns to that screen as it was, and no other screen, and so no change to the
-  vault, can be reached from the questions. Back drops the import in the core: no dialog, no
+  system's — returns to that screen with what it keeps (not the pasted list: see above), and no
+  other screen, and so no change to the vault, can be reached from the questions. Back drops the import in the core: no dialog, no
   result.
 - **A link from another app waits** while an import call is in the core, while questions are
   up, and while what came of an import — its result or the reason it failed, whether it asked
@@ -315,6 +433,16 @@ cd android
 ```
 
 `connectedDebugAndroidTest` requires a running device/emulator (`adb devices` should show one).
+
+**Tests share nothing by name.** `ScratchVault`, which most of the suite builds its app on, gives
+every instance — every test — a vault directory, preference files and Keystore aliases of its
+own (tag plus a serial number), finishes the platform's queued preference writes before it
+deletes its files, and sweeps what earlier instances left. The reason is a failure that took a
+busy machine to show (2026-12-13): the app writes its settings with `SharedPreferences.apply()`,
+which reaches the disk about 100 ms later; deleting the file in between does not cancel that
+write, which then makes the file again — after the next test's clean start, under the name the
+next test read. `ScratchVaultIsolationInstrumentedTest` reproduces it without the timing. A new
+test should take its scratch state from `ScratchVault` rather than a fixed file name of its own.
 
 The suite runs on the **`ferrum_api36`** emulator (Android 16, `google_apis` x86_64, 720x1600,
 on-screen navigation bar) — the only one kept on this machine. Start it headless with

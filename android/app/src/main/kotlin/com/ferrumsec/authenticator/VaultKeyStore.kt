@@ -702,8 +702,15 @@ class VaultKeyStore internal constructor(
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    // Either way the attempt is over and nothing was authenticated: no cipher
+                    // comes back, so nothing can be unwrapped or opened. What differs is only
+                    // what the screen that asked may say about it — see [UnlockPrompt].
                     continuation.resumeWithException(
-                        SecurityException("BiometricPrompt error $errorCode: $errString"),
+                        if (UnlockPrompt.wasDismissedByUser(errorCode)) {
+                            UnlockDismissedException()
+                        } else {
+                            SecurityException("BiometricPrompt error $errorCode: $errString")
+                        },
                     )
                 }
 
@@ -779,6 +786,36 @@ class VaultKeyStore internal constructor(
             // first-time setup replaces it.
         }
     }
+}
+
+/**
+ * The system's unlock prompt ended because the user put it away — and for no other reason.
+ *
+ * Nothing was authenticated: like every other way a prompt ends without a success, this leaves
+ * the vault exactly as locked as it was. It has a type of its own only so that the Lock screen
+ * does not call it a failure ("Unlock failed. Try again." used to stand on the Lock screen after
+ * Back on the prompt, and after leaving the app with the prompt up) — see [UnlockPrompt].
+ */
+class UnlockDismissedException : Exception("the unlock prompt was dismissed without an answer")
+
+/** What the system's unlock prompt reported when it ended without a success. */
+object UnlockPrompt {
+
+    /**
+     * Whether [errorCode] — `BiometricPrompt.AuthenticationCallback.onAuthenticationError`'s —
+     * says the user dismissed the prompt: `ERROR_USER_CANCELED` (Back on it; on Android 16 also
+     * what arrives when the app is left with the prompt up) or `ERROR_NEGATIVE_BUTTON` (the
+     * prompt's own Cancel, where it has one).
+     *
+     * Only those two. Everything else stays what it was, a failed attempt, with its message:
+     * a lockout after too many attempts (`ERROR_LOCKOUT`, `ERROR_LOCKOUT_PERMANENT`), a sensor
+     * that could not be used or timed out, no credential, and also `ERROR_CANCELED` — the
+     * *system* withdrawing the prompt, which is documented as covering a sensor that is not
+     * available. Which of the two a code is decides one line of text on the Lock screen and
+     * nothing else: neither unlocks anything.
+     */
+    fun wasDismissedByUser(errorCode: Int): Boolean =
+        errorCode == BiometricPrompt.ERROR_USER_CANCELED || errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON
 }
 
 /** The device could not be read well enough to act on. "Try again" — never a verdict on the vault. */

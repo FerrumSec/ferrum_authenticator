@@ -97,8 +97,9 @@ tasks.named("preBuild") {
 // "Handle") for reflection.
 val checkSeedHandling = tasks.register("checkSeedHandling") {
     description = "Fails the build if a seed-carrying FFI record is named outside the files " +
-        "allowed to touch one, if app code logs or saves instance state, or if the core is " +
-        "reached anywhere but through CoreBoundary.kt and VaultRepository.kt."
+        "allowed to touch one, if app code logs or saves instance state, if the core is " +
+        "reached anywhere but through CoreBoundary.kt and VaultRepository.kt, or if anything " +
+        "could read the text of a panic in the core."
     // Everything that is compiled into the app, in any source set and either language — not
     // only `src/main/kotlin/com` — except the one generated bindings file and the tests (which
     // open scratch vaults of their own on purpose). The trees are rooted at each source set's
@@ -148,25 +149,118 @@ val checkSeedHandling = tasks.register("checkSeedHandling") {
         //    written out in place, in any spacing, across lines, in backticks, with a comment
         //    in the middle, or inside a string) may only name a record, enum or error of the
         //    interface (`Ffi…`, but none of the binding's `FfiConverter…` objects, which are
-        //    what encodes and decodes for it), the handle's interface, or the binding's own
-        //    error type. So no free function — every one of them starts with a lower-case
-        //    letter — no wildcard import, and none of the binding's internals;
+        //    what encodes and decodes for it) or the handle's interface. So no free function —
+        //    every one of them starts with a lower-case letter — no wildcard import, and none
+        //    of the binding's internals;
         //  - no file may declare itself part of the generated package, where everything in it
         //    is in reach without an import;
         //  - outside VaultRepository.kt, the name `VaultHandle` does not appear in code at
         //    all: not its constructor, not a reference to it, not a subclass, an alias or a
         //    named constructor. Everything else works with `VaultHandleInterface`.
         val generatedName = Regex("uniffi\\s*\\.\\s*ferrum_ffi\\s*\\.\\s*(\\*|[A-Za-z_][A-Za-z0-9_]*)")
-        val allowedOutsideTheBoundary = Regex("Ffi(?!Converter)[A-Z][A-Za-z0-9]*|VaultHandleInterface|InternalException")
+        val allowedOutsideTheBoundary = Regex("Ffi(?!Converter)[A-Z][A-Za-z0-9]*|VaultHandleInterface")
         val declaresTheGeneratedPackage = Regex("(?<![A-Za-z0-9_.])package\\s+uniffi(?![A-Za-z0-9_])")
         val theHandleItself = Regex("(?<![A-Za-z0-9_])VaultHandle(?![A-Za-z0-9_])")
+
+        // A panic in the core arrives as the binding's `InternalException`, and its message is
+        // the panic's text: whatever the core had in hand when it gave up. Nothing may read,
+        // show, log or rethrow it (owner's decision of 2026-12-13; I2). What a scan of source
+        // text can hold to, it holds to:
+        //  - no file but CoreBoundary.kt names `InternalException` at all — so nothing else
+        //    can catch one as such, construct one or pass one on by type;
+        //  - in CoreBoundary.kt the name appears only in its import and in
+        //    `catch (unread: InternalException)`, and the word `unread` appears nowhere else:
+        //    the exception is caught and nothing whatever is done with it;
+        //  - CoreBoundary.kt catches nothing wider, so one cannot be caught there under
+        //    another name. This is held from the other end: not "no catch of a type on a list
+        //    of wide ones" but "every `catch` in the file is one of four, written exactly so"
+        //    — the panic, and the three things a call there can raise that are neither a panic
+        //    nor the core's own error. Anything else after the word `catch` is refused, a
+        //    trailing comma and an annotated parameter included. And the four names are held
+        //    to the classes they mean: each must be imported by its own full name (an explicit
+        //    import outranks anything declared in the package), the file may not import
+        //    anything under another name (`import … as …`), declare a type alias, or declare a
+        //    type with one of those names. No `runCatching` either.
+        // What it cannot see: a `catch (e: Exception)` elsewhere that reads what it caught.
+        // None is handed one by a call the app makes — every such call is made in
+        // CoreBoundary.kt, or under `Core.opening`, or is the wipe in VaultRepository.kt, which
+        // reads nothing — and `CoreBrokenOffInstrumentedTest` holds that to be so for every
+        // method of the handle and every free function. One path is not a call the app makes:
+        // the native handle is freed by the garbage collector's cleaner, on a thread of the
+        // runtime's, and a panic in the core's destructor would be raised there (on API 30–32
+        // JNA's cleaner logs it). Nothing here can reach that; it is said where the claim is
+        // made (CoreBoundary.kt, android/README.md).
+        val theBindingsOwnError = Regex("(?<![A-Za-z0-9_])InternalException(?![A-Za-z0-9_])")
+        val unreadName = Regex("(?<![A-Za-z0-9_])unread(?![A-Za-z0-9_])")
+        val caughtAndDropped = Regex("catch\\s*\\(\\s*unread\\s*:\\s*InternalException\\s*\\)")
+        val importOfIt = Regex("import\\s+uniffi\\s*\\.\\s*ferrum_ffi\\s*\\.\\s*InternalException(?![A-Za-z0-9_])")
+        val anyCatchWord = Regex("(?<![A-Za-z0-9_])catch(?![A-Za-z0-9_])")
+        val theOnlyCatches = Regex(
+            "catch\\s*\\(\\s*(unread\\s*:\\s*InternalException|e\\s*:\\s*CharacterCodingException|" +
+                "e\\s*:\\s*FfiOtpException|e\\s*:\\s*IllegalStateException)\\s*\\)",
+        )
+        val whatTheCaughtNamesMustMean = listOf(
+            "uniffi.ferrum_ffi.InternalException",
+            "java.nio.charset.CharacterCodingException",
+            "uniffi.ferrum_ffi.FfiOtpException",
+            "java.lang.IllegalStateException",
+        )
+        val importUnderAnotherName = Regex("(?m)^[ \\t]*import[ \\t][^\\n]*[ \\t]as[ \\t]")
+        val typeAlias = Regex("(?<![A-Za-z0-9_])typealias(?![A-Za-z0-9_])")
+        val declaresACaughtName = Regex(
+            "(?<![A-Za-z0-9_])(class|object|interface)\\s+(InternalException|CharacterCodingException|FfiOtpException|IllegalStateException)(?![A-Za-z0-9_])",
+        )
+
+        // Reflection is how a name is put together at run time, which no scan of source text
+        // can follow — to a private member of `Core`, say, such as the place its tests put
+        // functions that break off. The app's own code has no use for it, so it has none.
+        //
+        // Looked for in the code of each file as one text — comments and the insides of
+        // strings taken out, so that a word of the user's language is not mistaken for a call
+        // — and as words in their own right: not `.getField` on one line, which
+        // `with(x) { getField("…") }` and a line break after `Class` both get past, but
+        // `getField` wherever it stands.
+        //
+        // **What this rule is:** a guard against a mistake — against reaching, without
+        // meaning to, past the one place the core is called from. It is not a defence against
+        // someone determined; whoever can edit the app's sources can edit this file. The
+        // things it protects are held by the compiler (`private`) first and by tests second;
+        // this catches the ways around the compiler that still compile.
+        fun word(name: String) = "(?<![A-Za-z0-9_])$name(?![A-Za-z0-9_])"
+        fun dotted(vararg parts: String) = parts.joinToString("\\s*\\.\\s*")
+        val reflection = listOf(
+            dotted("java", "lang", "reflect"), dotted("java", "lang", "invoke"), dotted("kotlin", "reflect"), dotted("sun", "misc"),
+            word("MethodHandles"), word("VarHandle"), word("Unsafe"), word("forName"), word("loadClass"),
+            "[A-Za-z]*Accessible", word("canAccess"),
+            // A `Class`'s own ways to its members, as Java methods and as Kotlin properties.
+            "getDeclared[A-Za-z]*", "declaredMember[A-Za-z]*", word("declaredFields"), word("declaredMethods"), word("declaredConstructors"),
+            word("getFields?"), word("getMethods?"), word("getConstructors?"), word("fields"), word("methods"), word("constructors"),
+            word("newInstance"),
+            // Kotlin's.
+            word("KClass"), word("KProperty\\d*"), word("KMutableProperty\\d*"), word("KFunction\\d*"), word("KCallable"),
+            word("members"), word("memberProperties"), word("memberFunctions"),
+            word("javaField"), word("javaMethod"), word("javaGetter"), word("javaSetter"),
+        ).map { Regex(it) }
+
+        // Two more ways past what the compiler holds, each by a name that has no other use:
+        //  - `@Suppress("INVISIBLE_MEMBER", "INVISIBLE_REFERENCE")` makes Kotlin 1.9 let a file
+        //    use what is private to another. Refused anywhere in the app's code, strings
+        //    included (that is where the names stand);
+        //  - the binding's free functions live in `BindingFunctions`, private to
+        //    CoreBoundary.kt. No other file has a reason to say the word.
+        val visibilitySuppression = Regex("INVISIBLE_[A-Z_]+")
+        val theBindingsFunctions = Regex(word("BindingFunctions"))
+        // And one name that is two files' business: the guard every screen holds, and the
+        // session's word that its handle was closed in place of a lock. Nothing else constructs
+        // a guard, casts to one, or has anything to say about that.
+        val theGuardAndItsSession = Regex(word("(GuardedVault|closedInPlaceOfALock)"))
 
         // A Kotlin file's text with its comments blanked out — and nothing else: strings stay,
         // and so does any code inside a string's `${…}`. It has to know a string from code to
         // know a comment: `"otpauth://…"` holds no comment, a raw string may hold a line that
         // begins `/*`, and Kotlin's block comments nest. Line breaks are kept, so a line of the
         // result is the same line of the file.
-        fun withoutComments(source: String): String {
+        fun withoutComments(source: String, withoutStrings: Boolean = false): String {
             val out = StringBuilder(source.length)
             // What the scan is inside of, innermost last: 'c' code, 's' a string, 'r' a raw
             // string. Beside each, for code inside a `${…}`, how many `{` are open in it.
@@ -190,6 +284,8 @@ val checkSeedHandling = tasks.register("checkSeedHandling") {
                 repeat(count) { out.append(if (source[i + it] == '\n') '\n' else ' ') }
                 i += count
             }
+            // What a string says — not its quotes, and not the code inside a `${…}`.
+            fun said(count: Int) = if (withoutStrings) blank(count) else keep(count)
             while (i < source.length) {
                 val c = source[i]
                 when (inside.last()) {
@@ -237,10 +333,10 @@ val checkSeedHandling = tasks.register("checkSeedHandling") {
                         else -> keep(1)
                     }
                     's' -> when {
-                        c == '\\' && i + 1 < source.length -> keep(2)
+                        c == '\\' && i + 1 < source.length -> said(2)
                         at("\${") -> { keep(2); enter('c') }
                         c == '"' || c == '\n' -> { keep(1); leave() }
-                        else -> keep(1)
+                        else -> said(1)
                     }
                     else -> when {
                         at("\${") -> { keep(2); enter('c') }
@@ -250,7 +346,7 @@ val checkSeedHandling = tasks.register("checkSeedHandling") {
                             keep(quotes)
                             leave()
                         }
-                        else -> keep(1)
+                        else -> said(1)
                     }
                 }
             }
@@ -266,6 +362,8 @@ val checkSeedHandling = tasks.register("checkSeedHandling") {
             }
             // Backticks dropped, so that a quoted name is still that name.
             val text = withoutComments(file.readText()).replace("`", "")
+            // The same without what its strings say: same length, same lines.
+            val code = withoutComments(file.readText(), withoutStrings = true).replace("`", "")
             fun lineOf(index: Int) = text.substring(0, index).count { it == '\n' } + 1
             text.split('\n').forEachIndexed { index, line ->
                 if (line.isBlank()) return@forEachIndexed
@@ -283,8 +381,82 @@ val checkSeedHandling = tasks.register("checkSeedHandling") {
                 }
             }
             // On the whole text, so that something broken over lines is still one thing.
+            reflection.forEach { pattern ->
+                pattern.findAll(code).forEach { match ->
+                    problems += "$path:${lineOf(match.range.first)} uses reflection (`${match.value.replace(Regex("\\s+"), "")}`); " +
+                        "the app's own code reaches nothing by a name made at run time"
+                }
+            }
+            visibilitySuppression.findAll(text).forEach { match ->
+                problems += "$path:${lineOf(match.range.first)} names `${match.value}`, which is how a file is let at what is private to another"
+            }
+            if (path != coreBoundary) {
+                theBindingsFunctions.findAll(text).forEach { match ->
+                    problems += "$path:${lineOf(match.range.first)} names `BindingFunctions`; the core's free functions are called through `Core` and nothing else"
+                }
+            }
+            if (path != coreBoundary && path != vaultRepository) {
+                theGuardAndItsSession.findAll(text).forEach { match ->
+                    problems += "$path:${lineOf(match.range.first)} names `${match.value}`; the guard is made, and told its handle was closed, " +
+                        "in VaultRepository.kt and nowhere else"
+                }
+            }
             declaresTheGeneratedPackage.findAll(text).forEach { match ->
                 problems += "$path:${lineOf(match.range.first)} declares itself part of the generated package"
+            }
+            if (path != coreBoundary) {
+                theBindingsOwnError.findAll(text).forEach { match ->
+                    problems += "$path:${lineOf(match.range.first)} names `InternalException`; a call the core broke off " +
+                        "is dealt with in CoreBoundary.kt and nowhere else (it arrives everywhere else as `Core.brokeOff`)"
+                }
+            } else {
+                val dropped = caughtAndDropped.findAll(text).map { it.range }.toList()
+                val imported = importOfIt.findAll(text).map { it.range }.toList()
+                fun within(index: Int, ranges: List<IntRange>) = ranges.any { index in it }
+                theBindingsOwnError.findAll(text).forEach { match ->
+                    if (!within(match.range.first, dropped) && !within(match.range.first, imported)) {
+                        problems += "$path:${lineOf(match.range.first)} uses `InternalException` other than to import it or in " +
+                            "`catch (unread: InternalException)`"
+                    }
+                }
+                unreadName.findAll(text).forEach { match ->
+                    if (!within(match.range.first, dropped)) {
+                        problems += "$path:${lineOf(match.range.first)} does something with `unread`, the caught panic; " +
+                            "its text is never read, passed on, logged or rethrown"
+                    }
+                }
+                if (dropped.isEmpty()) {
+                    problems += "$path no longer catches the binding's `InternalException`: a panic in the core would close the app"
+                }
+                Regex("(?<![A-Za-z0-9_])runCatching(?![A-Za-z0-9_])").findAll(text).forEach { match ->
+                    problems += "$path:${lineOf(match.range.first)} uses `runCatching`, which catches everything — a panic " +
+                        "included — without a `catch` this check can read"
+                }
+                anyCatchWord.findAll(text).forEach { match ->
+                    val asAllowed = theOnlyCatches.find(text, match.range.first)
+                    if (asAllowed == null || asAllowed.range.first != match.range.first) {
+                        val seen = text.substring(match.range.first, minOf(text.length, match.range.first + 60)).substringBefore('\n')
+                        problems += "$path:${lineOf(match.range.first)} has `${seen.trim()}`; every catch in CoreBoundary.kt is one of " +
+                            "`catch (unread: InternalException)`, `catch (e: CharacterCodingException)`, `catch (e: FfiOtpException)`, " +
+                            "`catch (e: IllegalStateException)`, written exactly so, so that a panic cannot be caught under another name"
+                    }
+                }
+                whatTheCaughtNamesMustMean.forEach { fullName ->
+                    val itsImport = Regex("(?m)^[ \\t]*import[ \\t]+" + Regex.escape(fullName) + "[ \\t]*$")
+                    if (!itsImport.containsMatchIn(text)) {
+                        problems += "$path does not import `$fullName` by that name; without it `${fullName.substringAfterLast('.')}` " +
+                            "in a catch could mean something else"
+                    }
+                }
+                importUnderAnotherName.findAll(text).forEach { match ->
+                    problems += "$path:${lineOf(match.range.first)} imports something under another name; in CoreBoundary.kt a name means what it says"
+                }
+                typeAlias.findAll(text).forEach { match ->
+                    problems += "$path:${lineOf(match.range.first)} declares a type alias; in CoreBoundary.kt a name means what it says"
+                }
+                declaresACaughtName.findAll(text).forEach { match ->
+                    problems += "$path:${lineOf(match.range.first)} declares its own `${match.groupValues[2]}`"
+                }
             }
             if (path != coreBoundary) {
                 generatedName.findAll(text).forEach { match ->

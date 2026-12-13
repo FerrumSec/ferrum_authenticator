@@ -25,7 +25,6 @@ import uniffi.ferrum_ffi.FfiImportWarning
 import uniffi.ferrum_ffi.FfiMergeReport
 import uniffi.ferrum_ffi.FfiOtpType
 import uniffi.ferrum_ffi.FfiVaultException
-import uniffi.ferrum_ffi.InternalException
 import uniffi.ferrum_ffi.VaultHandleInterface
 
 /**
@@ -372,9 +371,10 @@ sealed class ImportCall<out R> {
      * Lock screen is what the user is looking at.
      *
      * The core's refusals each have their sentence (`FfiErrorMessages.forImportError`). A call
-     * the core broke off instead of answering — a panic there arrives as the binding's own
-     * `InternalException` — reads `FfiErrorMessages.IMPORT_NOT_FINISHED`; nothing of that
-     * exception is kept here, read, or passed on.
+     * the core broke off instead of answering — a panic there — reads
+     * `FfiErrorMessages.IMPORT_NOT_FINISHED`. What arrives here for one is `CoreBoundary.kt`'s
+     * own stand-in (`Core.brokeOff`); the panic's text was dropped there and never gets this
+     * far.
      */
     class Failed internal constructor(val message: String?) : ImportCall<Nothing>()
 }
@@ -407,14 +407,31 @@ sealed class ImportCall<out R> {
  * session it started in ([VaultRepository.inSession]) and against the question it was for
  * (`pending === mine`) before anything is shown.
  *
- * **The core breaking off a call** (the binding's `InternalException`) is not allowed to leave
- * anything behind either: an answer that meets one reads as an import that was interrupted, a
- * first call as one that could not be finished ([ImportCall.Failed]), a cancel ends quietly.
- * Its text is never read.
+ * **The core breaking off a call** (a panic there; `CoreBoundary.kt` turns it into an error
+ * this class already catches, `Core.brokeOff`) is not allowed to leave anything behind either:
+ * an answer that meets one reads as an import that was interrupted, a first call as one that
+ * could not be finished ([ImportCall.Failed]), a cancel ends quietly. Its text never reaches
+ * this class.
+ *
+ * **An import that changed the vault is recorded** ([onVaultChanged]) — every import of every
+ * kind comes through here, straight or by way of the questions, so this is the one place that
+ * can say so for all of them. See `SettingsRepository.lastImportChangeTimestamp` for what the
+ * record is for.
  */
 class ImportChoicesController(
     private val vaultRepository: VaultRepository,
     private val scope: CoroutineScope,
+    /**
+     * Called when an import has added or updated at least one account — **or may have**: the
+     * core broke the call off, and a call that breaks off after its save has changed the vault
+     * without saying so. (The reminder this is for errs on the side of speaking.) Called on the
+     * thread the core answered on and before anything else is done with the answer — so that an
+     * import whose save landed as the app locked, and whose result is therefore shown to
+     * nobody, is recorded all the same, and so that the record may be written to disk then and
+     * there. Not called for an import that only skipped, or that the core refused: those
+     * changed nothing.
+     */
+    private val onVaultChanged: () -> Unit = {},
 ) {
     /** The import that is waiting, or `null`. The origin screen draws the choices while it is set. */
     var pending: PendingImportChoices? by mutableStateOf(null)
@@ -506,14 +523,28 @@ class ImportChoicesController(
             try {
                 val result = vaultRepository.inSession { handle ->
                     withContext(Dispatchers.IO) {
-                        call(handle).also { asked.set(outcomeOf(it) as? FfiImportOutcome.NeedsChoices) }
+                        notingACallBrokenOff { call(handle) }.also {
+                            val outcome = outcomeOf(it)
+                            asked.set(outcome as? FfiImportOutcome.NeedsChoices)
+                            noteIfChanged((outcome as? FfiImportOutcome.Imported)?.report)
+                        }
                     }
                 }
                 val extras = extrasOf(result)
                 val report = when (val outcome = outcomeOf(result)) {
                     is FfiImportOutcome.Imported -> outcome.report
                     is FfiImportOutcome.NeedsChoices -> {
-                        parked = park(outcome, extras, origin)
+                        when (park(outcome, extras, origin)) {
+                            Parked.YES -> parked = true
+                            Parked.NO -> Unit
+                            Parked.COULD_NOT_BE -> {
+                                // The questions could not be made: the core broke off the read
+                                // they are titled from. The import is ended below, and its
+                                // screen is told what it is told for any call broken off.
+                                answer.complete(failed(origin, FfiErrorMessages.IMPORT_NOT_FINISHED))
+                                return@launch
+                            }
+                        }
                         null
                     }
                 }
@@ -521,11 +552,9 @@ class ImportChoicesController(
                 if (report != null && onTop == origin) resultShownOn = origin
                 answer.complete(ImportCall.Answered(result, extras, report))
             } catch (e: FfiVaultException) {
+                // A refusal of the core's — or the core having broken the call off, which
+                // reads `IMPORT_NOT_FINISHED` there.
                 answer.complete(failed(origin, FfiErrorMessages.forImportError(e)))
-            } catch (e: InternalException) {
-                // The core broke off: the call itself, or the read of the list the cards are
-                // made from. Nothing of the exception is read.
-                answer.complete(failed(origin, FfiErrorMessages.IMPORT_NOT_FINISHED))
             } catch (e: CancellationException) {
                 answer.cancel(e)
                 throw e
@@ -550,20 +579,36 @@ class ImportChoicesController(
         return ImportCall.Failed(message)
     }
 
+    /** Whether [park] put the questions up. In the two cases it did not, the caller ends the import. */
+    private enum class Parked {
+        YES,
+
+        /** Their screen is not the one on top any more, or the vault has locked: nothing to say. */
+        NO,
+
+        /** The core broke off the read the cards are made from: the import could not be finished. */
+        COULD_NOT_BE,
+    }
+
     /**
      * Puts the questions of [asked] up for [origin] — if, and only if, [origin] is the screen
-     * on top right now. `false` if they were not put up; the caller then ends the import.
+     * on top right now.
      */
-    private fun park(asked: FfiImportOutcome.NeedsChoices, extras: ImportExtras, origin: ImportOrigin): Boolean {
-        if (onTop != origin || pending != null || !vaultRepository.isOpen()) return false
+    private fun park(asked: FfiImportOutcome.NeedsChoices, extras: ImportExtras, origin: ImportOrigin): Parked {
+        if (onTop != origin || pending != null || !vaultRepository.isOpen()) return Parked.NO
         // The phone's own entries, for each card's header and for what a question does not
         // repeat (the phone's names and note). Reading the list does not end a waiting import.
         // Kept only long enough to build the cards.
+        //
+        // A read the core broke off is not "no entries": cards made without them could not say
+        // whose accounts they ask about. No questions are put up for it.
         val onPhone: Map<String, FfiEntry> = try {
-            vaultRepository.read(emptyMap()) { handle -> handle.listEntries().associateBy { it.id } }
+            vaultRepository.read<Map<String, FfiEntry>?>(emptyMap(), whenBrokenOff = { null }) { handle ->
+                handle.listEntries().associateBy { it.id }
+            }
         } catch (e: FfiVaultException) {
             emptyMap()
-        }
+        } ?: return Parked.COULD_NOT_BE
         ended = null
         resultShownOn = null
         pending = PendingImportChoices(
@@ -573,7 +618,7 @@ class ImportChoicesController(
             rest = asked.rest,
             extras = extras,
         )
-        return true
+        return Parked.YES
     }
 
     fun choose(index: Int, choice: FfiConflictChoice) {
@@ -607,15 +652,25 @@ class ImportChoicesController(
         try {
             val conclusion: ImportChoicesEnded? = try {
                 val report = vaultRepository.inSession { handle ->
-                    withContext(Dispatchers.IO) { handle.resolveImport(mine.importId, choices) }
+                    withContext(Dispatchers.IO) {
+                        notingACallBrokenOff { handle.resolveImport(mine.importId, choices) }.also(::noteIfChanged)
+                    }
                 }
                 ImportChoicesEnded.Imported(mine.origin, report, mine.extras)
             } catch (e: FfiVaultException) {
-                when (e) {
+                when {
                     // The lock path takes over, as everywhere: nothing to say.
-                    is FfiVaultException.Locked -> null
-                    is FfiVaultException.NoImportWaiting -> interrupted
-                    is FfiVaultException.WrongNumberOfChoices -> {
+                    e is FfiVaultException.Locked -> null
+                    // The core broke the call off. It says the import is used up even then; it
+                    // is cancelled all the same, and the screen is told what it is told when
+                    // the import was not there to be answered. (Before the branch for a failed
+                    // save: what stands for a call broken off is a `Malformed` too.)
+                    Core.brokeOff(e) -> {
+                        cancelInTheCore(mine.importId)
+                        interrupted
+                    }
+                    e is FfiVaultException.NoImportWaiting -> interrupted
+                    e is FfiVaultException.WrongNumberOfChoices -> {
                         // The one refusal that leaves the import waiting in the core. The
                         // screen is being left, so it is not left there.
                         cancelInTheCore(mine.importId)
@@ -623,7 +678,7 @@ class ImportChoicesController(
                     }
                     // The save failed — the disk, or the read-back of what was sealed. The
                     // import is gone, and nothing was imported.
-                    is FfiVaultException.Io, is FfiVaultException.Malformed ->
+                    e is FfiVaultException.Io || e is FfiVaultException.Malformed ->
                         ImportChoicesEnded.Failed(mine.origin, FfiErrorMessages.IMPORT_NOT_SAVED)
                     // Nothing else is an answer `resolveImport` gives. If one ever is: what it
                     // says, and that nothing was imported.
@@ -632,12 +687,6 @@ class ImportChoicesController(
                         listOfNotNull(FfiErrorMessages.forVaultError(e), ImportChoicesCopy.NOTHING_IMPORTED).joinToString(" "),
                     )
                 }
-            } catch (e: InternalException) {
-                // The core broke the call off. It says the import is used up even then; it is
-                // cancelled all the same, and the screen is told what it is told when the
-                // import was not there to be answered. Nothing of the exception is read.
-                cancelInTheCore(mine.importId)
-                interrupted
             }
             concluded = true
             // A lock drops the question; an answer that comes back after one, or into a later
@@ -679,11 +728,27 @@ class ImportChoicesController(
         try {
             vaultRepository.inSession { handle -> withContext(Dispatchers.IO) { handle.cancelImport(importId) } }
         } catch (e: FfiVaultException) {
-            // Locked, or no such import waiting.
-        } catch (e: InternalException) {
-            // The core broke off. Nothing of the exception is read.
+            // Locked, no such import waiting, or the core broke the call off.
         }
     }
+
+    /** Records an import that changed the vault — see [onVaultChanged]. Called on the core's thread. */
+    private fun noteIfChanged(report: FfiMergeReport?) {
+        if (report != null && (report.added > 0u || report.updated > 0u)) onVaultChanged()
+    }
+
+    /**
+     * [call] — an `import_*` call or `resolveImport`, on the core's thread — recorded as an
+     * import that may have changed the vault if the core breaks it off: its numbers never
+     * arrive, and it may have broken off after saving. What it threw is passed on untouched.
+     */
+    private inline fun <T> notingACallBrokenOff(call: () -> T): T =
+        try {
+            call()
+        } catch (e: FfiVaultException) {
+            if (Core.brokeOff(e)) onVaultChanged()
+            throw e
+        }
 
     /** How the wait [origin] started ended, once: the caller shows it, and it is forgotten. */
     fun takeEnded(origin: ImportOrigin): ImportChoicesEnded? {

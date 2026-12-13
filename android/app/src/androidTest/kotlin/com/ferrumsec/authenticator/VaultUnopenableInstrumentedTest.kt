@@ -261,6 +261,7 @@ class VaultUnopenableInstrumentedTest {
         val viewModel = unopenableViewModel()
         onMain {
             viewModel.settingsRepository.setLastExportTimestamp(1_700_000_000L)
+            viewModel.settingsRepository.setLastImportChangeTimestamp(1_700_000_250L)
             viewModel.settingsRepository.setLastBannerDismissedTimestamp(1_700_000_500L)
         }
         val sessionBefore = viewModel.uiSession
@@ -278,6 +279,7 @@ class VaultUnopenableInstrumentedTest {
         assertFalse("the detector's pending state", scratch.keyStore().isEnrollmentChangePending())
         assertFalse("the onboarding flag", scratch.appPrefs().getBoolean(AppViewModel.KEY_ONBOARDING_COMPLETE, false))
         assertNull("when the erased vault was last backed up", scratch.settings().lastExportTimestamp)
+        assertNull("when an import last changed the erased vault", scratch.settings().lastImportChangeTimestamp)
         assertNull(scratch.settings().lastBannerDismissedTimestamp)
 
         assertFalse("nothing on the phone, so nothing to lock: onboarding", viewModel.isLocked)
@@ -467,6 +469,20 @@ class VaultUnopenableInstrumentedTest {
         assertFalse(viewModel.isLocked)
         assertFalse("a new vault's onboarding must not skip its backup step", viewModel.isOnboardingComplete())
         assertNull("a new, empty vault must not show the old one's backup date", scratch.settings().lastExportTimestamp)
+    }
+
+    @Test
+    fun theRecordOfAnImport_isForgottenWithTheVaultItWasAbout_evenWhenItIsTheOnlyRecordLeft() {
+        // A vault that was only ever imported into and never exported, and is no longer there:
+        // "an import changed the vault at T" is about that vault. Left behind, it would make a
+        // new, empty vault's reminder speak of a change nobody made to it.
+        scratch.setOnboardingFlag(true)
+        scratch.settings().setLastImportChangeTimestamp(1_700_000_000L)
+
+        scratch.newViewModel()
+
+        assertNull(scratch.settings().lastImportChangeTimestamp)
+        assertFalse(scratch.settings().hasBackupHistory)
     }
 
     @Test

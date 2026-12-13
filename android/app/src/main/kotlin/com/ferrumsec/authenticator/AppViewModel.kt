@@ -103,7 +103,13 @@ class AppViewModel internal constructor(
      * ended — see [ImportChoicesController]. Here, and not in the import screens, so that
      * [lockVault] drops it and a result is dealt with whatever became of the screen.
      */
-    val importChoices = ImportChoicesController(vaultRepository, viewModelScope)
+    val importChoices = ImportChoicesController(
+        vaultRepository,
+        viewModelScope,
+        // FR-EX-2: the backup reminder's other half — see
+        // `SettingsRepository.lastImportChangeTimestamp`.
+        onVaultChanged = { settingsRepository.setLastImportChangeTimestamp(System.currentTimeMillis() / 1000L) },
+    )
 
     /** The id of the entry most recently added, so the Code list can highlight it (PRD's "Add by QR" flow). */
     var lastAddedEntryId by mutableStateOf<String?>(null)
@@ -242,7 +248,7 @@ class AppViewModel internal constructor(
      * and that onboarding was finished. Synchronously — the erase depends on the order.
      */
     private fun forgetVaultRecords() {
-        if (settingsRepository.lastExportTimestamp != null || settingsRepository.lastBannerDismissedTimestamp != null) {
+        if (settingsRepository.hasBackupHistory) {
             settingsRepository.clearBackupHistory()
         }
         if (onboardingComplete || appPrefs.contains(KEY_ONBOARDING_COMPLETE)) {

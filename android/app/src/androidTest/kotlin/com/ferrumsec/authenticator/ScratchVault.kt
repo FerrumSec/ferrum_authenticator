@@ -35,6 +35,24 @@ import uniffi.ferrum_ffi.validateManualEntry
  *
  * Call [tearDown] from the test's `@After`.
  *
+ * **Every instance has names of its own** — its vault directory, its four preference files, its
+ * two Keystore aliases all carry the tag *and a serial number*. Until 2026-12-13 they carried the
+ * tag alone, so every test of a class used the same names and "started clean" by deleting what
+ * was under them. That is not the same as nobody writing there any more:
+ *
+ * - `SharedPreferences.apply()` — which is how the app writes every setting — changes the value
+ *   in memory at once and writes the file about 100 ms later. Deleting the file in between does
+ *   not cancel that write; it finds no file and writes one. So what a test's view model recorded
+ *   in its last 100 ms was put back *after* the next test's clean start, and read by it. A full
+ *   run failed that way once (`ScratchVaultIsolationInstrumentedTest` has the history).
+ * - A straggler — a view model still being told of an import when its test ended, a handle still
+ *   inside a save — writes whenever it gets there.
+ *
+ * Under names of its own, neither can reach a later test: nothing reads what is written under a
+ * finished test's names. And [tearDown] first makes the platform finish every write the app
+ * queued for this instance's files, so that deleting them is the end of them and nothing is
+ * left on the device.
+ *
  * The Keystore key a test can plant ([plantKeystoreKey]) is a real `AndroidKeyStore` AES/GCM
  * key, but one that does not require user authentication — a test has no way to answer a
  * `BiometricPrompt`. That is enough for everything decided *about* the key (is it there, does
@@ -44,8 +62,11 @@ internal class ScratchVault(private val tag: String) {
 
     val app: Application = ApplicationProvider.getApplicationContext()
 
+    /** What everything of this instance is named after: its tag, and a number no other instance in this process has. */
+    private val own = "${tag}_${serial.incrementAndGet()}"
+
     /** Its own directory, so a test can make the vault file unreachable or undeletable. */
-    val vaultDir = File(app.cacheDir, "scratch-$tag").apply { mkdirs() }
+    val vaultDir = File(app.cacheDir, "scratch-$own").apply { mkdirs() }
     val vaultFile = File(vaultDir, "scratch-$tag.ferrumvault")
     val vaultKey: ByteArray = ByteArray(32).also { SecureRandom().nextBytes(it) }
     var clock = 0L
@@ -57,17 +78,21 @@ internal class ScratchVault(private val tag: String) {
      */
     var secureScreenLock = true
 
-    private val appPrefsName = "ferrum_scratch_${tag}_app"
-    val wrapPrefsName = "ferrum_scratch_${tag}_wrap"
-    private val keystorePrefsName = "ferrum_scratch_${tag}_keystore"
-    private val settingsPrefsName = "ferrum_scratch_${tag}_settings"
-    val vaultKeyAlias = "ferrum_scratch_${tag}_vault_key"
-    val detectionKeyAlias = "ferrum_scratch_${tag}_detector"
+    private val appPrefsName = "ferrum_scratch_${own}_app"
+    val wrapPrefsName = "ferrum_scratch_${own}_wrap"
+    private val keystorePrefsName = "ferrum_scratch_${own}_keystore"
+    private val settingsPrefsName = "ferrum_scratch_${own}_settings"
+    val vaultKeyAlias = "ferrum_scratch_${own}_vault_key"
+    val detectionKeyAlias = "ferrum_scratch_${own}_detector"
+
+    /** The preference files the app writes with `apply()`; the wrapped key's is only ever written with `commit()`. */
+    private val prefsWrittenLate get() = listOf(appPrefsName, keystorePrefsName, settingsPrefsName)
 
     private val androidKeyStore: KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     private val created = mutableListOf<AppViewModel>()
 
     init {
+        sweepWhatEarlierInstancesLeft()
         reset()
     }
 
@@ -237,7 +262,56 @@ internal class ScratchVault(private val tag: String) {
             }
         }
         created.clear()
+        finishQueuedWrites()
         reset()
         vaultDir.deleteRecursively()
+    }
+
+    /**
+     * Makes the platform carry out, now, every write the app has queued with `apply()` for this
+     * instance's preference files — so that the delete that follows is not undone 100 ms later
+     * by a write that finds no file and makes one.
+     *
+     * A `commit()` on the same preferences object does that: with a write of that object still
+     * queued it cannot run ahead of it, so it has the queue run — in order — and waits. An
+     * empty one changes nothing.
+     */
+    private fun finishQueuedWrites() {
+        prefsWrittenLate.forEach { name ->
+            app.getSharedPreferences(name, Context.MODE_PRIVATE).edit().commit()
+        }
+    }
+
+    /**
+     * Removes what instances before this one, with this tag, left on the device: a file a
+     * straggler wrote after its test was torn down, or everything of a run that was killed
+     * half-way. Nothing reads any of it — each instance has names of its own — so this is
+     * tidiness, not isolation. (Also what builds before 2026-12-13 left, under the tag alone.)
+     */
+    private fun sweepWhatEarlierInstancesLeft() {
+        val earlier = Regex("${Regex.escape(tag)}(_\\d+)?")
+        val prefs = Regex("ferrum_scratch_${earlier.pattern}_(app|wrap|keystore|settings)")
+        File(app.dataDir, "shared_prefs").listFiles().orEmpty().forEach { file ->
+            val name = file.name.removeSuffix(".bak").removeSuffix(".xml")
+            if (prefs.matches(name)) {
+                file.setReadable(true)
+                if (file.isDirectory) file.deleteRecursively()
+                app.deleteSharedPreferences(name)
+            }
+        }
+        val directory = Regex("scratch-${earlier.pattern}")
+        app.cacheDir.listFiles().orEmpty().filter { it.isDirectory && directory.matches(it.name) && it != vaultDir }.forEach {
+            it.setReadable(true)
+            it.setWritable(true)
+            it.setExecutable(true)
+            it.deleteRecursively()
+        }
+        val alias = Regex("ferrum_scratch_${earlier.pattern}_(vault_key|detector)(_keystore_probe)?")
+        androidKeyStore.aliases().toList().filter { alias.matches(it) }.forEach { androidKeyStore.deleteEntry(it) }
+    }
+
+    private companion object {
+        /** One number per instance, for the life of the test process. */
+        val serial = java.util.concurrent.atomic.AtomicInteger()
     }
 }

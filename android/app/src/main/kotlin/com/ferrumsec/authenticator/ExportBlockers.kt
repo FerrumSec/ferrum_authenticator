@@ -130,16 +130,28 @@ object ExportBlockers {
 
         /** The vault locked meanwhile: nothing is shown; the Lock screen is. */
         object Locked : Explanation()
+
+        /**
+         * The core broke a call off — the export itself, or the question put to it here about
+         * which accounts are in the way: `Core.BROKE_OFF_MESSAGE`, as everywhere, and nothing
+         * about accounts or the backup, of which nothing is known.
+         */
+        object BrokenOff : Explanation()
     }
 
     /**
      * What to say about an export that was refused with [refusal]. The refusal's text is not
-     * shown and not matched against anything of the core's: it is compared with the one text
-     * this app's own boundary puts there (`CoreBoundary.kt`) for a passphrase it could not pass
-     * on, and for every other refusal the core is asked which accounts are in the way.
+     * shown and not matched against anything of the core's: it is compared with the two texts
+     * this app's own boundary puts there (`CoreBoundary.kt`) — for a call the core broke off,
+     * and for a passphrase it could not pass on — and for every other refusal the core is
+     * asked which accounts are in the way.
      */
-    fun explain(refusal: FfiVaultException.Malformed, vaultRepository: VaultRepository): Explanation =
-        if (refusal.v1 == Core.UNUSABLE_TEXT) Explanation.UnusablePassphrase else explain(vaultRepository)
+    fun explain(refusal: FfiVaultException.Malformed, vaultRepository: VaultRepository): Explanation = when {
+        // Not a refusal at all, and so nothing to ask the core about.
+        Core.brokeOff(refusal) -> Explanation.BrokenOff
+        refusal.v1 == Core.UNUSABLE_TEXT -> Explanation.UnusablePassphrase
+        else -> explain(vaultRepository)
+    }
 
     /**
      * Asks the open vault which accounts keep it from being exported. Reads only — the list of
@@ -153,6 +165,6 @@ object ExportBlockers {
         } catch (e: FfiVaultException.Locked) {
             Explanation.Locked
         } catch (e: FfiVaultException) {
-            Explanation.General
+            if (Core.brokeOff(e)) Explanation.BrokenOff else Explanation.General
         }
 }

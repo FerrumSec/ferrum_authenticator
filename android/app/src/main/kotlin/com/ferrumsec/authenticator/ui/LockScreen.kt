@@ -46,6 +46,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.ferrumsec.authenticator.AppViewModel
 import com.ferrumsec.authenticator.DeviceStateUnknownException
 import com.ferrumsec.authenticator.R
+import com.ferrumsec.authenticator.UnlockDismissedException
 import com.ferrumsec.authenticator.VaultKeyStore
 import com.ferrumsec.authenticator.VaultUnopenable
 import com.ferrumsec.authenticator.VaultUnopenableException
@@ -97,7 +98,7 @@ fun LockScreen(
 ) {
     val scope = rememberCoroutineScope()
     var isLoading by remember { mutableStateOf(false) }
-    var statusText by remember { mutableStateOf("Locked") }
+    var statusText by remember { mutableStateOf(LockScreenCopy.LOCKED) }
     var noCredential by remember { mutableStateOf(false) }
     // Real bug a direct user report found: "Unlock with Face ID" was hardcoded, copied straight
     // from the Quar design file's iOS-only copy — wrong on this Samsung device (fingerprint, not
@@ -145,22 +146,13 @@ fun LockScreen(
                     statusText = LockScreenCopy.UNLOCKING
                 }
                 viewModel.unlockVault(activity, userRequestedPasscodeOnly)
-                statusText = "Locked"
-            } catch (e: VaultUnopenableException) {
-                // Not a failed attempt: the attempt proved the vault can't be opened.
-                // `viewModel.vaultUnopenable` now says so and this screen shows [UnopenableVault].
-                statusText = "Locked"
+                statusText = LockScreenCopy.LOCKED
             } catch (e: VaultKeyStore.NoDeviceCredentialException) {
                 noCredential = true
-            } catch (e: DeviceStateUnknownException) {
-                statusText = LockScreenCopy.COULD_NOT_CHECK
-            } catch (e: FfiVaultException.Locked) {
-                // Not something an unlock can meet today (it opens a new handle), but if it
-                // ever did: the vault locked again under the attempt. That is not a failed
-                // unlock, and must not be reported as one.
-                statusText = "Locked"
             } catch (e: Exception) {
-                statusText = "Unlock failed. Try again."
+                // The attempt ended without unlocking. What this screen says about that — and
+                // it is only ever what it says: see [LockScreenCopy.afterAttemptEndedWith].
+                statusText = LockScreenCopy.afterAttemptEndedWith(e)
             } finally {
                 // Every way out of an attempt comes through here — unlocked, refused, failed,
                 // or cancelled because this screen went away — so the controls are never left
@@ -491,6 +483,40 @@ internal object UnopenableVaultCopy {
 
 /** The Lock screen's own fixed texts for "the phone did not say". */
 internal object LockScreenCopy {
+    /** The plain Lock screen: nothing is being tried and nothing has gone wrong. */
+    const val LOCKED = "Locked"
+
+    /** An unlock attempt that failed — the prompt reported an error, or the vault did not open. */
+    const val UNLOCK_FAILED = "Unlock failed. Try again."
+
+    /**
+     * What the Lock screen says after an unlock attempt ended with [failure] instead of
+     * unlocking. (A phone with no screen lock is not in here: that is a different screen
+     * state, not a line of text.)
+     *
+     * Four endings are not failures of the attempt, and are not called one:
+     * - the attempt proved the vault cannot be opened — `viewModel.vaultUnopenable` now says
+     *   so, and the screen shows that instead;
+     * - the phone could not be read well enough to try;
+     * - the vault locked again under the attempt (nothing an unlock can meet today: it opens a
+     *   new handle);
+     * - **the user put the prompt away** ([UnlockDismissedException]). They know they did; the
+     *   screen goes back to what it said before they tapped.
+     *
+     * Everything else is [UNLOCK_FAILED], as it always was: a lockout, too many attempts, a
+     * sensor error, a vault file that could not be read, the core breaking off.
+     *
+     * This chooses a sentence and nothing else. Every one of these endings has left the vault
+     * locked before this is asked.
+     */
+    fun afterAttemptEndedWith(failure: Exception): String = when (failure) {
+        is VaultUnopenableException -> LOCKED
+        is DeviceStateUnknownException -> COULD_NOT_CHECK
+        is FfiVaultException.Locked -> LOCKED
+        is UnlockDismissedException -> LOCKED
+        else -> UNLOCK_FAILED
+    }
+
     const val COULD_NOT_CHECK =
         "Ferrum couldn't check this phone's secure storage just now. Nothing is wrong with " +
             "your vault because of that. Try again."

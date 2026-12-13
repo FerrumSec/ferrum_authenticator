@@ -57,6 +57,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.ferrumsec.authenticator.Core
+import com.ferrumsec.authenticator.DrawnRead
+import com.ferrumsec.authenticator.NothingToList
 import com.ferrumsec.authenticator.ClipboardHelper
 import com.ferrumsec.authenticator.CodeAccessibility
 import com.ferrumsec.authenticator.EntryReorder
@@ -129,8 +132,12 @@ fun CodeListScreen(
     // testing (a crash on a fast background/foreground cycle). A locked vault is "nothing to
     // show" here ([VaultRepository.read]): safe (I2/I3: no crypto/parsing happens in this
     // branch either), and it self-corrects the moment the Lock screen takes over.
+    //
+    // And a read the core broke off (`CoreBoundary.kt`) leaves the list as it was last read,
+    // not empty: see [DrawnRead].
+    val entriesRead = remember { DrawnRead<List<FfiEntry>>(emptyList()) }
     val entries = remember(tick) {
-        vaultRepository.read(whenLocked = emptyList()) { it.listEntries() }
+        entriesRead.read(vaultRepository) { it.listEntries() }
     }
 
     // FR-OR-1: filters as the user types, across issuer and account name. Purely an in-memory
@@ -148,11 +155,26 @@ fun CodeListScreen(
     // independently unit-tested (BackupBannerPolicyInstrumentedTest) rather than hand-verified
     // here. Recomputed whenever the entry list changes (an add/edit/delete, or an export just
     // having happened) via the `tick`/`entries` keys, not on every one-second tick alone.
-    val hasChangedSinceExport = remember(entries) {
-        vaultRepository.read(whenLocked = false) {
+    //
+    // The core's answer is half of it since 2026-12-13. An account an import adds from a Ferrum
+    // backup keeps the file's dates, so the core does not count it as a change — and a vault
+    // just filled from an old backup would never be reminded. So the app also records when an
+    // import last changed the vault (`SettingsRepository.lastImportChangeTimestamp`), and the
+    // reminder speaks for either: `BackupBannerPolicy.changedSinceLastExport`.
+    //
+    // A read the core broke off keeps the answer before it and is asked again at the next
+    // tick, rather than standing as "nothing changed" until the list next changes.
+    val changedRead = remember { DrawnRead(false) }
+    val coreSaysChanged = remember(entries, if (changedRead.isStale) tick else 0) {
+        changedRead.read(vaultRepository) {
             it.hasChangedSince(settingsRepository.lastExportTimestamp ?: 0L)
         }
     }
+    val hasChangedSinceExport = com.ferrumsec.authenticator.BackupBannerPolicy.changedSinceLastExport(
+        coreSaysChanged = coreSaysChanged,
+        lastImportChangeAt = settingsRepository.lastImportChangeTimestamp,
+        lastExportAt = settingsRepository.lastExportTimestamp,
+    )
     val backupBannerPolicy = remember { com.ferrumsec.authenticator.BackupBannerPolicy() }
     val showBackupBanner = entries.isNotEmpty() &&
         backupBannerPolicy.shouldShow(hasChangedSinceExport, settingsRepository.lastBannerDismissedTimestamp)
@@ -236,7 +258,16 @@ fun CodeListScreen(
             }
 
             if (entries.isEmpty()) {
-                EmptyCodeList(onAddAccount)
+                // No rows — which is an empty vault only if a read of this session has said so.
+                // "No accounts yet" over a vault whose list could not be read would tell someone
+                // with no other copy that the only copy is gone (both apps' rule, 2026-12-13).
+                when (NothingToList.of(entriesRead)) {
+                    NothingToList.THE_VAULT_IS_EMPTY -> EmptyCodeList(onAddAccount)
+                    // The tick above goes on asking; the first read that answers replaces this.
+                    NothingToList.THE_LIST_COULD_NOT_BE_READ -> ListCouldNotBeRead()
+                    // Locked under this screen: the Lock screen is about to be what is drawn.
+                    NothingToList.NOTHING_IS_KNOWN -> Unit
+                }
             } else if (visibleEntries.isEmpty()) {
                 NoSearchResults(searchQuery)
             } else {
@@ -271,8 +302,10 @@ fun CodeListScreen(
                             // This had no catch at all: a save that failed (a full disk) took
                             // the app down. Now the list goes back to the order that is really
                             // stored, and says why — or says nothing, if the vault locked.
+                            // (If the core broke the call off, the order as last read: the
+                            // next read, a second later at most, shows which it really is.)
                             localOrder = visibleEntries.map { it.id }
-                            reorderError = FfiErrorMessages.forVaultError(e)
+                            reorderError = FfiErrorMessages.forChangeError(e)
                         }
                     }
                 }
@@ -536,6 +569,29 @@ private fun NoSearchResults(query: String) {
     }
 }
 
+/**
+ * Where the empty state would be, while the list of accounts has not been read: the core broke
+ * the read off, and no read since the unlock has answered. One fixed sentence — the app's one
+ * for a call the core broke off — and nothing that says or suggests there are no accounts: no
+ * "Add your first account", no mark of a fresh start. The screen's tick reads again every
+ * second, and the list takes this text's place the moment a read answers.
+ */
+@Composable
+private fun ListCouldNotBeRead() {
+    Column(
+        modifier = Modifier.fillMaxSize().padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = Core.BROKE_OFF_MESSAGE,
+            color = FerrumColors.TextPrimary,
+            fontSize = 16.sp,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
+    }
+}
+
 @Composable
 private fun EmptyCodeList(onAddAccount: () -> Unit) {
     Column(
@@ -601,15 +657,9 @@ private fun CodeRow(
     // `actionMessage` inline-banner treatment rather than inventing a new one for this one button.
     var generateError by remember(entry.id) { mutableStateOf<String?>(null) }
 
-    val code = remember(entry.id, tick, regenerateNonce) {
-        // No code to show is the answer to any vault error here, the vault having locked
-        // included — this runs once a second for every row and has nowhere to put a message.
-        try {
-            vaultRepository.requireHandle().currentCode(entry.id)
-        } catch (e: FfiVaultException) {
-            null
-        }
-    }
+    // No code to show is the answer to any vault error here — the vault having locked, and the
+    // core having broken the call off, included: see [VaultRepository.codeToShow].
+    val code = remember(entry.id, tick, regenerateNonce) { vaultRepository.codeToShow(entry.id) }
 
     // FR-CD-3: "with the option on, no code is rendered until the user taps its row." Reveal
     // state is per-entry (keyed by id, not by tick) so it survives the once-a-second code
@@ -801,7 +851,7 @@ private fun CodeRow(
                                 regenerateNonce += 1
                             } catch (e: FfiVaultException) {
                                 // `null` for a vault that locked meanwhile: nothing is shown.
-                                generateError = FfiErrorMessages.forVaultError(e)
+                                generateError = FfiErrorMessages.forChangeError(e)
                             }
                         }
                     },

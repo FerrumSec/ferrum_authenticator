@@ -156,8 +156,8 @@ class VaultSessionInstrumentedTest {
 
         assertFalse(repository.isOpen())
         assertThrows(FfiVaultException.Locked::class.java) { repository.requireHandle() }
-        assertEquals("a read gets its stand-in", emptyList<Any>(), repository.read(whenLocked = emptyList()) { it.listEntries() })
-        assertEquals(0, repository.read(whenLocked = 0) { it.listEntries().size })
+        assertEquals("a read gets its stand-in", emptyList<Any>(), repository.read(whenLocked = emptyList(), whenBrokenOff = { emptyList() }) { it.listEntries() })
+        assertEquals(0, repository.read(whenLocked = 0, whenBrokenOff = { 0 }) { it.listEntries().size })
         assertThrows(FfiVaultException.Locked::class.java) {
             runBlocking { repository.inSession { workRan = true } }
         }
@@ -177,9 +177,9 @@ class VaultSessionInstrumentedTest {
     fun aRead_whoseVaultLocksUnderIt_getsItsStandIn_andAnyOtherErrorPropagates() {
         val repository = openRepository()
 
-        assertEquals(-1, repository.read(whenLocked = -1) { throw FfiVaultException.Locked() })
+        assertEquals(-1, repository.read(whenLocked = -1, whenBrokenOff = { -1 }) { throw FfiVaultException.Locked() })
         assertThrows(FfiVaultException.Io::class.java) {
-            repository.read(whenLocked = -1) { throw FfiVaultException.Io("disk") }
+            repository.read(whenLocked = -1, whenBrokenOff = { -1 }) { throw FfiVaultException.Io("disk") }
         }
     }
 

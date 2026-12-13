@@ -53,6 +53,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
+import com.ferrumsec.authenticator.Core
+import com.ferrumsec.authenticator.DrawnRead
 import com.ferrumsec.authenticator.CodeAccessibility
 import com.ferrumsec.authenticator.EntryDetailActions
 import com.ferrumsec.authenticator.FfiErrorMessages
@@ -111,8 +113,11 @@ fun EntryDetailScreen(
     // rather than waiting up to a second for the next ticker tick.
     var refreshTrigger by remember { mutableStateOf(0) }
 
+    // A read the core broke off (`CoreBoundary.kt`) leaves the entry as it was last read: the
+    // screen stays, and the next tick reads again — see [DrawnRead].
+    val entryRead = remember(entryId) { DrawnRead<FfiEntry?>(null) }
     val entry = remember(tick, entryId, refreshTrigger) {
-        vaultRepository.read(whenLocked = null) { handle ->
+        entryRead.read(vaultRepository) { handle ->
             handle.listEntries().firstOrNull { it.id == entryId }
         }
     }
@@ -143,8 +148,19 @@ fun EntryDetailScreen(
             // recomputes `entry`, and it is null. That is harmless only because `onBack` pops
             // this destination and nothing else (NavExits.kt's `leave`) — with a bare
             // `popBackStack()` the second call popped the code list and left a blank screen.
-            if (com.ferrumsec.authenticator.ScreenExitGuard.shouldPopBackForVanishedState(vaultRepository.isOpen())) {
+            //
+            // Neither, if no read of this session has answered yet — the core broke the read
+            // off before this screen had read the entry even once. Then nothing is known about
+            // the entry: "it is gone" is something only an answer can say, so the screen does
+            // not leave. It says so instead — the one sentence, with its own Back control —
+            // rather than stand blank with no way out on it, and the next tick's read is what
+            // replaces that with the entry.
+            if (entryRead.hasAnswered &&
+                com.ferrumsec.authenticator.ScreenExitGuard.shouldPopBackForVanishedState(vaultRepository.isOpen())
+            ) {
                 androidx.compose.runtime.LaunchedEffect(Unit) { onBack() }
+            } else if (entryRead.couldNotBeRead) {
+                EntryCouldNotBeRead(onBack)
             }
             return@Surface
         }
@@ -154,14 +170,8 @@ fun EntryDetailScreen(
         // so a successful "generate new code" tap (FR-AC-4) shows its result immediately, the same
         // way every other mutation on this screen already does, rather than waiting up to a
         // second for the next ticker `tick`.
-        val code = remember(entry.id, tick, refreshTrigger) {
-            // As on the code list: no code to show is the answer to any vault error here.
-            try {
-                vaultRepository.requireHandle().currentCode(entry.id)
-            } catch (e: FfiVaultException) {
-                null
-            }
-        }
+        // As on the code list: no code to show is the answer to any vault error here.
+        val code = remember(entry.id, tick, refreshTrigger) { vaultRepository.codeToShow(entry.id) }
 
         Column(modifier = Modifier.fillMaxSize()) {
             // Design-fidelity pass: Quar's `s6` (and iOS) center this title between the back
@@ -217,7 +227,7 @@ fun EntryDetailScreen(
                                 }
                                 refreshTrigger += 1
                             } catch (e: FfiVaultException) {
-                                actionMessage = FfiErrorMessages.forVaultError(e)
+                                actionMessage = FfiErrorMessages.forChangeError(e)
                             }
                         }
                     },
@@ -262,7 +272,7 @@ fun EntryDetailScreen(
                                 }
                                 refreshTrigger += 1
                             } catch (e: FfiVaultException) {
-                                actionMessage = FfiErrorMessages.forVaultError(e)
+                                actionMessage = FfiErrorMessages.forChangeError(e)
                             }
                         }
                     },
@@ -341,7 +351,7 @@ fun EntryDetailScreen(
                             }
                             refreshTrigger += 1
                         } catch (e: FfiVaultException) {
-                            actionMessage = FfiErrorMessages.forVaultError(e)
+                            actionMessage = FfiErrorMessages.forChangeError(e)
                         }
                     }
                 },
@@ -392,7 +402,7 @@ fun EntryDetailScreen(
                                         onBack()
                                     }
                                 } catch (e: FfiVaultException) {
-                                    actionMessage = FfiErrorMessages.forVaultError(e)
+                                    actionMessage = FfiErrorMessages.forChangeError(e)
                                 } finally {
                                     performingAction = false
                                 }
@@ -412,6 +422,37 @@ fun EntryDetailScreen(
     }
 }
 
+
+/**
+ * Entry detail while its entry has not been read: the core broke the read off, and no read of
+ * this session has answered. The screen's Back control, where it always is, and the app's one
+ * sentence for a call the core broke off — no title, because whose entry this is, is exactly
+ * what could not be read. The screen's tick reads again every second; the entry takes this
+ * place the moment a read answers. (Decision of 2026-12-13: one fixed sentence where it
+ * happened; a blank screen with no visible way out is not that.)
+ */
+@Composable
+private fun EntryCouldNotBeRead(onBack: () -> Unit) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+            IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart)) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    tint = FerrumColors.TextPrimary,
+                )
+            }
+        }
+        Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+            Text(
+                text = Core.BROKE_OFF_MESSAGE,
+                color = FerrumColors.TextPrimary,
+                fontSize = 16.sp,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
 @Composable
 private fun CodeCard(
     entry: FfiEntry,

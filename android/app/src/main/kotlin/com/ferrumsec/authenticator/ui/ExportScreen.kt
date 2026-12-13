@@ -101,8 +101,10 @@ fun ExportScreen(
     val context = LocalContext.current
 
     Surface(modifier = Modifier.fillMaxSize(), color = FerrumColors.Background) {
-        val entryCount = remember {
-            vaultRepository.read(whenLocked = 0) { it.listEntries().size }
+        // `null` if the core broke the read off: then the sentence below does without a number
+        // rather than say "all 0 accounts".
+        val entryCount: Int? = remember {
+            vaultRepository.read<Int?>(whenLocked = 0, whenBrokenOff = { null }) { it.listEntries().size }
         }
 
         var passphrase by remember { mutableStateOf("") }
@@ -195,6 +197,9 @@ fun ExportScreen(
                         ExportBlockers.Explanation.General -> errorText = ExportBlockers.GENERAL
                         // Not about the vault or any account: see [ExportBlockers.Explanation].
                         ExportBlockers.Explanation.UnusablePassphrase -> errorText = UsableText.PASSPHRASE_PROBLEM
+                        // The export, or the question about it, was broken off by the core.
+                        // No bytes came back, so nothing is held and no picker is opened.
+                        ExportBlockers.Explanation.BrokenOff -> errorText = Core.BROKE_OFF_MESSAGE
                         ExportBlockers.Explanation.Locked -> Unit
                     }
                 } catch (e: FfiVaultException) {
@@ -228,9 +233,7 @@ fun ExportScreen(
                     .verticalScroll(rememberScrollState()),
             ) {
                 Text(
-                    text = "One encrypted file with all $entryCount " +
-                        (if (entryCount == 1) "account" else "accounts") + ". " +
-                        "Only your passphrase can open it.",
+                    text = ExportValidation.summary(entryCount),
                     color = FerrumColors.TextSecondary,
                     fontSize = 15.sp,
                 )
@@ -252,14 +255,18 @@ fun ExportScreen(
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
+                // No strength to show if the core broke the call off (`Core.passphraseStrength`):
+                // an empty meter and no label, not "Too short" under a passphrase that is not.
                 StrengthMeter(strength = strength)
-                Text(
-                    text = ExportValidation.strengthLabel(strength, passphrase.length),
-                    color = strengthColor(strength),
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
+                if (strength != null) {
+                    Text(
+                        text = ExportValidation.strengthLabel(strength, passphrase.length),
+                        color = strengthColor(strength),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(20.dp))
                 SectionLabel("REPEAT PASSPHRASE")
@@ -432,8 +439,8 @@ private fun passphraseFieldColors(isValidLength: Boolean) = OutlinedTextFieldDef
 )
 
 @Composable
-private fun StrengthMeter(strength: FfiPassphraseStrength) {
-    val filled = ExportValidation.filledSegments(strength)
+private fun StrengthMeter(strength: FfiPassphraseStrength?) {
+    val filled = strength?.let { ExportValidation.filledSegments(it) } ?: 0
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         repeat(ExportValidation.SEGMENT_COUNT) { index ->
             Box(
@@ -441,7 +448,7 @@ private fun StrengthMeter(strength: FfiPassphraseStrength) {
                     .weight(1f)
                     .height(4.dp)
                     .clip(RoundedCornerShape(2.dp))
-                    .background(if (index < filled) strengthColor(strength) else FerrumColors.Border),
+                    .background(if (strength != null && index < filled) strengthColor(strength) else FerrumColors.Border),
             )
         }
     }

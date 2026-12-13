@@ -72,9 +72,12 @@ import uniffi.ferrum_ffi.FfiConflictChoice
  *
  * It is not a navigation destination. An import screen draws it **in place of itself** for as
  * long as an import it started is waiting ([ImportChoicesController.pending]) — so Back returns
- * to exactly where the import was started with that screen's state as it was (the scanner's
- * running totals, the pasted list), and nothing else can be reached from here: no other screen,
- * and so no call that changes the vault under the questions. The system's back is taken
+ * to exactly where the import was started, with what that screen keeps (the scanner's running
+ * totals; the picked file's screen as it was). It does **not** bring back the pasted list: the
+ * paste field is emptied when its import starts, so that no list of secrets sits in a screen's
+ * state under the questions (`ImportPlainListScreen`), and after Back the list has to be pasted
+ * again. And nothing else can be reached from here: no other screen, and so no call that
+ * changes the vault under the questions. The system's back is taken
  * ([BackHandler]) and means the same as the Back control: the import is dropped, nothing is
  * imported, nothing is asked.
  *

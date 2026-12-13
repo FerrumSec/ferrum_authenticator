@@ -1784,6 +1784,332 @@ class ImportChoicesInstrumentedTest {
         assertThrowsVault<FfiVaultException.NoImportWaiting> { handle.resolveImport(asking.importId, listOf(FfiConflictChoice.USE_FILE)) }
     }
 
+    // ---- An import that changed the vault is recorded, for the backup reminder ----------------------------
+    //
+    // Owner's decision of 2026-12-13 ("apps remember the import"): beside "last export at" the
+    // app records "an import changed the vault at T", because an account that an import adds
+    // from a Ferrum backup keeps the file's dates and the core's `hasChangedSince` does not
+    // count it. Every import comes through the controller, so the controller records it — when
+    // the report says at least one account was added or updated, and not otherwise.
+
+    private fun AppViewModel.importRecordedAt(): Long? = settingsRepository.lastImportChangeTimestamp
+
+    private fun nowSeconds() = System.currentTimeMillis() / 1000L
+
+    @Test
+    fun anImportThatAddsAnAccount_isRecorded_andOneThatOnlySkips_isNot() {
+        val viewModel = unlocked { vault -> vault.addEntry(typed("alice", keyA)) }
+        assertNull(viewModel.importRecordedAt())
+
+        // The same account again: nothing to add, nothing to ask. It changed nothing.
+        val (_, skipped) = viewModel.importList(totpLine("alice", keyA))
+        assertEquals(FfiMergeReport(added = 0u, updated = 0u, skipped = 1u), skipped)
+        assertNull("an import that only skipped records nothing", viewModel.importRecordedAt())
+        // ...and neither does one the core refuses, or one that holds nothing it can use.
+        viewModel.importList("this is not a link")
+        assertNull(viewModel.importRecordedAt())
+
+        val before = nowSeconds()
+        val (_, added) = viewModel.importList(totpLine("bob", keyB))
+        assertEquals(FfiMergeReport(added = 1u, updated = 0u, skipped = 0u), added)
+
+        val recorded = viewModel.importRecordedAt()
+        assertNotNull("an import that added an account is recorded", recorded)
+        assertTrue("at the time it finished", recorded!! in before..nowSeconds())
+        // Where "last export at" is kept, so that it is there after a restart.
+        assertEquals(recorded, scratch.settings().lastImportChangeTimestamp)
+        assertNull("it is not an export", scratch.settings().lastExportTimestamp)
+    }
+
+    @Test
+    fun anImportThatAsks_isRecordedWhenItsAnswerChangesTheVault_andNotBeforeOrOtherwise() {
+        val viewModel = threeQuestions()
+
+        // Asking has changed nothing.
+        viewModel.importList(listWithThreeQuestions)
+        assertNotNull(viewModel.importChoices.pending)
+        assertNull("nothing is recorded while the questions are up", viewModel.importRecordedAt())
+
+        // Backed out of: nothing was imported.
+        viewModel.back()
+        assertNull(viewModel.importRecordedAt())
+
+        // Answered "this phone" for all three, from a list with nothing new in it: the import
+        // is carried out and changes nothing.
+        onMain { viewModel.importChoices.takeEnded(ImportOrigin.PLAIN_LIST) }
+        viewModel.importList(listOf(totpLine("alice", keyA, "&digits=8"), totpLine("bob", keyB, "&digits=8")).joinToString("\n"))
+        viewModel.confirm()
+        assertEquals(FfiMergeReport(added = 0u, updated = 0u, skipped = 2u), viewModel.reportOfTheAnswers())
+        assertNull("an answer that kept everything as it was records nothing", viewModel.importRecordedAt())
+
+        // Answered "the file" for one: an account was updated.
+        onMain { viewModel.importChoices.takeEnded(ImportOrigin.PLAIN_LIST) }
+        viewModel.importList(totpLine("alice", keyA, "&digits=8"))
+        onMain { viewModel.importChoices.chooseAll(FfiConflictChoice.USE_FILE) }
+        val before = nowSeconds()
+        viewModel.confirm()
+        assertEquals(FfiMergeReport(added = 0u, updated = 1u, skipped = 0u), viewModel.reportOfTheAnswers())
+        assertTrue(viewModel.importRecordedAt()!! in before..nowSeconds())
+    }
+
+    @Test
+    fun everyKindOfImport_isRecordedTheSameWay_aBackupAnotherAppsFileAndAGoogleCode() {
+        // The pasted list is above. The other three screens call the same controller with their
+        // own call; each is recorded by its report, whichever call made it.
+        val source = unlocked { vault -> vault.addEntry(typed("dave", keyD)) }
+        val backup = source.backup()
+        onMain { source.lockVault() }
+        scratch.vaultFile.delete()
+
+        val viewModel = unlocked { vault -> vault.addEntry(typed("alice", keyA)) }
+        fun recordedBy(import: () -> Unit): Boolean {
+            onMain { viewModel.settingsRepository.clearBackupHistory() }
+            import()
+            return viewModel.importRecordedAt() != null
+        }
+
+        assertTrue("a Ferrum backup", recordedBy { viewModel.importBackup(backup) })
+        assertFalse("the same backup again: all skipped", recordedBy { viewModel.importBackup(backup) })
+        assertTrue("another app's file", recordedBy {
+            viewModel.importFrom(
+                ImportOrigin.OTHER_APPS,
+                { it.outcome },
+                { ImportExtras.ThirdParty(it.total, it.skipped, ThirdPartySource.AEGIS) },
+            ) { handle -> handle.importAegis(aegis("erin", keyC, "from Aegis")) }
+        })
+        assertTrue("a Google Authenticator code", recordedBy {
+            val code = migrationCode(
+                migrationAccount("a google secret".toByteArray(), "frank@example.com", "Example", eightDigits = false),
+                batchSize = 1,
+                batchIndex = 0,
+            )
+            viewModel.importFrom(
+                ImportOrigin.GOOGLE_AUTHENTICATOR,
+                { it.outcome },
+                { ImportExtras.GoogleBatch(it.unsupported, it.batchIndex, it.batchSize) },
+            ) { handle -> handle.importGoogleMigration(code) }
+        })
+        assertEquals(4, viewModel.entries().size)
+    }
+
+    @Test
+    fun accountsRestoredFromAnOldBackup_makeTheReminderSpeak_thoughTheCoreSeesNoChange_andAnExportQuietsIt() {
+        // The backup: carol, dated now.
+        val source = unlocked { vault -> vault.addEntry(typed("carol", keyC)) }
+        val backup = source.backup()
+        onMain { source.lockVault() }
+        scratch.vaultFile.delete()
+        val viewModel = unlocked { vault -> vault.addEntry(typed("alice", keyA)) }
+
+        // Time passes, and the phone's vault is exported: everything in it, and in the backup,
+        // is dated before that export.
+        Thread.sleep(2_100)
+        val exportedAt = nowSeconds() - 1
+        onMain { viewModel.settingsRepository.setLastExportTimestamp(exportedAt) }
+        fun reminderSpeaks(): Boolean = BackupBannerPolicy.changedSinceLastExport(
+            coreSaysChanged = viewModel.handle().hasChangedSince(viewModel.settingsRepository.lastExportTimestamp ?: 0L),
+            lastImportChangeAt = viewModel.settingsRepository.lastImportChangeTimestamp,
+            lastExportAt = viewModel.settingsRepository.lastExportTimestamp,
+        )
+        assertFalse("just exported: nothing to remind of", reminderSpeaks())
+
+        // The old backup is imported. Carol arrives with the file's dates.
+        val (_, report) = viewModel.importBackup(backup)
+        assertEquals(FfiMergeReport(added = 1u, updated = 0u, skipped = 0u), report)
+        assertEquals(2, viewModel.entries().size)
+        assertFalse(
+            "the core does not count an account that kept the file's dates — which is why the app records the import",
+            viewModel.handle().hasChangedSince(exportedAt),
+        )
+        assertTrue("the reminder speaks all the same: the vault holds an account no export of this phone has", reminderSpeaks())
+
+        // A later export quiets it by being later. Nothing is cleared.
+        onMain { viewModel.settingsRepository.setLastExportTimestamp(nowSeconds()) }
+        assertFalse(reminderSpeaks())
+        assertNotNull(viewModel.importRecordedAt())
+    }
+
+    @Test
+    fun anAccountAddedFromALinkAScanOrByHand_makesTheReminderSpeakThroughTheCoresOwnDates_andIsNotRecordedAsAnImport() {
+        val viewModel = unlocked { vault -> vault.addEntry(typed("alice", keyA)) }
+        Thread.sleep(2_100)
+        val exportedAt = nowSeconds() - 1
+        assertFalse(viewModel.handle().hasChangedSince(exportedAt))
+
+        // What Confirm entry's Save does, whichever of the three ways the draft came.
+        viewModel.handle().addEntry(typed("bob", keyB))
+
+        assertTrue("the core dates a new account at its adding, and says so", viewModel.handle().hasChangedSince(exportedAt))
+        assertNull("so nothing is recorded for it: one path, counted once", viewModel.importRecordedAt())
+        assertTrue(BackupBannerPolicy.changedSinceLastExport(true, viewModel.importRecordedAt(), exportedAt))
+    }
+
+    @Test
+    fun anImportThatSavedAndThenBrokeOff_isRecorded_thoughItsNumbersNeverCame() {
+        val viewModel = unlocked(stagedRepository()) { vault -> vault.addEntry(typed("alice", keyA)) }
+        val vault = staged.last()
+        // The core saves the import and breaks off before it answers.
+        vault.importWith = { text ->
+            vault.coreImport(text)
+            theCoreBreaksOff()
+        }
+
+        val call = viewModel.tryImportList(totpLine("bob", keyB))
+
+        assertEquals("Ferrum couldn't finish this import. Nothing was imported.", (call as ImportCall.Failed).message)
+        assertEquals("the account is in the vault all the same", 2, viewModel.entries().size)
+        // The sentence could not know. The reminder must: an unneeded one is the safe mistake.
+        assertNotNull(viewModel.importRecordedAt())
+    }
+
+    @Test
+    fun anImportOrAnAnswerThatBrokeOff_isRecordedAsOneThatMayHaveChangedTheVault_andARefusedOneIsNot() {
+        val viewModel = threeQuestions(stagedRepository())
+        val vault = staged.last()
+
+        // Refused by the core (too many accounts, a save that failed...): it said nothing changed.
+        vault.importWith = { throw FfiVaultException.Io("disk") }
+        viewModel.tryImportList(listWithThreeQuestions)
+        assertNull("a refusal is an answer: nothing changed", viewModel.importRecordedAt())
+
+        // Broken off before anything is known.
+        vault.importWith = { theCoreBreaksOff() }
+        viewModel.tryImportList(listWithThreeQuestions)
+        assertNotNull("a call that broke off may have saved", viewModel.importRecordedAt())
+
+        // The same for an answer to the questions that breaks off after its save.
+        onMain { viewModel.settingsRepository.clearBackupHistory() }
+        vault.importWith = null
+        viewModel.importList(listWithThreeQuestions)
+        assertNull(viewModel.importRecordedAt())
+        vault.resolveWith = { id, choices ->
+            vault.coreResolve(id, choices)
+            theCoreBreaksOff()
+        }
+        onMain { viewModel.importChoices.chooseAll(FfiConflictChoice.USE_FILE) }
+        viewModel.confirm()
+        assertEquals(
+            ImportChoicesEnded.Failed(ImportOrigin.PLAIN_LIST, "This import was interrupted. Import the file again."),
+            viewModel.importChoices.ended,
+        )
+        assertEquals("it was carried out", 8u, viewModel.entry("alice").digits)
+        assertNotNull(viewModel.importRecordedAt())
+
+        // A cancel that breaks off records nothing: cancelling changes nothing.
+        onMain {
+            viewModel.settingsRepository.clearBackupHistory()
+            viewModel.importChoices.takeEnded(ImportOrigin.PLAIN_LIST)
+        }
+        vault.resolveWith = null
+        viewModel.importList(totpLine("alice", keyA, "&digits=7"))
+        vault.cancelWith = { theCoreBreaksOff() }
+        viewModel.back()
+        assertNull(viewModel.importRecordedAt())
+    }
+
+    @Test
+    fun anImportWhoseSaveLandsAsTheAppLocks_isRecorded_thoughItsResultIsShownToNobody() {
+        val viewModel = unlocked(stagedRepository()) { vault -> vault.addEntry(typed("alice", keyA)) }
+        val vault = staged.last()
+        // The core has saved the import and is about to hand its answer back; the app locks.
+        vault.afterImport = { onMain { viewModel.lockVault() } }
+
+        val call = viewModel.tryImportList(totpLine("bob", keyB))
+
+        assertEquals("the lock takes over: no result, no sentence", null, (call as ImportCall.Failed).message)
+        assertTrue(viewModel.isLocked)
+        assertEquals(FfiMergeReport(added = 1u, updated = 0u, skipped = 0u), vault.lastImport!!.outcome.imported)
+        // The vault changed, on disk, whoever saw it. After the next unlock the reminder has to know.
+        assertNotNull("the import that landed under the lock is recorded", scratch.settings().lastImportChangeTimestamp)
+    }
+
+    // ---- A pasted list is held no longer than the core call needs it -------------------------------------
+    //
+    // Owner's decision of 2026-12-13 ("empty it at the start"). The screen empties its field
+    // as the import starts and hands the list on in a [PastedList]; these hold the other half:
+    // that once the core has answered, nothing — not the controller, not its closure, not the
+    // questions it is holding — still refers to the text.
+
+    /** A list that nothing refers to but the [PastedList] it is in, and a way to see whether it is still held. */
+    private fun aListNothingElseHolds(lines: String): Pair<PastedList, java.lang.ref.WeakReference<String>> {
+        val text = StringBuilder(lines).append('\n').toString()
+        return PastedList(text) to java.lang.ref.WeakReference(text)
+    }
+
+    private fun collected(reference: java.lang.ref.WeakReference<String>): Boolean {
+        repeat(40) {
+            Runtime.getRuntime().gc()
+            System.runFinalization()
+            if (reference.get() == null) return true
+            Thread.sleep(50)
+        }
+        return false
+    }
+
+    @Test
+    fun aPastedList_isReferredToByNothing_onceTheCoreHasAnswered_whileItsQuestionsStayUp() {
+        val viewModel = threeQuestions()
+        val (list, text) = aListNothingElseHolds(listWithThreeQuestions)
+        // While the import has not started the list is held, and the collector leaves it alone.
+        assertFalse("held until the core is called", collected(text))
+
+        val call = viewModel.tryImportFrom(ImportOrigin.PLAIN_LIST, { it.outcome }, { ImportExtras.PlainOtpauthList(it.badLines) }) { handle ->
+            handle.importPlainOtpauthList(list.takeForTheCore())
+        }
+
+        assertTrue(call is ImportCall.Answered)
+        val pending = viewModel.importChoices.pending
+        assertNotNull("the list asked its questions, and they are up", pending)
+        assertEquals(3, pending!!.cards.size)
+        assertTrue("nothing in the app refers to the pasted text while the questions wait", collected(text))
+        assertNotNull(viewModel.importChoices.pending)
+        assertNull("and the screen has nothing to put back in its field", list.takeBackUnused())
+
+        // Back from the questions: still nothing, and nothing imported.
+        viewModel.back()
+        assertEquals(ImportChoicesEnded.Cancelled(ImportOrigin.PLAIN_LIST), viewModel.importChoices.ended)
+        assertEquals(listOf(6u, 6u, 6u), listOf("alice", "bob", "carol").map { viewModel.entry(it).digits })
+    }
+
+    @Test
+    fun aPastedList_whoseImportWasNeverStarted_goesBackToItsField_andOneThatWasStartedDoesNot() {
+        val viewModel = threeQuestions()
+        val lines = totpLine("dave", keyD)
+
+        // Not started: this screen is not the one on top.
+        val unsent = PastedList(lines)
+        viewModel.onTop(ImportOrigin.OTHER_APPS)
+        val notStarted = runBlocking(Dispatchers.Main) {
+            viewModel.importChoices.importing(ImportOrigin.PLAIN_LIST, { it.outcome }, { ImportExtras.PlainOtpauthList(it.badLines) }) { handle ->
+                handle.importPlainOtpauthList(unsent.takeForTheCore())
+            }
+        }
+        assertNull("the import was not started", notStarted)
+        assertEquals("so the list is still the user's to import", lines, unsent.takeBackUnused())
+        assertNull("once", unsent.takeBackUnused())
+        assertEquals(3, viewModel.entries().size)
+
+        // Started, and it failed: the save could not be written. The list is gone all the same.
+        val sent = PastedList(lines)
+        scratch.vaultDir.setWritable(false)
+        val failed = try {
+            viewModel.tryImportFrom(ImportOrigin.PLAIN_LIST, { it.outcome }, { ImportExtras.PlainOtpauthList(it.badLines) }) { handle ->
+                handle.importPlainOtpauthList(sent.takeForTheCore())
+            }
+        } finally {
+            scratch.vaultDir.setWritable(true)
+        }
+        assertEquals("Ferrum couldn't save your vault. Nothing was imported.", (failed as ImportCall.Failed).message)
+        assertNull("an import that was started has taken the list, however it ended", sent.takeBackUnused())
+        assertEquals(3, viewModel.entries().size)
+
+        // And a list that is let go of holds nothing.
+        val dropped = PastedList(lines).also { it.drop() }
+        assertNull(dropped.takeBackUnused())
+        assertEquals("", dropped.takeForTheCore())
+        assertFalse("never the text", PastedList(lines).toString().contains("otpauth"))
+    }
+
     // ---- Support ---------------------------------------------------------------------------------------------
 
     private inline fun <reified E : FfiVaultException> assertThrowsVault(call: () -> Any?) {

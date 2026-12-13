@@ -386,9 +386,13 @@ private fun UnlockedApp(activity: FragmentActivity, viewModel: AppViewModel) {
                             viewModel.markAdded(saved.id)
                             navController.popBackStack(Routes.CODE_LIST, inclusive = false)
                         } catch (e: FfiVaultException) {
-                            // Nothing was saved (FR-AC-5): the user stays on Confirm entry
-                            // and can tap Save again.
-                            saveError = FfiErrorMessages.forVaultError(e)
+                            // Not saved, or not known to be (FR-AC-5): the user stays on Confirm entry
+                            // and can tap Save again. (If the core broke the call off it did
+                            // not say what became of it, and the sentence promises nothing;
+                            // what the core guarantees is that the vault in memory never holds
+                            // a change the file does not, so nothing is listed that was not
+                            // saved.)
+                            saveError = FfiErrorMessages.forChangeError(e)
                         }
                     }
                 }

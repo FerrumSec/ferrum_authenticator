@@ -50,6 +50,20 @@ object ExportValidation {
     }
 
     /**
+     * The Export screen's first line: what the file will hold. [entryCount] is `null` when the
+     * count could not be read (the core broke the read off); the sentence then does without
+     * the number rather than give a wrong one.
+     */
+    fun summary(entryCount: Int?): String {
+        val accounts = when (entryCount) {
+            null -> "all your accounts"
+            1 -> "all 1 account"
+            else -> "all $entryCount accounts"
+        }
+        return "One encrypted file with $accounts. Only your passphrase can open it."
+    }
+
+    /**
      * Matches the Quar design file's own label format on `s8` ("Strong, 16 characters") — see
      * `node_1796813747062_53ehqt` on the Export artboard.
      */

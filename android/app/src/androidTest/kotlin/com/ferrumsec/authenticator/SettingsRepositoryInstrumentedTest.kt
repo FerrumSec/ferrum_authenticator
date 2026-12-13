@@ -6,6 +6,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -88,5 +89,65 @@ class SettingsRepositoryInstrumentedTest {
         assertTrue(second.hideCodesUntilTapped)
         assertEquals(120, second.clipboardClearSeconds)
         assertEquals(AppearanceMode.LIGHT, second.appearanceMode)
+    }
+
+    // ---- FR-EX-2: when an import last changed the vault (owner's decision of 2026-12-13) -------------
+
+    @Test
+    fun whenAnImportLastChangedTheVault_isUnsetAtFirst_isVisibleAtOnce_andSurvivesARestart() {
+        val first = SettingsRepository(context)
+        assertNull("nothing recorded until an import changes the vault", first.lastImportChangeTimestamp)
+        assertFalse(first.hasBackupHistory)
+
+        first.setLastImportChangeTimestamp(1_800_000_000L)
+        assertEquals(1_800_000_000L, first.lastImportChangeTimestamp)
+        assertTrue(first.hasBackupHistory)
+
+        // Kept where "last export at" is kept: the same file, read back by a fresh instance.
+        assertEquals(1_800_000_000L, SettingsRepository(context).lastImportChangeTimestamp)
+        assertNull("and it is a record of its own, not the export's", SettingsRepository(context).lastExportTimestamp)
+    }
+
+    @Test
+    fun theRecordOfAnImport_isInTheFileWhenTheCallReturns_notAMomentLater() {
+        // Its neighbours are written with apply(), which reaches the disk about 100 ms later.
+        // A process that dies in that time must not leave a changed vault and no record.
+        val file = java.io.File(context.dataDir, "shared_prefs/ferrum_settings_prefs.xml")
+        val settings = SettingsRepository(context)
+
+        settings.setLastImportChangeTimestamp(1_800_000_456L)
+
+        assertTrue("the preferences file is written", file.exists())
+        assertTrue("and holds the record", file.readText().contains("1800000456"))
+    }
+
+    @Test
+    fun itCanBeRecordedFromTheThreadTheCoreAnsweredOn() {
+        val settings = SettingsRepository(context)
+        val recorder = Thread { settings.setLastImportChangeTimestamp(1_800_000_123L) }
+        recorder.start()
+        recorder.join(5_000)
+
+        assertEquals(1_800_000_123L, settings.lastImportChangeTimestamp)
+        assertEquals(1_800_000_123L, SettingsRepository(context).lastImportChangeTimestamp)
+    }
+
+    @Test
+    fun forgettingTheBackupHistory_forgetsAllThreeRecords_onDisk_andLeavesThePreferencesAlone() {
+        val settings = SettingsRepository(context)
+        settings.setLastExportTimestamp(1_800_000_000L)
+        settings.setLastImportChangeTimestamp(1_800_000_100L)
+        settings.setLastBannerDismissedTimestamp(1_800_000_200L)
+        settings.setHideCodesUntilTapped(true)
+
+        settings.clearBackupHistory()
+
+        for (seen in listOf(settings, SettingsRepository(context))) {
+            assertNull(seen.lastExportTimestamp)
+            assertNull(seen.lastImportChangeTimestamp)
+            assertNull(seen.lastBannerDismissedTimestamp)
+            assertFalse(seen.hasBackupHistory)
+            assertTrue("a preference is the user's, not the vault's", seen.hideCodesUntilTapped)
+        }
     }
 }

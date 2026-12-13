@@ -26,6 +26,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -41,6 +42,7 @@ import com.ferrumsec.authenticator.ImportChoicesController
 import com.ferrumsec.authenticator.ImportChoicesEnded
 import com.ferrumsec.authenticator.ImportExtras
 import com.ferrumsec.authenticator.ImportOrigin
+import com.ferrumsec.authenticator.PastedList
 import com.ferrumsec.authenticator.UsableText
 import androidx.compose.runtime.LaunchedEffect
 import com.ferrumsec.authenticator.ImportOutcome
@@ -57,6 +59,16 @@ import kotlinx.coroutines.launch
  *
  * Pasted text is held to the same size limit as a picked file ([ImportSizeLimit]): the field
  * refuses to grow past it, and Import checks again before the core is called.
+ *
+ * **The field is emptied when the import starts** (owner's decision of 2026-12-13) — replaced
+ * by a new field, in fact, so that its undo history goes too — and the list is then held only
+ * as long as the core call needs it ([PastedList]). Every line of it is
+ * a secret, and it used to stay in the field — and so in this screen's state — for as long as
+ * the import's questions were up, and after. So: a list that was imported is gone from the
+ * field; so is one whose import was started and failed (a save that failed, say), or asked its
+ * questions and was backed out of — it has to be pasted again. A list the import never took —
+ * one the field itself refuses (half an emoji in it), one over the size limit, an import that
+ * could not be started — stays where it is, to be put right.
  */
 @Composable
 fun ImportPlainListScreen(
@@ -66,6 +78,8 @@ fun ImportPlainListScreen(
 ) {
     val scope = rememberCoroutineScope()
     var text by remember { mutableStateOf("") }
+    // Which paste field this is. A new number is a new field: see where the field is emptied.
+    var fieldIdentity by remember { mutableStateOf(0) }
     var importing by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<ImportOutcome.PlainOtpauthList?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -84,17 +98,29 @@ fun ImportPlainListScreen(
         // one fails, or asks and is backed out of, the old counts would read as its result.
         result = null
         importing = true
+        // The import starts here, and here the field is emptied: from this line the list is
+        // in `list`, and `list` gives it up as the core is called.
+        //
+        // Emptying the text is not enough to empty the *field*. Compose's text field keeps an
+        // undo history of what it has held — for Ctrl+Z on a hardware keyboard — and setting
+        // its text from here does not clear it: an undo would bring the list, every secret
+        // of it, back into a field that reads as empty. So the field is not emptied but
+        // replaced: a new identity is a new field, and the old one goes with all it kept.
+        val list = PastedList(text)
+        text = ""
+        fieldIdentity += 1
         scope.launch {
             try {
-                val pasted = text
                 val call = importChoices.importing(
                     ImportOrigin.PLAIN_LIST,
                     { it.outcome },
                     { ImportExtras.PlainOtpauthList(it.badLines) },
-                ) { handle -> handle.importPlainOtpauthList(pasted) }
+                ) { handle -> handle.importPlainOtpauthList(list.takeForTheCore()) }
                 when (call) {
-                    // Not started: this screen is no longer the one on top.
-                    null -> Unit
+                    // Not started — this screen is no longer the one on top, or another import
+                    // has not finished — so the core was never handed the list: it goes back
+                    // into the field it was taken from.
+                    null -> list.takeBackUnused()?.let { text = it }
                     // A failed save, for one. Fixed text only (I2) — and none at all if the
                     // vault locked meanwhile.
                     is ImportCall.Failed -> errorText = call.message
@@ -105,6 +131,8 @@ fun ImportPlainListScreen(
                         call.report?.let { report -> result = ImportOutcome.PlainOtpauthList(report, call.result.badLines) }
                 }
             } finally {
+                // However this ended — also if this screen went away before the import began.
+                list.drop()
                 importing = false
             }
         }
@@ -164,32 +192,35 @@ fun ImportPlainListScreen(
                     fontSize = 14.sp,
                 )
                 Spacer(modifier = Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { pasted ->
-                        // Never hold more than the import limit, however it arrived.
-                        if (ImportSizeLimit.allows(pasted)) {
-                            text = pasted
-                            result = null
-                            errorText = null
-                        } else {
-                            errorText = ImportSizeLimit.TOO_LARGE_MESSAGE
-                        }
-                    },
-                    enabled = !busy,
-                    isError = listProblem != null,
-                    // Every line pasted here carries a secret: no learning keyboard.
-                    keyboardOptions = SecretFieldKeyboard.options,
-                    modifier = Modifier.fillMaxWidth().height(220.dp).fieldProblem(listProblem),
-                    textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
-                    placeholder = { Text(text = "otpauth://totp/Example:alice?secret=...") },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = FerrumColors.Accent,
-                        unfocusedBorderColor = FerrumColors.Border,
-                        focusedTextColor = FerrumColors.TextPrimary,
-                        unfocusedTextColor = FerrumColors.TextPrimary,
-                    ),
-                )
+                // A new field whenever it has been emptied for an import — `runImport` says why.
+                key(fieldIdentity) {
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { pasted ->
+                            // Never hold more than the import limit, however it arrived.
+                            if (ImportSizeLimit.allows(pasted)) {
+                                text = pasted
+                                result = null
+                                errorText = null
+                            } else {
+                                errorText = ImportSizeLimit.TOO_LARGE_MESSAGE
+                            }
+                        },
+                        enabled = !busy,
+                        isError = listProblem != null,
+                        // Every line pasted here carries a secret: no learning keyboard.
+                        keyboardOptions = SecretFieldKeyboard.options,
+                        modifier = Modifier.fillMaxWidth().height(220.dp).fieldProblem(listProblem),
+                        textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
+                        placeholder = { Text(text = "otpauth://totp/Example:alice?secret=...") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = FerrumColors.Accent,
+                            unfocusedBorderColor = FerrumColors.Border,
+                            focusedTextColor = FerrumColors.TextPrimary,
+                            unfocusedTextColor = FerrumColors.TextPrimary,
+                        ),
+                    )
+                }
 
                 if (listProblem != null) {
                     FieldProblemText(listProblem)

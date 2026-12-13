@@ -36,11 +36,17 @@ import uniffi.ferrum_ffi.FfiVaultException
  * and the user gets a sentence of this app's own that says which field it was. Any other
  * payload gets the same general sentence as before. The payload is still never shown, logged or
  * built into anything: a comparison is all that is done with it.
+ *
+ * The same is done, and only that, for the three limits every import is held to
+ * ([ImportLimitRefusal]) — and for the two texts that are not the core's at all but this app's
+ * own boundary's (`CoreBoundary.kt`): text it could not hand over, and **a call the core broke
+ * off** ([Core.BROKE_OFF]). That last one is looked for first, in every mapper here, and gets
+ * the one sentence it has everywhere: [Core.BROKE_OFF_MESSAGE].
  */
 object FfiErrorMessages {
 
     fun forParseError(error: FfiParseException): String = when (error) {
-        is FfiParseException.Malformed -> when (FieldLimits.fieldRefusedByCore(error.v1)) {
+        is FfiParseException.Malformed -> if (Core.brokeOff(error)) Core.BROKE_OFF_MESSAGE else when (FieldLimits.fieldRefusedByCore(error.v1)) {
             FieldLimits.Field.ISSUER -> "This code's issuer is too long for Ferrum (255 characters at most)."
             FieldLimits.Field.ACCOUNT -> "This code's account name is too long for Ferrum (255 characters at most)."
             FieldLimits.Field.NOTE -> "This code's note is too long for Ferrum (4,096 characters at most)."
@@ -99,7 +105,7 @@ object FfiErrorMessages {
             "That passphrase doesn't open this file. Check it and try again."
         is FfiVaultException.Tampered ->
             "This file has been modified or corrupted and can't be opened."
-        is FfiVaultException.Malformed -> when (FieldLimits.fieldRefusedByCore(error.v1)) {
+        is FfiVaultException.Malformed -> if (Core.brokeOff(error)) Core.BROKE_OFF_MESSAGE else when (FieldLimits.fieldRefusedByCore(error.v1)) {
             // `addEntry` and `updateEntry` refusing a text over its limit — see the class
             // comment. Said about the account, not about a file: no file is involved.
             FieldLimits.Field.ISSUER -> "The issuer is too long for Ferrum (255 characters at most)."
@@ -124,7 +130,7 @@ object FfiErrorMessages {
         is FfiVaultException.InvalidKeyLength ->
             "This file's vault key is the wrong size."
         is FfiVaultException.Io ->
-            "This file couldn't be read."
+            VAULT_NOT_SAVED
         is FfiVaultException.EntryNotFound ->
             "That account couldn't be found."
         is FfiVaultException.CodeGeneration ->
@@ -184,27 +190,154 @@ object FfiErrorMessages {
     const val UNUSABLE_TEXT = "Something you entered has a character Ferrum can't use. Delete it and try again."
 
     /**
+     * A change that could not be saved: adding an account, editing or deleting one, a
+     * favourite, a new order, the next HOTP code.
+     *
+     * The core's `Io` is never about a file the user picked — the shell reads those itself and
+     * hands the core bytes or text. It has exactly two sources: reading the vault file when it
+     * is opened (which is the unlock's business and never comes through here) and **writing
+     * it**. So wherever this mapper is reached, `Io` is a save that failed, and "This file
+     * couldn't be read.", which it used to say, sent the user looking for a file.
+     *
+     * "Nothing was changed" is the core's own guarantee, not a hope: a call that changes the
+     * vault and does not succeed leaves the vault in memory as it was before the call, and the
+     * vault file is replaced whole or not at all, so it is the one from before. The account is
+     * still there, the name is the old one, the HOTP counter has not moved.
+     * `FailedSaveInstrumentedTest` holds each of the six to that, against the real core and a
+     * save that really fails.
+     */
+    const val VAULT_NOT_SAVED = "Ferrum couldn't save your vault. Nothing was changed."
+
+    /**
+     * The core's one fixed text for a save whose read-back failed: what it had just sealed did
+     * not open again as what it meant to write, so it wrote nothing (`vault_handle.rs`,
+     * `SEAL_VERIFICATION_FAILED`). It arrives as plain `Malformed`, from any call that saves.
+     * Compared with, by exact match, and never shown. No real save can be made to fail this
+     * way — the check exists for a bug the core does not have — so no test can hold this text
+     * to the core's; if the core rewords it, such a failure reads [CHANGE_NOT_MADE] in a
+     * change and the importer's own "isn't a valid … file" in an import again.
+     */
+    internal const val SAVE_NOT_READ_BACK =
+        "the newly sealed vault did not read back correctly; nothing was written and the existing vault file is unchanged"
+
+    /** Whether [error] is the core saying its save failed its read-back ([SAVE_NOT_READ_BACK]). */
+    private fun saveNotReadBack(error: FfiVaultException): Boolean =
+        error is FfiVaultException.Malformed && error.v1 == SAVE_NOT_READ_BACK
+
+    /**
+     * A change the core refused for a reason this app has no sentence of its own for. It says
+     * what is true whatever the reason was: by the core's guarantee, a call that changes the
+     * vault and does not succeed — refused, or its save failed — leaves the vault as it was
+     * before the call. It does not say *why* — it
+     * does not know — and in particular does not say the vault could not be saved, which is
+     * one possible reason among others (the core can also refuse a draft).
+     */
+    const val CHANGE_NOT_MADE = "Ferrum couldn't make that change. Nothing was changed."
+
+    /**
+     * What a failed change says: as [forVaultError], except for a `Malformed` — which
+     * [forVaultError] reads as "This isn't a valid Ferrum vault file.", where no file is
+     * involved:
+     * - the core's read-back failure ([SAVE_NOT_READ_BACK]) is a save that failed, exactly as
+     *   `Io` is: [VAULT_NOT_SAVED];
+     * - a field over its length, text that could not be handed over and a call broken off keep
+     *   their own sentences;
+     * - anything else is [CHANGE_NOT_MADE].
+     *
+     * For the calls that change the vault and nothing else: `addEntry`, `updateEntry`,
+     * `deleteEntry`, `setFavorite`, `reorder`, `generateHotpCode`.
+     */
+    fun forChangeError(error: FfiVaultException): String? = when {
+        saveNotReadBack(error) -> VAULT_NOT_SAVED
+        error is FfiVaultException.Malformed &&
+            !Core.brokeOff(error) &&
+            error.v1 != Core.UNUSABLE_TEXT &&
+            FieldLimits.fieldRefusedByCore(error.v1) == null -> CHANGE_NOT_MADE
+        else -> forVaultError(error)
+    }
+
+    /**
      * An import whose result could not be saved.
      *
-     * In an import flow the core's `Io` is never about the picked file: the shell reads that
-     * itself and hands the core bytes or text (and says "This file couldn't be read." for its
-     * own failures to). What the core reads and writes is the vault — so `Io` there is the
-     * vault that could not be saved, and [forVaultError]'s sentence for it would send the user
-     * looking at a file that is fine. From `resolveImport`, `Malformed` is the save failing as
-     * well: what was sealed did not read back. Nothing was imported either way.
+     * In an import flow the core's `Io` is the vault that could not be saved, as everywhere
+     * ([VAULT_NOT_SAVED]), and what did not happen is an import. From `resolveImport`,
+     * `Malformed` is the save failing as well: what was sealed did not read back. Nothing was
+     * imported either way.
      */
     const val IMPORT_NOT_SAVED = "Ferrum couldn't save your vault. Nothing was imported."
 
     /**
      * An import that the core broke off instead of answering: not about the picked file, and
      * not a refusal with a reason of its own. Every import screen says this for it (it comes to
-     * them in `ImportCall.Failed`); nothing of the core's own error is read to say it.
+     * them in `ImportCall.Failed`); nothing of the core's own error is read to say it. It is
+     * [Core.BROKE_OFF_MESSAGE]'s place in an import, said the way an import's other failures
+     * are: with what became of the import.
      */
     const val IMPORT_NOT_FINISHED = "Ferrum couldn't finish this import. Nothing was imported."
 
-    /** What a failed `import_*` call says: as [forVaultError], except that `Io` is the save. */
-    fun forImportError(error: FfiVaultException): String? = when (error) {
-        is FfiVaultException.Io -> IMPORT_NOT_SAVED
-        else -> forVaultError(error)
+    /**
+     * What a failed `import_*` call says: as [forVaultError], except that a call broken off is
+     * [IMPORT_NOT_FINISHED], one of the limits every import is held to is that limit's own
+     * sentence ([ImportLimitRefusal]) and not "This isn't a valid … file", and `Io` is the
+     * save.
+     */
+    fun forImportError(error: FfiVaultException): String? = when {
+        Core.brokeOff(error) -> IMPORT_NOT_FINISHED
+        // A save that failed: for the disk, or for its read-back ([SAVE_NOT_READ_BACK]) — which
+        // arrives as plain `Malformed` from every importer, also one that was reading a pasted
+        // list or another app's file, and used to read "This isn't a valid Ferrum vault file."
+        error is FfiVaultException.Io || saveNotReadBack(error) -> IMPORT_NOT_SAVED
+        else -> ImportLimitRefusal.of(error)?.message ?: forVaultError(error)
+    }
+}
+
+/**
+ * The three limits every import is held to, as the core reports them — and what the user is
+ * told for each.
+ *
+ * The core refuses an import of more than 8 MiB, one holding more than 5,000 accounts, and one
+ * holding more than 5,000 lines or records it could not use (`import::ImportLimit`,
+ * `vault::IMPORT_TOO_LARGE`, `vault::IMPORT_TOO_MANY_ENTRIES`). None has a variant of its own:
+ * each arrives as the importer's "this is not one of my files" error — `Malformed` for a pasted
+ * list, Ente's export and a `.ferrumvault` file; `AegisMalformed`, `TwoFasMalformed`,
+ * `ProtonMalformed`, `CxfMalformed`; `MigrationMalformed` for a Google Authenticator code —
+ * carrying one of three fixed texts. So a perfectly good Aegis export of 5,001 accounts was
+ * answered with "This isn't a valid Aegis export file."
+ *
+ * As for a field over its length (`FieldLimits`): the payload of those variants is **compared**,
+ * by exact match, with the three texts, and nothing else is done with it. A text that is not
+ * one of them gets the variant's own sentence as before. `ImportLimitRefusalInstrumentedTest`
+ * puts an import over each limit through the real core, importer by importer, so a core that
+ * changes a text fails the suite instead of quietly bringing the old sentence back.
+ */
+enum class ImportLimitRefusal(internal val coreText: String, val message: String) {
+    /** The shell stops these first ([ImportSizeLimit]); this is the same sentence if the core ever does. */
+    TOO_LARGE("the import is larger than the 8 MiB limit", ImportSizeLimit.TOO_LARGE_MESSAGE),
+
+    TOO_MANY_ACCOUNTS(
+        "the import holds more than the limit of 5,000 accounts",
+        "That is more than Ferrum will import at once (the limit is 5,000 accounts), so nothing was imported.",
+    ),
+
+    TOO_MANY_UNUSABLE(
+        "the import holds more than 5,000 lines or records that could not be used",
+        "That has more than 5,000 lines or records Ferrum can't use, so nothing was imported.",
+    ),
+    ;
+
+    companion object {
+        /** The limit [error] reports, or `null` if it is not one of the three. */
+        fun of(error: FfiVaultException): ImportLimitRefusal? {
+            val payload = when (error) {
+                is FfiVaultException.Malformed -> error.v1
+                is FfiVaultException.AegisMalformed -> error.v1
+                is FfiVaultException.TwoFasMalformed -> error.v1
+                is FfiVaultException.ProtonMalformed -> error.v1
+                is FfiVaultException.CxfMalformed -> error.v1
+                is FfiVaultException.MigrationMalformed -> error.v1
+                else -> return null
+            }
+            return entries.firstOrNull { it.coreText == payload }
+        }
     }
 }

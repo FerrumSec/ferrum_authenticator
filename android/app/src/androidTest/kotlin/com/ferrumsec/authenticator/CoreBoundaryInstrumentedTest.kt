@@ -320,7 +320,7 @@ class CoreBoundaryInstrumentedTest {
         // ...and the vault is still open and answering.
         assertTrue(repository.isOpen())
         assertEquals(1, handle.listEntries().size)
-        val seenInRead = repository.read(whenLocked = null) { it }
+        val seenInRead = repository.read(whenLocked = null, whenBrokenOff = { null }) { it }
         assertFalse(seenInRead is VaultHandle)
         repository.lock()
     }

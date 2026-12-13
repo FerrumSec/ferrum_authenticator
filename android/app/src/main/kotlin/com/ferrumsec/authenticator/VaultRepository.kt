@@ -10,6 +10,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import uniffi.ferrum_ffi.FfiCode
 import uniffi.ferrum_ffi.FfiVaultException
 import uniffi.ferrum_ffi.VaultHandle
 import uniffi.ferrum_ffi.VaultHandleInterface
@@ -42,9 +43,21 @@ class VaultSession internal constructor(
      * string the core cannot be handed (`CoreBoundary.kt`). The real [handle] stays in here,
      * for the lock.
      */
-    internal val guarded: VaultHandleInterface = GuardedVault(handle)
+    /**
+     * Whether [wipe] has closed the native handle because the core's `lock()` broke off. Set
+     * there and nowhere else — it is private, and the guard can only ask. That matters: a way
+     * to set it from outside would be a way to make an open session's handle answer "locked"
+     * with nothing wiped and no Lock screen.
+     */
+    @Volatile
+    private var closedInPlaceOfALock = false
+
+    internal val guarded: VaultHandleInterface = GuardedVault(handle) { closedInPlaceOfALock }
 
     private val wiped = CountDownLatch(1)
+
+    /** What this session is known by to whoever only needs to tell one session from another. Opens nothing. */
+    internal val identity = Any()
 
     /**
      * Whether this session's wipe has finished — which is the core's `lock()` having returned,
@@ -72,6 +85,11 @@ class VaultSession internal constructor(
      * [FfiVaultException.Locked] — one typed, expected outcome that every caller handles the
      * same way. There is nothing left in it to free in a hurry: the native object goes when
      * the last straggler lets go of it and the collector runs its cleaner.
+     *
+     * The one case in which it *is* closed — the core's `lock()` itself broke off, and closing
+     * is the only wipe left ([wipe]) — is made to answer the same way: this session says so
+     * first ([closedInPlaceOfALock], which the guard asks before every call), and from then on
+     * the guard answers every call as locked instead of passing it to a destroyed handle.
      */
     internal fun lock(waitMillis: Long) {
         val locker = Thread({ wipe() }, "ferrum-vault-lock")
@@ -106,6 +124,10 @@ class VaultSession internal constructor(
         try {
             lockHandle(handle)
         } catch (e: Throwable) {
+            // From here a straggler that still holds the guarded handle is answered "locked",
+            // like every other call on an ended session — said before the handle is closed, so
+            // that none meets the binding's exception for a destroyed handle instead.
+            closedInPlaceOfALock = true
             try {
                 handle.close()
             } catch (ignored: Throwable) {
@@ -117,6 +139,124 @@ class VaultSession internal constructor(
 
     /** Waits for the wipe [lock] started. Blocking: never on the main thread while a UI is waiting. */
     internal fun awaitWiped(timeoutMillis: Long): Boolean = wiped.await(timeoutMillis, TimeUnit.MILLISECONDS)
+}
+
+/**
+ * Something a screen reads from the vault every time it is drawn — the list of accounts, the
+ * entry it is about, whether anything changed since the last backup — which **keeps what it
+ * last read when the core breaks a read off** (`CoreBoundary.kt`).
+ *
+ * Without it a single broken read would redraw the code list as "No accounts yet" and send
+ * Entry detail back to the list, for an account that is still there. With it the screen stays
+ * as it was, and the next read — a second later at most — replaces what is shown with what is
+ * true. There is no sentence for that: there is nowhere to put one every second, and nothing
+ * the user asked for failed.
+ *
+ * **It also knows the difference between "nothing" and "not known".** Until a read has
+ * answered, what [read] returns is only the stand-in — and a stand-in such as an empty list
+ * must not be drawn as a fact: "No accounts yet" over a vault whose list could not be read
+ * tells someone with no other copy that the only copy is gone. [hasAnswered] says whether a
+ * read *in the session that is open now* has answered; a screen draws its empty state only
+ * then, and until then, if a read has broken off ([isStale]), says so instead
+ * (`NothingToList`).
+ *
+ * It keeps nothing from one session into the next. A locked vault reads as [whenLocked], and
+ * that is then what was read last; and a value read in a session that is no longer the open one
+ * is forgotten before the next read, also when no read happened to fall in between the lock and
+ * the unlock. One per screen, held in the composition (`remember`), so it goes with the screen.
+ */
+class DrawnRead<T>(private val whenLocked: T) {
+
+    private var last: T = whenLocked
+
+    /** The session [last] was read in ([VaultRepository.sessionIdentity]); `null` if no read has answered. */
+    private var answeredIn: Any? = null
+
+    /**
+     * Whether the last read was broken off, so that what it returned is from the read before
+     * (or [whenLocked], if there was none). A screen whose read is not repeated every second
+     * uses this to ask again at the next one.
+     */
+    var isStale: Boolean = false
+        private set
+
+    /**
+     * Whether a read has answered in the session that is open now — so that what [read] last
+     * returned is something the vault said, and not the stand-in for a vault that is locked or
+     * could not be read.
+     */
+    var hasAnswered: Boolean = false
+        private set
+
+    /**
+     * No read of this session has answered, and the last one was broken off: what this is for
+     * is not known, and a screen says so — the app's one sentence for a call the core broke
+     * off — where what it could not read would have been drawn. (Not the same as a read that
+     * broke off after one had answered: then the screen simply stays as it was.)
+     */
+    val couldNotBeRead: Boolean get() = !hasAnswered && isStale
+
+    fun read(repository: VaultRepository, call: (VaultHandleInterface) -> T): T {
+        val session = repository.sessionIdentity()
+        if (session !== answeredIn) forget()
+        var brokenOff = false
+        val answer = repository.read<Answer<T>?>(whenLocked = null, whenBrokenOff = { brokenOff = true; null }) {
+            Answer(call(it))
+        }
+        when {
+            answer != null -> {
+                last = answer.value
+                answeredIn = session
+                hasAnswered = true
+            }
+            // Broken off: what was read last stands, whatever that was.
+            brokenOff -> Unit
+            // Locked.
+            else -> forget()
+        }
+        isStale = brokenOff
+        return last
+    }
+
+    private fun forget() {
+        last = whenLocked
+        answeredIn = null
+        hasAnswered = false
+    }
+
+    /** A value the vault gave, as distinct from no answer — which a `null` of [T] could not tell apart. */
+    private class Answer<T>(val value: T)
+}
+
+/**
+ * What a screen draws where its list would be, when it has no rows to draw. Three different
+ * things can be behind an empty list, and only one of them is an empty vault.
+ */
+enum class NothingToList {
+    /** A read of this session answered, and the list is empty: the screen's empty state. */
+    THE_VAULT_IS_EMPTY,
+
+    /**
+     * No read of this session has answered yet and the last one was broken off: the list is not
+     * known. `Core.BROKE_OFF_MESSAGE` stands where the empty state would, and the screen's own
+     * tick goes on asking.
+     */
+    THE_LIST_COULD_NOT_BE_READ,
+
+    /**
+     * No read has answered and none was broken off: the vault is locked (the Lock screen is
+     * about to take this screen's place). Nothing is drawn — in particular not "no accounts".
+     */
+    NOTHING_IS_KNOWN,
+    ;
+
+    companion object {
+        fun of(read: DrawnRead<*>): NothingToList = when {
+            read.hasAnswered -> THE_VAULT_IS_EMPTY
+            read.couldNotBeRead -> THE_LIST_COULD_NOT_BE_READ
+            else -> NOTHING_IS_KNOWN
+        }
+    }
 }
 
 /**
@@ -132,7 +272,9 @@ class VaultSession internal constructor(
  *
  * ## Using the vault
  *
- * - [read] — a synchronous look, for the UI: the value, or a stand-in when the vault is locked.
+ * - [read] — a synchronous look, for the UI: the value, or a stand-in when the vault is locked
+ *   (or the core broke the read off); [DrawnRead] for a look that is repeated as the screen is
+ *   drawn; [codeToShow] for a row's code.
  * - [inSession] — anything that suspends: the work runs against the session that was open when
  *   it started, and its result is handed back only if that session is still the open one.
  *   Otherwise the result is discarded and the caller gets [FfiVaultException.Locked].
@@ -170,6 +312,14 @@ class VaultRepository(
     private val fileKey: String = vaultFile.absolutePath
 
     fun isOpen(): Boolean = session != null
+
+    /**
+     * Something that is the same for as long as the same session is open, different for every
+     * other session, and `null` while the vault is locked — for telling whether a value was
+     * read in the session that is open now ([DrawnRead]). It is not the session and opens
+     * nothing.
+     */
+    internal fun sessionIdentity(): Any? = session?.identity
 
     /**
      * Whether a session on this vault file is still finishing — a save of its own is still in
@@ -228,7 +378,9 @@ class VaultRepository(
     fun open(vaultKey: ByteArray) {
         lock()
         blockUntilPreviousSessionEnded()
-        session = VaultSession(openHandle(vaultFile.absolutePath, vaultKey), lockHandle)
+        // Under the one rule for every call into the core (`CoreBoundary.kt`): an open the
+        // core breaks off is a `CoreBrokeOffException` — "try again", never a verdict.
+        session = VaultSession(Core.opening { openHandle(vaultFile.absolutePath, vaultKey) }, lockHandle)
     }
 
     /** Blocks until no ended session's handle can still write the vault file. */
@@ -248,13 +400,37 @@ class VaultRepository(
 
     /**
      * A synchronous read for something that is being drawn: [call]'s value, or [whenLocked] if
-     * the vault is not open or locks under the call. Any other vault error propagates.
+     * the vault is not open or locks under the call.
+     *
+     * A read has nowhere to put a sentence — it happens while the screen is drawn, once a
+     * second on some screens — so a read the core broke off (`CoreBoundary.kt`) ends here too,
+     * as [whenBrokenOff]'s value. There is no default, on purpose: "as if locked" is the wrong
+     * answer more often than not (an empty list where there are accounts; questions about
+     * accounts nobody could name), so every caller says what its own is — for a screen that
+     * draws a list, what it read last ([DrawnRead]).
+     * Any other vault error propagates; the reads made this way have none.
      */
-    fun <T> read(whenLocked: T, call: (VaultHandleInterface) -> T): T =
+    fun <T> read(whenLocked: T, whenBrokenOff: () -> T, call: (VaultHandleInterface) -> T): T =
         try {
             call(requireHandle())
         } catch (e: FfiVaultException.Locked) {
             whenLocked
+        } catch (e: FfiVaultException) {
+            if (Core.brokeOff(e)) whenBrokenOff() else throw e
+        }
+
+    /**
+     * The code to show for an entry right now, or `null` when there is none to show — the
+     * state a row already has ("------", read out as "no code"). That is the answer to every
+     * vault error here, the vault having locked and the core having broken the call off
+     * included: this runs once a second for every row and has nowhere to put a message, and
+     * the next second asks again.
+     */
+    fun codeToShow(entryId: String): FfiCode? =
+        try {
+            requireHandle().currentCode(entryId)
+        } catch (e: FfiVaultException) {
+            null
         }
 
     /**
