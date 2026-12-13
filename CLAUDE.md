@@ -18,12 +18,14 @@ things were built: length limits on an entry's four text fields at every way in,
 owner's decisions of 2026-12-12 — **an import that asks which to keep** when an account in the
 file is already on the phone and the two differ (`FORMAT.md` §6 and two §10 entries; one new
 screen, design `s10`, on both platforms; the core, each shell and the fixes were each reviewed).
-**None of that has been on a phone yet**, and the fuzz gate must run on this code. The iPhone's
-round-1 checks are confirmed; the Samsung's are not all, the later changes have device checks of
-their own, and **Android 11, the minimum supported version, has never been run** (emulator
-testing is on Android 16 only, by the owner's decision). A long list of deferred items is still
-open, and so are a few decisions that are the owner's (marked "(decision)" there). Read the
-fix plan before starting any fix work, and tick items off there as they land. The repo has:
+**Both phones carry that code since 2026-12-13** (`39f0360`; the owner confirmed the iPhone
+works, the device checklists in the fix plan are not done), and the fuzz gate must run on this
+code. The iPhone's round-1 checks are confirmed; the Samsung's are not all, the later changes
+have device checks of their own, and **Android 11, the minimum supported version, has never
+been run** (emulator testing is on Android 16 only, by the owner's decision). A long list of
+deferred items is still open, and so are a few decisions that are the owner's (marked
+"(decision)" there). Read the fix plan before starting any fix work, and tick items off there
+as they land. The repo has:
 
 - `core/` — the Cargo workspace: the `otp`, `uri`, `vault`, `crypto`, `import` crates and the `ffi`
   crate (UniFFI, proc-macro "library mode", no `.udl`). Build: `cd core && cargo build`. Test:

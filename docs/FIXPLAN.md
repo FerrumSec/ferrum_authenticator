@@ -489,7 +489,7 @@ unchanged. The reviewer found every way in covered, nothing real refused, and:
             screen was queued and never appeared; both now end the import in the core on every
             way out, and neither lets the user leave while a file is being read. Mac-side iOS
             suite 664 tests (was 489 before the round), Android emulator suite 535 (was 449).
-            **Never run on a phone yet.** What the brief asked for, kept for the record: the list screen (one row for each of `conflicts` — titled by the
+            **Installed on both phones on 2026-12-13; its device checks are not done.** What the brief asked for, kept for the record: the list screen (one row for each of `conflicts` — titled by the
             account; under it **the rows `differs` names and no others**, each with the value
             from the phone and from the file, and `file_note` for the note; three choices and
             one control that sets them all), `resolve_import` / `cancel_import`, and what each
@@ -682,10 +682,46 @@ unchanged. The reviewer found every way in covered, nothing real refused, and:
       1,507 bytes, the new one 1,135). Re-export from each phone and delete the older files —
       on the Mac and the two copies in the Samsung's Downloads.
 
-### State on 2026-12-13 — the import that asks, built and reviewed, not yet on a phone
+### State on 2026-12-13 — the import that asks: built, reviewed, pushed, and installed on both phones
 
-**On the phones:** unchanged — both still carry core `d90152c` (above). Nothing of 2026-12-12/13
-is installed, and nothing after `c01cb8c` is pushed.
+**Pushed** at the owner's request: `origin/main` = `39f0360`.
+
+**On the phones** — installed on 2026-12-13 at the owner's request, both built from `39f0360`
+with a clean tree, each over the app already there, so the vault is kept:
+
+- **iPhone:** Release configuration, installed about 11:39 and started. **The owner confirmed it
+  works as expected.** That is not the device checklist below, which is still open. The
+  personal-team profile expires 2026-12-17.
+- **Samsung:** release APK (arm64 only, signed with the Android debug key), `adb install -r` at
+  12:50:31. First-install time unchanged (2026-12-11 09:44:32); the installed file's sha256 is
+  the built one's (`dea9e477…`); started once, process alive, no fatal exception in the log.
+  **Not yet confirmed by the owner** that the vault opens with its accounts. The core library
+  had not been loaded when the log was read (it loads at the first core call), so the first
+  unlock is the real check.
+
+What was checked before installing over the owner's vaults:
+
+- The core compiled into each app against that app's bindings, by disassembling the three
+  checksum functions that moved in this round (`has_changed_since` 25918, `import_ferrumvault`
+  55946, `resolve_import` 5159): both match. This was not a formality — the first iOS Release
+  build had linked a library from before the last bindings change (a malformed build loop in
+  the orchestrating session's script built nothing and said little) and would have refused to
+  start. **Check the libraries' dates, or the checksums, before every install.**
+- The upgrade, rehearsed on the emulator from the debug build of the code the Samsung carried
+  (`68d0aab`, whose code is `46d42ba`'s) to the debug build of `39f0360`: ordinary Lock screen,
+  no onboarding, the vault file byte-identical across the install, every account with its
+  name, note, star, order and HOTP counter; changes made after the upgrade survive a lock and a
+  force-stop; the old build's backup imported into the upgraded vault asks exactly the two
+  questions §6 calls for, backing out leaves the file byte-identical, the answers do what they
+  say, and a fresh backup imported straight back asks nothing. Not shown by a rehearsal: the
+  release packaging itself, the Samsung's key store and fingerprint, Android 13.
+
+Seen in that rehearsal and not looked into:
+
+- [ ] An import that adds, changes and restores nothing still rewrites the vault file.
+- [ ] Android: cancelling the system unlock prompt left "Unlock failed. Try again." on the Lock
+      screen. Not compared with the build before, so it may be old behaviour; a cancel is not a
+      failure and should not read as one.
 
 **In the tree:** the field limits (`a258989`, `3ca7946`, `c3a6028`) and the import that asks
 (core, bindings, both shells; see the items above). Suites on the final tree, run by the
@@ -705,7 +741,7 @@ each finding is fixed or recorded above. **The last small round of fixes on each
 Android abandonable file read and link holding; the iOS scanner's "Done", leaving by identity,
 and the sheet lock) was read by the orchestrating session but not by an independent reviewer.**
 
-- [ ] **(device)** iPhone, after the Simulator suite passes: the choices screen against `s10` in
+- [ ] **(device)** iPhone (the build is on it since 2026-12-13): the choices screen against `s10` in
       light and dark and at the largest text size; a backup imported after a rename, after a
       note was rewritten, after only adding a note or using a counter-based account (no
       question); each of the three answers; the same file again; lock while the questions are
@@ -713,7 +749,8 @@ and the sheet lock) was read by the orchestrating session but not by an independ
       Settings sheet refusing a swipe while a backup's spinner shows; "Done" on each of the six
       result screens; a few hundred cards; VoiceOver on a card; a 255-character name in the
       code list, the Entry detail title and a row.
-- [ ] **(device)** Samsung: the same list in Android's terms, plus TalkBack on a card; a link
+- [ ] **(device)** Samsung (the build is on it since 2026-12-13; first, that the vault opens
+      with its accounts): the same list in Android's terms, plus TalkBack on a card; a link
       tapped in another app while the questions are up (it waits) and while a file is being
       read (it opens, nothing is imported); a file picked from a cloud provider with no
       connection (Back must work); and the malformed-link crash fix (a link with a broken
