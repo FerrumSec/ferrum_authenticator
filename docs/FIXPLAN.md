@@ -1136,7 +1136,7 @@ iOS
       (`Export/PlainTextExportView.swift:111`, `Export/FerrumVaultDocument.swift` — whose comment
       says there is no temporary file). List `tmp/` on the phone during and after an export;
       whatever it shows, empty `tmp/` at launch and on lock.
-- [x] *(2026-12-26, `UnlockMethod`; not in TestFlight build 1)* The Lock screen says "Unlock with Face ID" and shows the Face ID glyph on every device
+- [x] *(2026-12-26, `UnlockMethod`; in TestFlight build 2)* The Lock screen says "Unlock with Face ID" and shows the Face ID glyph on every device
       (`Lock/LockScreenView.swift:74, 147`), including Touch ID and passcode-only ones. Settings
       already reads the biometry type correctly.
 - [x] *(done, `8beeab7`)* **(decided: treat as a first run; in progress)** After an iCloud restore to a new phone the onboarding flag comes along but
@@ -1155,7 +1155,7 @@ iOS
 - [x] *(`d4326b8`)* Error wording: cancelling Face ID on Delete, Show QR or Export says "Ferrum couldn't open
       your vault (Authentication canceled.)" (`Vault/VaultSession.swift:77-98, 116-121`); a save
       that fails says a file could not be *read* (`Vault/VaultFileErrorMessage.swift:63-70`).
-- [x] *(2026-12-26, with a test on the real code list; not in TestFlight build 1)* A malformed `otpauth://` link opened while the code list is showing produces its alert
+- [x] *(2026-12-26, with a test on the real code list; in TestFlight build 2)* A malformed `otpauth://` link opened while the code list is showing produces its alert
       only at the next unlock (`CodeList/CodeListView.swift:182-205`).
 - [ ] **(device)** Links and a timed auto-lock (review, 2026-12-26): with 1 or 5 minutes, leave with
       the code list open, wait past the delay, then tap a link in Safari. If iOS delivers it before
