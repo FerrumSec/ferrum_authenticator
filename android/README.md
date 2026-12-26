@@ -413,6 +413,20 @@ ANDROID_NDK_HOME=/path/to/ndk cargo ndk -t x86_64 -t arm64-v8a \
 Then build/test with Gradle as normal; the Gradle task will see the `.so` files already present
 and report `UP-TO-DATE`.
 
+## The Play release bundle
+
+```sh
+android/release-bundle.sh      # -> app/build/outputs/bundle/release/app-release.aab
+```
+
+The script signs with the **upload key**, `~/.ferrum-signing/ferrum-upload.jks` (alias `upload`),
+whose password is in the macOS Keychain as `ferrum-authenticator-upload-key`. Neither is in the
+repository. Google holds the key users' phones check (Play App Signing); a lost upload key can be
+reset through Play Console, by the account owner. Keep a copy of both somewhere other than this Mac.
+
+Every upload to Play needs a higher `versionCode`. The About screen shows the commit the bundle was
+built from, so the script refuses to build with uncommitted changes (`--allow-dirty` for a trial).
+
 ## UniFFI Kotlin bindings
 
 The UniFFI-generated bindings are already committed at

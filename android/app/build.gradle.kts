@@ -497,6 +497,16 @@ val gitShortHash = providers.exec {
 }.standardOutput.asText.map { it.trim() }.orElse("unknown").get()
     .ifBlank { "unknown" }
 
+// The Play upload key. It lives outside this (public) repository, and its password in the macOS
+// Keychain; android/release-bundle.sh passes both in through the environment. Without them a
+// release build is simply unsigned, so building from source needs no key. One without the other is
+// an error rather than a quietly unsigned bundle.
+val uploadKeystore: String? = System.getenv("FERRUM_UPLOAD_KEYSTORE")?.takeIf { it.isNotBlank() }
+val uploadPassword: String? = System.getenv("FERRUM_UPLOAD_PASSWORD")?.takeIf { it.isNotBlank() }
+require((uploadKeystore == null) == (uploadPassword == null)) {
+    "Set both FERRUM_UPLOAD_KEYSTORE and FERRUM_UPLOAD_PASSWORD, or neither."
+}
+
 android {
     namespace = "com.ferrumsec.authenticator"
     compileSdk = 36
@@ -509,7 +519,7 @@ android {
         minSdk = 30
         targetSdk = 36
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "1.0.0"
 
         // About screen (FR-ST-2): BuildConfig.VERSION_NAME/VERSION_CODE already exist for free
         // from the fields above; GIT_COMMIT_HASH is the one addition, so the screen never
@@ -520,11 +530,23 @@ android {
 
     }
 
+    signingConfigs {
+        if (uploadKeystore != null) {
+            create("upload") {
+                storeFile = file(uploadKeystore)
+                storePassword = uploadPassword
+                keyAlias = "upload"
+                keyPassword = uploadPassword
+            }
+        }
+    }
+
     buildTypes {
         // Which ABIs are packaged is decided per build type, not in defaultConfig: the two
         // lists are added together, so anything named there would ship in release as well.
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("upload")
             // What ships is 64-bit ARM only (owner's decision, 2026-12-11). x86_64 is what
             // emulators run; leaving it out also leaves out an x86_64 Chromebook. A 32-bit-only
             // ARM phone was never served: no armeabi-v7a core has ever been built.

@@ -11,6 +11,12 @@ captures/
 *.ap_
 *.aab
 
+# Signing keys never belong in this repository (see release-bundle.sh).
+*.jks
+*.keystore
+*.p12
+keystore.properties
+
 # The cargo-ndk cross-compile Gradle task (app/build.gradle.kts) regenerates these from
 # core/ffi on every build; see android/README.md for the manual fallback command. Keep the
 # directory structure tracked (see src/main/jniLibs/.gitkeep) but not the generated binaries.

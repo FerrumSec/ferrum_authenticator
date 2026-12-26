@@ -21,7 +21,7 @@ re-check before submitting, both consoles tighten these without much notice.
 | App name | Ferrum Authenticator |
 | Developer / publisher | **Tele Spark Ltd** (FerrumSec is a division of it). Apple Developer team `8FVJS5JRHD`, confirmed by the owner on 2026-12-26. **[NEEDS INPUT]**: the Google Play Console account is likely Tele Spark Ltd too, not confirmed |
 | Bundle ID / Package name | `com.ferrumsec.authenticator` (same on both platforms) |
-| Version | 1.0 (marketing version); Android `versionName` currently `0.1.0` in `build.gradle.kts` — bump to `1.0.0` for the store release build |
+| Version | 1.0 (marketing version); Android `versionName` `1.0.0`, `versionCode` 1 |
 | Category | Primary: Utilities. Secondary (if offered): Productivity |
 | Price | Free — no ads, no in-app purchases, no account (D6) |
 | License | MIT, full source at `https://github.com/FerrumSec/ferrum_authenticator` (D5) |
@@ -153,7 +153,7 @@ Offline, open-source two-factor codes. No account, no cloud, no tracking.
 | Government app / COVID-19 app declarations | No (not applicable) |
 | Store listing — Data safety "why collected" exceptions | None needed; nothing is collected |
 | Pricing & distribution | Free; select all countries unless there's a reason to restrict (none identified in the PRD) |
-| App signing | Use Play App Signing (Google-recommended default) |
+| App signing | Use Play App Signing (Google-recommended default). Upload with the upload key: `android/release-bundle.sh`, see `android/README.md` |
 | Release track | Start on a closed testing track per the PRD's "two sprints before v1.0" beta plan, then promote to production |
 | Feature graphic (1024×500 JPG/PNG, required) | Not yet created — see "Screenshots and graphics" |
 | App icon (512×512 PNG, 32-bit with alpha) | Same source as the App Store icon, exported from Quar at this size |
@@ -278,8 +278,8 @@ Everything in this list blocks a real submission; nothing else in this file does
 - [ ] App icon exported at both platforms' required sizes from the Quar Animator source (not
       hand-drawn) — confirm an icon already exists in `assets/` at the right resolution, or export
       one
-- [ ] Bump Android `versionName` from `0.1.0` to a real `1.0.0` release version before the first
-      store build
+- [x] Android `versionName` is `1.0.0`, and release bundles are signed with an upload key
+      (2026-12-26)
 - [x] Export-compliance answer (App Store): exempt encryption only, confirmed by the owner on
       2026-12-26 — this file is not a legal opinion on that question
 - [ ] Decide D1's name check against existing trademarks/store listings — the PRD's own launch
