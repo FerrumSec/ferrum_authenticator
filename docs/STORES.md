@@ -19,16 +19,16 @@ re-check before submitting, both consoles tighten these without much notice.
 | Field | Value |
 | --- | --- |
 | App name | Ferrum Authenticator |
-| Developer / publisher | **[NEEDS INPUT]** — the Apple Developer / Google Play Console account name to publish under (repo org is `FerrumSec` on GitHub; confirm if that's also the store-facing developer name) |
+| Developer / publisher | **Tele Spark Ltd** (FerrumSec is a division of it). Apple Developer team `8FVJS5JRHD`, confirmed by the owner on 2026-12-26. **[NEEDS INPUT]**: the Google Play Console account is likely Tele Spark Ltd too, not confirmed |
 | Bundle ID / Package name | `com.ferrumsec.authenticator` (same on both platforms) |
 | Version | 1.0 (marketing version); Android `versionName` currently `0.1.0` in `build.gradle.kts` — bump to `1.0.0` for the store release build |
 | Category | Primary: Utilities. Secondary (if offered): Productivity |
 | Price | Free — no ads, no in-app purchases, no account (D6) |
 | License | MIT, full source at `https://github.com/FerrumSec/ferrum_authenticator` (D5) |
-| Support URL | **[NEEDS INPUT]** — PRD calls for "in-app help, a public issue tracker and one support address"; the issue tracker is the GitHub repo's Issues tab, but a support *page* (not just a repo) is still needed |
-| Support email | **[NEEDS INPUT]** |
-| Privacy policy URL | **[NEEDS INPUT]** — must be live before either store submission; see "Privacy policy" draft below for the page's required content |
-| Marketing / website URL | **[NEEDS INPUT]** (optional on both stores) |
+| Support URL | `https://authenticator.ferrumsec.com/` (owner, 2026-12-26) |
+| Support email | `enquiries@telespark.co.uk` (owner, 2026-12-26) |
+| Privacy policy URL | `https://authenticator.ferrumsec.com/privacy/` (live, checked 2026-12-26). It gives the support address |
+| Marketing / website URL | `https://authenticator.ferrumsec.com/` (live) |
 
 ---
 
@@ -117,16 +117,16 @@ Offline, open-source two-factor codes. No account, no cloud, no tracking.
 | Promotional text (170 char, editable without a new build) | Reuse the short tagline + one line, e.g. "Your codes never leave your phone. Free, open source, and offline by design — no account, no ads, no tracking." |
 | Description | See "Full description" above |
 | Keywords | See above — 96/100 chars, fits |
-| Support URL | **[NEEDS INPUT]** |
-| Marketing URL | **[NEEDS INPUT]** (optional) |
+| Support URL | `https://authenticator.ferrumsec.com/` (owner, 2026-12-26) |
+| Marketing URL | `https://authenticator.ferrumsec.com/` |
 | Primary category | Utilities |
 | Secondary category | Productivity (optional) |
 | Age rating | Answer Apple's questionnaire as "None" for every content category (violence, mature themes, gambling, etc.) — v1 has no such content. Expected result: 4+. |
-| Copyright | `© 2026 Ferrum Authenticator contributors` (matches `LICENSE`'s copyright line) — confirm the legal entity name if publishing under a company rather than the open-source contributor group |
+| Copyright | `2026 Tele Spark Ltd` — proposed, now that a company publishes the app; confirm. `LICENSE` says "Ferrum Authenticator contributors", which covers the source code |
 | App Privacy (privacy "nutrition label") | **Data Not Collected** — per the PRD's privacy/compliance table, nothing is collected or transmitted. Walk through Apple's privacy questionnaire answering "No" to every data-collection category (contact info, identifiers, usage data, diagnostics, etc.) — the app genuinely has no way to collect any of it (D8, no `INTERNET` capability, no analytics SDK) |
 | Encryption / export compliance | The app uses standard encryption (Argon2id, XChaCha20-Poly1305) only to protect the user's own local data and export files — this is the kind of use that typically qualifies for the standard "exempt" self-classification under License Exception ENC / mass-market encryption rules (no custom crypto, publicly available algorithms, no access to key material by anyone but the user). **[NEEDS INPUT]**: confirm this classification holds (and file the annual self-classification report if required) before the first submission — this isn't legal advice, just where to look |
 | Bundle ID | `com.ferrumsec.authenticator` (already set in the Xcode project) |
-| SKU | **[NEEDS INPUT]** — any unique internal string, e.g. `ferrum-authenticator-ios` |
+| SKU | `com.ferrumsec.authenticator`, the same as the bundle ID (owner, 2026-12-26; internal only, cannot be changed after the app record is created) |
 | Build | Upload via Xcode/`xcodebuild` once a release-signed archive exists — not yet built this session |
 | Screenshots | See "Screenshots and graphics" below |
 | App icon (1024×1024, no alpha, no rounded corners — App Store applies the mask) | Export from the Quar Animator "Ferrum Suite" design file per `assets/README.md` / `quar-design-source` skill, not hand-drawn |
@@ -143,8 +143,8 @@ Offline, open-source two-factor codes. No account, no cloud, no tracking.
 | Full description (4000 char max) | See "Full description" above |
 | App category | Tools (Play's closest equivalent to Utilities) |
 | Tags | 2FA / Authenticator-adjacent tags as offered by Play Console's own tag picker at submission time |
-| Contact details (email required; website/phone optional) | **[NEEDS INPUT]** |
-| Privacy policy URL | **[NEEDS INPUT]** — required before publishing, same page as the App Store one |
+| Contact details (email required; website/phone optional) | Email `enquiries@telespark.co.uk`; website `https://authenticator.ferrumsec.com/` |
+| Privacy policy URL | `https://authenticator.ferrumsec.com/privacy/` — same page as the App Store one |
 | Package name | `com.ferrumsec.authenticator` (already set in `build.gradle.kts`) |
 | Content rating questionnaire | Answer every category "No"/"None" — no violence, no user-generated content, no gambling, no location sharing. Expected result: Everyone / PEGI 3 |
 | Target audience | Not designed for children; set minimum age appropriately (PRD has no age-specific content, but this app manages security credentials — an adult-oriented utility is the honest answer, not a children's-app declaration) |
@@ -229,23 +229,23 @@ Please export and back up your vault regularly.
 This app is open source. You can review exactly what it does at:
 https://github.com/FerrumSec/ferrum_authenticator
 
-Questions about this policy: [NEEDS INPUT — support email]
+Questions about this policy: enquiries@telespark.co.uk
 ```
 
-**[NEEDS INPUT]**: where this page is hosted (a GitHub Pages page off this repo is the simplest
-option and keeps it versioned alongside the code, but any stable URL works) and the support email
-to put in it.
+The page is live at `https://authenticator.ferrumsec.com/privacy/` (website repo
+`ferrumauth-web`, `privacy/index.html`). It gives the support address
+`enquiries@telespark.co.uk` since 2026-12-26.
 
 ---
 
 ## Support page
 
-The PRD calls for "in-app help, a public issue tracker and one support address." The issue tracker
-is already public (`https://github.com/FerrumSec/ferrum_authenticator/issues`); still needed:
+The PRD calls for "in-app help, a public issue tracker and one support address." The support address is
+`enquiries@telespark.co.uk`. The issue tracker is
+`https://github.com/FerrumSec/ferrum_authenticator/issues`. The support page is the website's home
+page, `https://authenticator.ferrumsec.com/` (owner, 2026-12-26). What it has to say:
 
-- **[NEEDS INPUT]** a support email or contact form
-- A short support page (can be a section of the same privacy-policy page, or a separate one) that
-  states plainly, per the PRD's "support boundary": *"Ferrum holds no data, so it cannot recover
+- It states plainly, per the PRD's "support boundary": *"Ferrum holds no data, so it cannot recover
   lost codes or reset a forgotten export passphrase."* This sentence should appear on the support
   page, the privacy policy, and ideally the in-app About/Export screens too — it protects both the
   user's expectations and the support burden.
@@ -263,11 +263,17 @@ is already public (`https://github.com/FerrumSec/ferrum_authenticator/issues`); 
 
 Everything in this list blocks a real submission; nothing else in this file does:
 
-- [ ] **[NEEDS INPUT]** Apple Developer Program account / Google Play Console developer account to
-      publish under, and confirmation of the public-facing developer name on each store
-- [ ] **[NEEDS INPUT]** Support email address
-- [ ] **[NEEDS INPUT]** Privacy policy hosted at a live URL
-- [ ] **[NEEDS INPUT]** Support page hosted at a live URL (or merged into the privacy policy page)
+- [x] Apple Developer Program account: Tele Spark Ltd, team `8FVJS5JRHD` (owner, 2026-12-26)
+- [ ] **[NEEDS INPUT]** Google Play Console account: confirm it is Tele Spark Ltd's and that the owner
+      can create apps in it
+- [x] App Store Connect app record created (owner, 2026-12-26)
+- [x] Support email address: `enquiries@telespark.co.uk` (owner, 2026-12-26)
+- [x] Privacy policy hosted at a live URL: `https://authenticator.ferrumsec.com/privacy/`
+- [x] Support address on that page and on the terms page (deployed 2026-12-26)
+- [x] Support page: `https://authenticator.ferrumsec.com/` (owner, 2026-12-26)
+- [x] Support section on the website's home page, which is the support URL: email, issue tracker and
+      the "cannot recover lost codes" sentence (deployed 2026-12-26)
+- [x] GitHub repository made public (owner, 2026-12-26)
 - [ ] Real screenshots from a finished build, both platforms (see sizes above)
 - [ ] App icon exported at both platforms' required sizes from the Quar Animator source (not
       hand-drawn) — confirm an icon already exists in `assets/` at the right resolution, or export
