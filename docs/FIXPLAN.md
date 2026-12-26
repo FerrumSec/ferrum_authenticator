@@ -158,7 +158,8 @@ Decided, to be implemented:
 - **Android release ships 64-bit ARM only**; x86_64 stays for debug builds.
 - **Every export asks for authentication again**, on both platforms.
 - **Export compliance is declared in the app**: `ITSAppUsesNonExemptEncryption` = NO (the
-  owner's declaration).
+  owner's declaration). *Withdrawn by the owner on 2026-12-26: the key is removed, App Store
+  Connect asks for each build, and France is left out at launch (`docs/STORES.md`).*
 - A held `otpauth://` link **stays held** across a lock.
 - The design's demo accounts are **renamed** (done: Demo Cloud, Demo Shop, Demo Mail, Demo Bank;
   Quar version 56; the store images are regenerated).
@@ -1317,8 +1318,8 @@ iOS
       **(device)**: five tests assert it only on a real iPhone and have not run there yet)* The vault directory gets only the default file-protection class
       (`Vault/VaultPaths.swift:56-58`); `.complete` costs nothing here.
 - [ ] Submission paperwork: dangling `NextCodePreview` build-file references remain in
-      `project.pbxproj`. (`ITSAppUsesNonExemptEncryption` = NO is now in `Info.plist`, `8beeab7`
-      — the owner's declaration.)
+      `project.pbxproj`. (The export-compliance key was removed again on
+      2026-12-26, by the owner's decision.)
 
 Android
 - [x] *(Android `b930551`, iOS `8beeab7`; seen live on both emulators, not on a phone — it cannot

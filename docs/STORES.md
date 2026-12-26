@@ -124,7 +124,8 @@ Offline, open-source two-factor codes. No account, no cloud, no tracking.
 | Age rating | Answer Apple's questionnaire as "None" for every content category (violence, mature themes, gambling, etc.) — v1 has no such content. Expected result: 4+. |
 | Copyright | `2026 Tele Spark Ltd` — proposed, now that a company publishes the app; confirm. `LICENSE` says "Ferrum Authenticator contributors", which covers the source code |
 | App Privacy (privacy "nutrition label") | **Data Not Collected** — per the PRD's privacy/compliance table, nothing is collected or transmitted. Walk through Apple's privacy questionnaire answering "No" to every data-collection category (contact info, identifiers, usage data, diagnostics, etc.) — the app genuinely has no way to collect any of it (D8, no `INTERNET` capability, no analytics SDK) |
-| Encryption / export compliance | The app uses standard encryption (Argon2id, XChaCha20-Poly1305) only to protect the user's own local data and export files — this is the kind of use that typically qualifies for the standard "exempt" self-classification under License Exception ENC / mass-market encryption rules (no custom crypto, publicly available algorithms, no access to key material by anyone but the user). The owner confirmed the exempt answer on 2026-12-26; the app declares it (`ITSAppUsesNonExemptEncryption` = false). Still to check: whether an annual self-classification report is required — this isn't legal advice, just where to look |
+| Encryption / export compliance | The app brings its own implementation of standard algorithms (Argon2id, XChaCha20-Poly1305) and uses it only to protect the user's own vault and export files. Answer in App Store Connect: **standard encryption algorithms instead of, or in addition to, Apple's**; distribution in France: **No**. Apple's reference table then asks for no document; for France it asks for the French encryption declaration (ANSSI). The app no longer declares itself exempt (owner, 2026-12-26: `ITSAppUsesNonExemptEncryption` removed; TestFlight builds 1 and 2 still carry it, so **neither is to be submitted for release**). Still to check with an export adviser: whether the app is exempt after all, and whether a yearly US self-classification report is required. This isn't legal advice |
+| Availability | All countries except **France** at launch (owner, 2026-12-26); add France once the declaration is approved |
 | Bundle ID | `com.ferrumsec.authenticator` (already set in the Xcode project) |
 | SKU | `com.ferrumsec.authenticator`, the same as the bundle ID (owner, 2026-12-26; internal only, cannot be changed after the app record is created) |
 | Build | Upload via Xcode/`xcodebuild` once a release-signed archive exists — not yet built this session |
@@ -280,8 +281,9 @@ Everything in this list blocks a real submission; nothing else in this file does
       one
 - [x] Android `versionName` is `1.0.0`, and release bundles are signed with an upload key
       (2026-12-26)
-- [x] Export-compliance answer (App Store): exempt encryption only, confirmed by the owner on
-      2026-12-26 — this file is not a legal opinion on that question
+- [ ] Export compliance (App Store): the "exempt" answer was withdrawn by the owner on 2026-12-26.
+      Untick France in Pricing and Availability, answer the encryption questions as in the table
+      above, and submit build 3 or later — this file is not a legal opinion on that question
 - [ ] Decide D1's name check against existing trademarks/store listings — the PRD's own launch
       checklist flags this as still open as of this writing; a store submission under a
       conflicting name can be rejected or (worse) accepted and then taken down later

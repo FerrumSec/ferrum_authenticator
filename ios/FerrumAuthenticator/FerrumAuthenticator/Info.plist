@@ -51,15 +51,12 @@
 		<string>UIInterfaceOrientationPortrait</string>
 	</array>
 	<!--
-	Export compliance (owner's decision, 2026-12-11): the app is declared
-	exempt, so App Store Connect does not ask for export-compliance
-	documentation with each build. This is the owner's declaration about
-	the app's encryption, not a statement that it has none — the Rust core
-	seals the vault with XChaCha20-Poly1305 and derives export keys with
-	Argon2id. Revisit it if what the app encrypts, or for whom, changes.
+	Export compliance (owner's decision, 2026-12-26, replacing 2026-12-11's):
+	ITSAppUsesNonExemptEncryption is left out on purpose, so App Store
+	Connect asks about encryption for each build. The Rust core brings its
+	own standard algorithms (XChaCha20-Poly1305, Argon2id), which "exempt"
+	did not clearly cover. The answers are in docs/STORES.md.
 	-->
-	<key>ITSAppUsesNonExemptEncryption</key>
-	<false/>
 	<key>NSCameraUsageDescription</key>
 	<string>Ferrum needs the camera to scan QR codes when adding an account. Frames are processed on this device and never saved or sent anywhere.</string>
 	<!--
