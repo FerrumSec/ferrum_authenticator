@@ -53,6 +53,7 @@
 		52456BF98D96A03A988C6F5E /* ImportChoicesPathTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BF60A180252593D8B4D9704 /* ImportChoicesPathTests.swift */; };
 		524D8D360E94DC652757A9A6 /* ScreenLockNoticeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9799A41075E97E52D6B3860 /* ScreenLockNoticeTests.swift */; };
 		E7FF04652AB929FDF17B7747 /* UnlockMethodTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF9474FE8BA274239F6EC95C /* UnlockMethodTests.swift */; };
+		7E3A10C2D4B85F6091AE27C4 /* TemporaryFilesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E3A10C2D4B85F6091AE27C3 /* TemporaryFilesTests.swift */; };
 		55A99AA02492E57D6512C06D /* PastedListEditorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 245A80B9AD700DB06E09CE5D /* PastedListEditorTests.swift */; };
 		56457AF311804CDBB6651A40 /* VaultSessionReauthTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B5161E7C8D0471DB36661C4 /* VaultSessionReauthTests.swift */; };
 		57DAAF2D34E0DC9FB58FDF20 /* VaultKeyStoreKeyMaterialTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95A45E3913140945B06848BB /* VaultKeyStoreKeyMaterialTests.swift */; };
@@ -80,6 +81,7 @@
 		70004075C3BC018F5F54AACB /* Export/ExportBlockersBox.swift in Sources */ = {isa = PBXBuildFile; fileRef = B49C54ADF9C935077500F30F /* Export/ExportBlockersBox.swift */; };
 		73B2EC22C5F04B7D9F4F5F6B /* Lock/LockScreenView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F513E4E77643403698D241B2 /* Lock/LockScreenView.swift */; };
 		E4978C4FD73953C194CD4F70 /* Lock/UnlockMethod.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F50BF3DC22BC5BB9FBD7C3A /* Lock/UnlockMethod.swift */; };
+		7E3A10C2D4B85F6091AE27C2 /* Export/TemporaryFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E3A10C2D4B85F6091AE27C1 /* Export/TemporaryFiles.swift */; };
 		73CE22BCC6806FAB8D21C906 /* Import/PastedListEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4458C32082CFD4EB36F0DD5 /* Import/PastedListEditor.swift */; };
 		74415012E9D03E4396DC848E /* NoPasscodeKeychainProbeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF609E4BE5940653612CCFDB /* NoPasscodeKeychainProbeTests.swift */; };
 		764E27CF68E76652CAF522AA /* CameraPermissionPromptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F46CDE1EA5AA3510E6044D3C /* CameraPermissionPromptTests.swift */; };
@@ -312,6 +314,7 @@
 		C60B28A22B7614459FC620F5 /* ImportSameEntryCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportSameEntryCoreTests.swift; sourceTree = "<group>"; };
 		C9799A41075E97E52D6B3860 /* ScreenLockNoticeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenLockNoticeTests.swift; sourceTree = "<group>"; };
 		BF9474FE8BA274239F6EC95C /* UnlockMethodTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnlockMethodTests.swift; sourceTree = "<group>"; };
+		7E3A10C2D4B85F6091AE27C3 /* TemporaryFilesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemporaryFilesTests.swift; sourceTree = "<group>"; };
 		CA4ED1476A3247348F11D48C /* Lock/PrivacyOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Lock/PrivacyOverlayView.swift; sourceTree = "<group>"; };
 		CD4B475F8DE2482EB4AC3928 /* EntrySearchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntrySearchTests.swift; sourceTree = "<group>"; };
 		CE333FA7087B55E000D80410 /* Theme/FerrumTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme/FerrumTheme.swift; sourceTree = "<group>"; };
@@ -342,6 +345,7 @@
 		F492373260B546998C27413E /* ferrum_ffiFFI.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = ferrum_ffiFFI.h; path = ../Generated/ferrum_ffiFFI.h; sourceTree = "<group>"; };
 		F513E4E77643403698D241B2 /* Lock/LockScreenView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Lock/LockScreenView.swift; sourceTree = "<group>"; };
 		9F50BF3DC22BC5BB9FBD7C3A /* Lock/UnlockMethod.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Lock/UnlockMethod.swift; sourceTree = "<group>"; };
+		7E3A10C2D4B85F6091AE27C1 /* Export/TemporaryFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Export/TemporaryFiles.swift; sourceTree = "<group>"; };
 		F7302EDBA5F1103EA65A2D52 /* VaultSessionCoreLockTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultSessionCoreLockTests.swift; sourceTree = "<group>"; };
 		F90A3418134B454AC932A152 /* Import/ImportChoicesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Import/ImportChoicesView.swift; sourceTree = "<group>"; };
 		FAFBA814D3C136F58EAA3D97 /* Lock/PrivacyCoverWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Lock/PrivacyCoverWindow.swift; sourceTree = "<group>"; };
@@ -459,6 +463,7 @@
 				9526DAB088D6F79C8E2CD63C /* OverLimitVaultFixture.swift */,
 				C9799A41075E97E52D6B3860 /* ScreenLockNoticeTests.swift */,
 				BF9474FE8BA274239F6EC95C /* UnlockMethodTests.swift */,
+				7E3A10C2D4B85F6091AE27C3 /* TemporaryFilesTests.swift */,
 				DDB8B6297D746F23A0758378 /* BackupHistoryTests.swift */,
 				CEA9C34BBB31E3C54D63216C /* ImportDeskTests.swift */,
 				245A80B9AD700DB06E09CE5D /* PastedListEditorTests.swift */,
@@ -508,6 +513,7 @@
 				CA4ED1476A3247348F11D48C /* Lock/PrivacyOverlayView.swift */,
 				F513E4E77643403698D241B2 /* Lock/LockScreenView.swift */,
 				9F50BF3DC22BC5BB9FBD7C3A /* Lock/UnlockMethod.swift */,
+				7E3A10C2D4B85F6091AE27C1 /* Export/TemporaryFiles.swift */,
 				448A2DF8807345F292164E77 /* Settings/AppSettings.swift */,
 				1C83821AEBDA4A6B91AA8957 /* Settings/SettingsView.swift */,
 				DD0D58B2C00541D4A810F3B5 /* BackupFlowRoute.swift */,
@@ -714,6 +720,7 @@
 				251099233295470B965A3968 /* Lock/PrivacyOverlayView.swift in Sources */,
 				73B2EC22C5F04B7D9F4F5F6B /* Lock/LockScreenView.swift in Sources */,
 				E4978C4FD73953C194CD4F70 /* Lock/UnlockMethod.swift in Sources */,
+				7E3A10C2D4B85F6091AE27C2 /* Export/TemporaryFiles.swift in Sources */,
 				B7FEB96A621545F0B8726845 /* CodeList/CodeVisibility.swift in Sources */,
 				49DCDBDA0B2A499EA4927777 /* BackupFlowRoute.swift in Sources */,
 				BEA367065C3D4CFF824E1C7B /* Vault/VaultFileErrorMessage.swift in Sources */,
@@ -837,6 +844,7 @@
 				2B7D83DC37B7168D58EF6313 /* OverLimitVaultFixture.swift in Sources */,
 				524D8D360E94DC652757A9A6 /* ScreenLockNoticeTests.swift in Sources */,
 				E7FF04652AB929FDF17B7747 /* UnlockMethodTests.swift in Sources */,
+				7E3A10C2D4B85F6091AE27C4 /* TemporaryFilesTests.swift in Sources */,
 				94549DA65B4ABBA7D1331861 /* BackupHistoryTests.swift in Sources */,
 				1A5F23E9C1732EFECE617DCF /* ImportDeskTests.swift in Sources */,
 				55A99AA02492E57D6512C06D /* PastedListEditorTests.swift in Sources */,

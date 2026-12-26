@@ -134,10 +134,12 @@ struct ExportView: View {
             .fileExporter(
                 isPresented: $showFileExporter,
                 document: FerrumVaultDocument(data: exportedData ?? Data()),
-                contentType: .data,
+                contentTypes: [.data],
                 defaultFilename: "ferrum-backup.ferrumvault",
-                onCompletion: handleSaveCompletion
+                onCompletion: handleSaveCompletion,
+                onCancellation: saveSheetEnded
             )
+            .reportingSaveSheet(isUp: showFileExporter, to: session.temporaryFiles)
             .sheet(isPresented: $showPlainTextExport) {
                 PlainTextExportView()
                     .environmentObject(session)
@@ -456,7 +458,13 @@ struct ExportView: View {
             }
             exportErrorMessage = ExportFailureMessage.notSaved
         }
+        saveSheetEnded()
+    }
+
+    /// Saved, failed or cancelled.
+    private func saveSheetEnded() {
         exportedData = nil
+        session.temporaryFiles.saveSheetFinished()
     }
 }
 

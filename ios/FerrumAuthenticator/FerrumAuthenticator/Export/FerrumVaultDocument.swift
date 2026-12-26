@@ -4,9 +4,9 @@
 //
 //  Sprint S5, FR-EX-1: the `FileDocument` wrapper `ExportView.fileExporter`
 //  hands to SwiftUI's own file-saving UI. `.fileExporter` writes directly
-//  to wherever the user picks when they tap Save — there is no
-//  intermediate temp file this shell creates and has to remember to
-//  delete, and nothing is written anywhere *except* that explicit, user-
+//  to wherever the user picks when they tap Save — this shell creates no
+//  intermediate temp file (the system may; `TemporaryFiles` removes it),
+//  and nothing is written anywhere *except* that explicit, user-
 //  driven save (invariant I2: export is one of the only two legitimate
 //  exits for a seed, and this is that exit, not a side channel). The bytes
 //  themselves are already the encrypted `.ferrumvault` payload

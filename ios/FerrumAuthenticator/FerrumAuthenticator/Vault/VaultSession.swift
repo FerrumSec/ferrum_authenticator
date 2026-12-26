@@ -479,6 +479,9 @@ final class VaultSession: ObservableObject {
     /// Everything outside this object that holds a seed, a passphrase or
     /// key bytes while the vault is open. Wiped in `lock()`.
     private let secrets: SecretHolderRegistry
+    /// What the system may have written out for a save sheet. Emptied in
+    /// `lock()`; the export screens tell it when a save is going on.
+    let temporaryFiles: TemporaryFiles
     private var handle: (any VaultHandleProtocol)?
     /// The opening in progress; `nil` while the vault is locked. A screen
     /// reads this *before* it starts something that suspends, and hands it
@@ -523,13 +526,15 @@ final class VaultSession: ObservableObject {
         reauthProvider: ReauthenticationProvider = SystemReauthenticationProvider(),
         systemPrompts: SelfInitiatedPromptTracker = SelfInitiatedPromptTracker(),
         storage: VaultStorage = .system(),
-        secrets: SecretHolderRegistry = .shared
+        secrets: SecretHolderRegistry = .shared,
+        temporaryFiles: TemporaryFiles = TemporaryFiles(directory: nil)
     ) {
         self.keyStore = keyStore
         self.reauthProvider = reauthProvider
         self.systemPrompts = systemPrompts
         self.storage = storage
         self.secrets = secrets
+        self.temporaryFiles = temporaryFiles
     }
 
     // MARK: What is on this device
@@ -944,6 +949,9 @@ final class VaultSession: ObservableObject {
         entries = []
         forgetWhatWasReadInThisOpening()
         isUnlocked = false
+
+        // Last: files, and nothing above waits for the file system.
+        temporaryFiles.vaultLocked()
     }
 
     /// What the session remembers of what the core said in one opening —

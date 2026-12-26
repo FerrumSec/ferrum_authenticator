@@ -1131,7 +1131,9 @@ iOS
       236`). Its Face ID prompt is not one the app counts as its own, so under "Immediately"
       filling the passphrase may lock the vault mid-import. Check on the phone; if so drop the
       content types or defer the lock while such a field has focus.
-- [ ] **(device)** `.fileExporter` has to write the document somewhere before the picker can
+- [ ] **(device)** *(2026-12-26, `TemporaryFiles`, for build 3: `tmp/` is emptied at launch, when a
+      save sheet is done and on lock, five seconds later if a save may be running. What the system
+      writes there has still not been looked at on a phone.)* `.fileExporter` has to write the document somewhere before the picker can
       offer it. For the plain-text export that would be every seed in clear text in the app's
       `tmp/`, left behind if the sheet is cancelled or the app is killed
       (`Export/PlainTextExportView.swift:111`, `Export/FerrumVaultDocument.swift` — whose comment

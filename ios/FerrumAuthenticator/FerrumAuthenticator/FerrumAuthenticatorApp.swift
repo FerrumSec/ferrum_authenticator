@@ -45,7 +45,10 @@ struct FerrumAuthenticatorApp: App {
     @StateObject private var deepLinkCoordinator = DeepLinkCoordinator()
 
     init() {
-        let session = VaultSession()
+        let session = VaultSession(temporaryFiles: .system())
+        // What an export's save sheet may have left behind when the app
+        // was last closed (`TemporaryFiles`).
+        session.temporaryFiles.empty()
         // Before the first screen is chosen: what is actually on this
         // device? A phone with no vault file and no key material is a
         // first run even if a restore brought the "onboarding done" flag

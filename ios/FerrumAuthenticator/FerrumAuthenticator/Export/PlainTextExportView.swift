@@ -35,7 +35,8 @@
 //  plainly: the `otpauth://` list arrives from the core as a Swift
 //  `String`, which can only be dropped; and once the save sheet has the
 //  document, the system writes it out through buffers — and, as far as is
-//  known, a staging file — of its own.
+//  known, a staging file — of its own (`TemporaryFiles` empties the folder
+//  it would be in).
 //
 
 import SwiftUI
@@ -110,10 +111,14 @@ struct PlainTextExportView: View {
         .fileExporter(
             isPresented: $showFileExporter,
             document: PlainTextExportDocument(data: exported.data ?? Data()),
-            contentType: .data,
+            contentTypes: [.data],
             defaultFilename: exportedFilename,
-            onCompletion: handleSaveCompletion
+            onCompletion: handleSaveCompletion,
+            // Cancel has a handler of its own: `onCompletion` is not
+            // promised to be called for it.
+            onCancellation: saveSheetEnded
         )
+        .reportingSaveSheet(isUp: showFileExporter, to: session.temporaryFiles)
     }
 
     private var formContent: some View {
@@ -263,8 +268,14 @@ struct PlainTextExportView: View {
             }
             errorMessage = ExportFailureMessage.notSaved
         }
-        // Saved or cancelled, the save sheet is finished with the bytes.
+        saveSheetEnded()
+    }
+
+    /// Saved, failed or cancelled: the save sheet is finished with the
+    /// bytes.
+    private func saveSheetEnded() {
         exported.wipe()
+        session.temporaryFiles.saveSheetFinished()
     }
 }
 
