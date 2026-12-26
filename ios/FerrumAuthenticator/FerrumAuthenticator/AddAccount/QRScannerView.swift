@@ -41,9 +41,12 @@ struct QRScannerView: UIViewControllerRepresentable {
     final class ScannerViewController: UIViewController, @preconcurrency AVCaptureMetadataOutputObjectsDelegate {
         var onCode: ((String) -> Void)?
 
-        private let session = AVCaptureSession()
+        // Both are touched on `sessionQueue` only (the preview layer, made
+        // on the main thread, is merely handed the session): the queue is
+        // what keeps them safe, and the compiler cannot see that.
+        private nonisolated(unsafe) let session = AVCaptureSession()
         private var previewLayer: AVCaptureVideoPreviewLayer?
-        private var isConfigured = false
+        private nonisolated(unsafe) var isConfigured = false
 
         // A real, confirmed bug this session's live testing turned up: the
         // previous code dispatched `startRunning()` asynchronously (in
@@ -93,7 +96,7 @@ struct QRScannerView: UIViewControllerRepresentable {
             }
         }
 
-        private func configureSessionIfNeeded() {
+        private nonisolated func configureSessionIfNeeded() {
             guard !isConfigured else { return }
             guard let device = AVCaptureDevice.default(for: .video),
                   let input = try? AVCaptureDeviceInput(device: device),

@@ -1034,8 +1034,8 @@ three places:
 - [x] Store description and support-page notes — `docs/STORES.md`.
 - [x] The Export screen in the Quar design file (version 57): "A backup is the only way to get
       your accounts back if this phone is lost, reset, or its screen lock is removed."
-- [ ] Both apps, the Export screen: that sentence ("passcode" on iPhone).
-- [ ] Both apps, the lock-setup step of onboarding: "If you remove this phone's screen lock,
+- [x] *(found done in the code, 2026-12-26)* Both apps, the Export screen: that sentence ("passcode" on iPhone).
+- [x] *(found done in the code, 2026-12-26)* Both apps, the lock-setup step of onboarding: "If you remove this phone's screen lock,
       Ferrum can no longer open your vault. Keep a backup." The design file has an artboard for
       onboarding's first step only, so this step's wording lives in the apps.
 
@@ -1136,14 +1136,14 @@ iOS
       (`Export/PlainTextExportView.swift:111`, `Export/FerrumVaultDocument.swift` — whose comment
       says there is no temporary file). List `tmp/` on the phone during and after an export;
       whatever it shows, empty `tmp/` at launch and on lock.
-- [ ] The Lock screen says "Unlock with Face ID" and shows the Face ID glyph on every device
+- [x] *(2026-12-26, `UnlockMethod`; not in TestFlight build 1)* The Lock screen says "Unlock with Face ID" and shows the Face ID glyph on every device
       (`Lock/LockScreenView.swift:74, 147`), including Touch ID and passcode-only ones. Settings
       already reads the biometry type correctly.
 - [x] *(done, `8beeab7`)* **(decided: treat as a first run; in progress)** After an iCloud restore to a new phone the onboarding flag comes along but
       the vault and its key do not: onboarding is skipped, the first unlock reports a changed
       Face ID enrolment, and "Continue" opens an empty code list with no word that codes do not
       transfer (`RootView.swift:30-31`, `VaultKeyStore.swift:257-259, 340-355`).
-- [ ] With no device passcode the Lock screen hides both buttons and never retries, so after
+- [x] *(found done in the code, 2026-12-26)* With no device passcode the Lock screen hides both buttons and never retries, so after
       setting a passcode the user is stuck until the app is force-quit
       (`Lock/LockScreenView.swift:70, 110-117`).
 - [ ] The other branch of the Control Centre item under Deferred: if iOS refuses the automatic
@@ -1155,9 +1155,14 @@ iOS
 - [x] *(`d4326b8`)* Error wording: cancelling Face ID on Delete, Show QR or Export says "Ferrum couldn't open
       your vault (Authentication canceled.)" (`Vault/VaultSession.swift:77-98, 116-121`); a save
       that fails says a file could not be *read* (`Vault/VaultFileErrorMessage.swift:63-70`).
-- [ ] A malformed `otpauth://` link opened while the code list is showing produces its alert
+- [x] *(2026-12-26, with a test on the real code list; not in TestFlight build 1)* A malformed `otpauth://` link opened while the code list is showing produces its alert
       only at the next unlock (`CodeList/CodeListView.swift:182-205`).
-- [ ] The Google Authenticator import marks a code as processed before its import succeeds, so
+- [ ] **(device)** Links and a timed auto-lock (review, 2026-12-26): with 1 or 5 minutes, leave with
+      the code list open, wait past the delay, then tap a link in Safari. If iOS delivers it before
+      the overdue lock runs, the code list takes it and the lock drops it — a good link's account,
+      or since this change a broken link's message. Also look at a broken link opened with Confirm
+      entry or another alert up.
+- [x] *(found done in the code, 2026-12-26)* The Google Authenticator import marks a code as processed before its import succeeds, so
       a failed one cannot be retried on that screen (`Import/GoogleMigrationImportView.swift:
       194-198`).
 - [x] *(done, `8beeab7`)* **(decided: switch both off)** The app will be offered on Apple-silicon Macs and Vision Pro unless
@@ -1166,8 +1171,8 @@ iOS
 - [ ] Smaller (the plain-list editor's autocorrection and the uncleared export passphrase
       fields are fixed, `eebb0a8`): the licences screen lists direct crates
       only and shows no licence texts; a Release build links whatever core library is on disk,
-      with no freshness check; `QRScannerView.swift:68-70` is the build's one compiler warning;
-      `ASSETCATALOG_COMPILER_APPICON_NAME` is set twice per configuration.
+      with no freshness check. (Done 2026-12-26: `QRScannerView.swift`'s compiler warning, and
+      `ASSETCATALOG_COMPILER_APPICON_NAME` set twice per configuration.)
 
 Android
 - [x] *(`60a9ce8`: every call into the handle is inside a catch; the plain-text export was a third)* **A real vault error crashes the app** on two paths that have no `catch`: saving a
@@ -1187,7 +1192,7 @@ Android
       default back camera, unguarded); three `startActivity` calls have no guard for a missing
       handler; "Allow in Settings" only re-requests the permission, which does nothing once the
       denial is permanent.
-- [ ] Build: no Gradle dependency verification; no release signing config; AGP cannot strip
+- [ ] Build: no Gradle dependency verification; AGP cannot strip
       the native libraries because its default NDK is not installed, so they ship as built.
       (Done in `2914767`: the Cargo manifests are inputs of the cargo-ndk task, the wrapper's
       SHA-256 is pinned, and release ships 64-bit ARM only.)

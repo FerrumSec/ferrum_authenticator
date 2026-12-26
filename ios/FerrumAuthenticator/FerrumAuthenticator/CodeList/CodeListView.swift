@@ -216,6 +216,12 @@ struct CodeListView: View {
         .onChange(of: deepLink.pendingDraft) { _, _ in
             consumePendingDeepLink()
         }
+        // A link that cannot be read leaves `pendingDraft` as it was, so
+        // it has to be watched for by itself: until 2026-12-26 one opened
+        // over this screen said nothing until the next unlock.
+        .onChange(of: deepLink.pendingErrorMessage) { _, _ in
+            consumePendingDeepLink()
+        }
         // A link that was held — for an import, or because something
         // covered this stack — opens when nothing holds it any more.
         .onChange(of: deepLink.isHoldingLinks) { _, _ in
@@ -229,7 +235,7 @@ struct CodeListView: View {
     /// pushes, for whichever `otpauth://` link `DeepLinkCoordinator`
     /// already parsed — called on appear (covers "the link arrived while
     /// this view wasn't on screen yet, e.g. the vault was locked") and on
-    /// every change to `pendingDraft` (covers "the link arrived while this
+    /// every change to `pendingDraft` or `pendingErrorMessage` (covers "the link arrived while this
     /// view already was on screen"). Idempotent: consuming clears the
     /// coordinator's state, so a given link is never pushed twice even if
     /// both triggers fire for it.

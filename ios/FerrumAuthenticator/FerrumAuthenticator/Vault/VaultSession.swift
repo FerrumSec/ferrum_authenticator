@@ -173,7 +173,7 @@ enum VaultSessionError: Error, Equatable {
         switch self {
         case .devicePasscodeNotSet:
             return "Ferrum needs a device passcode to protect your vault. "
-                + "Go to Settings \u{2192} Face ID & Passcode, set one, then come back and try again."
+                + "Go to Settings \u{2192} Face ID & Passcode (or Touch ID & Passcode), set one, then come back and try again."
         case .authenticationFailed:
             return "Authentication was cancelled or didn't succeed. Try again."
         case .biometryEnrollmentChanged:

@@ -155,11 +155,7 @@ struct SettingsView: View {
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
             return "Not available"
         }
-        switch context.biometryType {
-        case .faceID: return "Face ID"
-        case .touchID: return "Touch ID"
-        default: return "Passcode"
-        }
+        return UnlockMethod.current().name
     }
 
     // MARK: BACKUP

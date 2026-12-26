@@ -71,6 +71,13 @@
 //    over (`StartOverOfferView`). Without that offer the locked layout is
 //    exactly the `s2` one, as before.
 //
+//  2026-12-26: the main button names what this iPhone will ask for — Face
+//  ID, Touch ID or the passcode (`UnlockMethod`) — with a matching symbol.
+//  Where that is the passcode, the second button would say the same thing
+//  again and is left out (`UnlockControls`). That includes the attempt
+//  after a changed enrolment, which only the passcode can satisfy. With
+//  Face ID, and nothing changed, the screen is as it was.
+//
 
 import SwiftUI
 
@@ -81,6 +88,11 @@ struct LockScreenView: View {
     @State private var eraseFailed = false
     @State private var isConfirmingStartOver = false
     @State private var startOverFailed = false
+    /// What the unlock button is called. Read when the screen appears,
+    /// whenever the app comes back — it can be changed in Settings — and
+    /// after an attempt, which may have locked biometry out.
+    @State private var unlockMethod = UnlockMethod.faceID
+    @Environment(\.scenePhase) private var scenePhase
     @AccessibilityFocusState private var confirmationHasFocus: Bool
 
     var body: some View {
@@ -109,6 +121,10 @@ struct LockScreenView: View {
         // same way on the Simulator, not just eyeballed.
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(FerrumTheme.background.ignoresSafeArea())
+        .onAppear { unlockMethod = .current() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { unlockMethod = .current() }
+        }
         .task {
             // Most launches should only need one Face ID glance, not an
             // extra tap — but never auto-retry FR-LK-6/FR-LK-4's distinct
@@ -165,17 +181,11 @@ struct LockScreenView: View {
                 faceIDButton
                     .padding(.bottom, 16)
 
-                Text("Unlock with Face ID")
+                Text(controls.title)
                     .font(.body.weight(.semibold))
                     .foregroundStyle(FerrumTheme.titleText)
 
-                Button(passcodeButtonTitle) {
-                    attemptUnlock()
-                }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(FerrumTheme.accent)
-                .disabled(isAuthenticating)
-                .padding(.top, 10)
+                passcodeButton
             }
 
             Spacer()
@@ -296,17 +306,11 @@ struct LockScreenView: View {
                     .padding(.top, 28)
                     .padding(.bottom, 16)
 
-                Text("Unlock with Face ID")
+                Text(controls.title)
                     .font(.body.weight(.semibold))
                     .foregroundStyle(FerrumTheme.titleText)
 
-                Button(passcodeButtonTitle) {
-                    attemptUnlock()
-                }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(FerrumTheme.accent)
-                .disabled(isAuthenticating)
-                .padding(.top, 10)
+                passcodeButton
 
                 StartOverOfferView(isConfirming: $isConfirmingStartOver, failed: $startOverFailed)
                     .padding(.horizontal, 28)
@@ -366,8 +370,23 @@ struct LockScreenView: View {
         eraseFailed = !session.eraseUnopenableVault()
     }
 
-    private var passcodeButtonTitle: String {
-        session.lastError == .biometryEnrollmentChanged ? "Continue with device passcode" : "Use device passcode"
+    private var controls: UnlockControls {
+        UnlockControls(
+            device: unlockMethod, enrollmentChanged: session.lastError == .biometryEnrollmentChanged
+        )
+    }
+
+    @ViewBuilder
+    private var passcodeButton: some View {
+        if let title = controls.secondTitle {
+            Button(title) {
+                attemptUnlock()
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(FerrumTheme.accent)
+            .disabled(isAuthenticating)
+            .padding(.top, 10)
+        }
     }
 
     private var faceIDButton: some View {
@@ -382,7 +401,7 @@ struct LockScreenView: View {
                 if isAuthenticating {
                     ProgressView().tint(FerrumTheme.accent)
                 } else {
-                    Image("FaceIDIcon")
+                    unlockIcon
                         .renderingMode(.template)
                         .resizable()
                         .scaledToFit()
@@ -393,7 +412,11 @@ struct LockScreenView: View {
         }
         .buttonStyle(.plain)
         .disabled(isAuthenticating)
-        .accessibilityLabel("Unlock with Face ID")
+        .accessibilityLabel(controls.title)
+    }
+
+    private var unlockIcon: Image {
+        controls.method.systemImage.map { Image(systemName: $0) } ?? Image("FaceIDIcon")
     }
 
     private var heroMark: some View {
@@ -411,6 +434,7 @@ struct LockScreenView: View {
             isAuthenticating = true
             _ = await session.unlock(acknowledgingEnrollmentChange: acknowledging)
             isAuthenticating = false
+            unlockMethod = .current()
         }
     }
 }

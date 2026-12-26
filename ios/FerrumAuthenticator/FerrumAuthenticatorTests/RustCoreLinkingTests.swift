@@ -28,8 +28,14 @@ final class RustCoreLinkingTests: XCTestCase {
         var corePaths: [String] {
             settings
                 .filter { $0.key.hasPrefix("LIBRARY_SEARCH_PATHS") || $0.key.hasPrefix("OTHER_LDFLAGS") }
-                .flatMap { ($0.value as? [String]) ?? [($0.value as? String) ?? ""] }
+                .flatMap { values(of: $0.key) }
                 .filter { $0.contains("core/target/") }
+        }
+
+        /// A setting's values. Xcode writes a list of one as a plain
+        /// string whenever it saves the project; both mean the same.
+        func values(of key: String) -> [String] {
+            (settings[key] as? [String]) ?? (settings[key] as? String).map { [$0] } ?? []
         }
     }
 
@@ -91,12 +97,12 @@ final class RustCoreLinkingTests: XCTestCase {
         for configuration in try linkingConfigurations() {
             let profile = configuration.name == "Release" ? "release" : "debug"
             XCTAssertEqual(
-                configuration.settings["OTHER_LDFLAGS[sdk=iphonesimulator*]"] as? [String],
+                configuration.values(of: "OTHER_LDFLAGS[sdk=iphonesimulator*]"),
                 ["$(PROJECT_DIR)/../../core/target/x86_64-apple-ios/\(profile)/libferrum_ffi.a"],
                 "\(configuration.name)"
             )
             XCTAssertEqual(
-                configuration.settings["OTHER_LDFLAGS[sdk=iphoneos*]"] as? [String],
+                configuration.values(of: "OTHER_LDFLAGS[sdk=iphoneos*]"),
                 ["$(PROJECT_DIR)/../../core/target/aarch64-apple-ios/\(profile)/libferrum_ffi.a"],
                 "\(configuration.name)"
             )
